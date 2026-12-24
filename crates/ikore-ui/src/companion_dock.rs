@@ -1551,10 +1551,10 @@ impl AppModel {
                 } else {
                     crate::forge::ForgeSection::Incubation
                 };
-                if let Some(id) = decision.feature_id {
-                    self.forge_action(crate::forge::ForgeAction::SelectFeature(id), cx);
+                match decision.feature_id {
+                    Some(id) => self.show_in_forge(&id, cx),
+                    None => self.show_forge_look(crate::forge_v4::Look::Board, cx),
                 }
-                self.select_view(AppView::Forge, cx);
             }
             PendingDecisionKind::DescriptionReview => {
                 if let Some(id) = decision.pulsation_id {

@@ -44,6 +44,9 @@ mod failure_checkpoint;
 mod file_tree;
 mod flow;
 mod forge;
+mod forge_v4;
+#[cfg(test)]
+mod forge_v4_tests;
 mod forge_view;
 mod git_settings_ui;
 mod hitl;

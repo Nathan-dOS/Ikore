@@ -328,7 +328,11 @@ impl AppModel {
             self.zoom_out_pipelines_v4(cx);
             return true;
         }
-        // 2c. Out of a run, of a pulse or of a grid in Pulsations, one level at a time (`N204`).
+        // 2c. Out of a break, a journey or the page of a feature, folding into its card (`N232`).
+        if self.active_view() == AppView::Forge && self.leave_in_forge(cx) {
+            return true;
+        }
+        // 2d. Out of a run, of a pulse or of a grid in Pulsations, one level at a time (`N204`).
         if self.active_view() == AppView::Pulsations && self.pulsations_escape(cx) {
             return true;
         }
@@ -858,6 +862,12 @@ fn top_breadcrumb_line(
     // The Home looks at every project: its filter takes the place of the open one.
     let home = active == AppView::Home;
     let has_sub_item = sub_item.is_some();
+    let forge = active == AppView::Forge;
+    // The journey a break belongs to, on the way back from its page.
+    let outer_forge = forge
+        .then(|| crate::forge_v4::view::place_words(model))
+        .filter(|places| places.len() > 1)
+        .map(|places| places[0].clone());
     // The pulse a run belongs to, on the way back from inside it.
     let outer_place = pulsations
         .then(|| crate::pulsations_v4::view::place_words(model))
@@ -1129,8 +1139,38 @@ fn top_breadcrumb_line(
                                     model.go_in_pulsations(crate::pulsations_v4::Level::Lanes, cx);
                                 }))
                         })
+                        .when(
+                            forge && model.forge_v4.place != crate::forge_v4::Place::Deliveries,
+                            |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.text_color(theme::text()))
+                                    .on_click(cx.listener(|model, _, _, cx| {
+                                        model.leave_forge_place(cx);
+                                    }))
+                            },
+                        )
                         .child(active.short_label()),
                 )
+                .children(outer_forge.map(|words| {
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(separator())
+                        .child(
+                            div()
+                                .id("topline-journey")
+                                .debug_selector(|| "topline-journey".into())
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme::text_muted())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(|model, _, _, cx| model.close_rupture(cx)))
+                                .child(words),
+                        )
+                }))
                 .children(outer_place.map(|(words, target)| {
                     div()
                         .flex()
@@ -1180,7 +1220,10 @@ fn top_breadcrumb_line(
                 .when(home, |right| {
                     right.child(crate::home_v4::view::search(model, cx))
                 })
-                .when(!companion && !pulsations && !home, |right| {
+                .when(forge, |right| {
+                    right.child(crate::forge_v4::view::search(model, cx))
+                })
+                .when(!companion && !pulsations && !home && !forge, |right| {
                     right.child(crate::widgets::small_icon_button(
                         "topline-search",
                         Icon::Search,
@@ -1378,6 +1421,7 @@ pub(crate) fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App)
         AppView::Pulsations => crate::pulsations_v4::view::place_words(model)
             .last()
             .map(|(words, _)| words.clone()),
+        AppView::Forge => crate::forge_v4::view::place_words(model).pop(),
         AppView::Agents => {
             if model.pipelines_v4.has_v4_workspace() {
                 match model.pipelines_v4.active_tab {
@@ -2089,7 +2133,7 @@ fn content_panel(
 ) -> AnyElement {
     match active {
         AppView::Home | AppView::Settings => crate::home_v4::view::home_panel(model, window, cx),
-        AppView::Forge => crate::forge_view::forge_panel(model, cx),
+        AppView::Forge => crate::forge_v4::view::forge_panel(model, window, cx),
         AppView::Workspace => workspace_content_panel(model, cx).into_any_element(),
         AppView::Pulsations => pulsations_screen(model, window, cx),
         AppView::Vault => vault_panel(model, cx),

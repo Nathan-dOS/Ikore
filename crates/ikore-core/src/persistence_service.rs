@@ -231,7 +231,10 @@ pub use pipeline_checkpoints::{
     CheckpointDecision, CheckpointKind, CheckpointNoteView, CheckpointOutcome, CheckpointQuestion,
     PipelineCheckpointView, PipelineNotification, QuestionChoice,
 };
-pub use pipeline_defaults::{DefaultEventOutcome, DefaultPipelineEvent, DefaultPipelineView};
+pub use pipeline_defaults::{
+    CreationModels, DefaultAgentChoice, DefaultEventOutcome, DefaultPipelineEvent,
+    DefaultPipelineView,
+};
 pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
 pub use pipeline_generics::{
     AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,

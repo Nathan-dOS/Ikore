@@ -183,7 +183,12 @@ impl AppModel {
             FlowTarget::View(view) => self.select_view(view, cx),
             FlowTarget::ForgeSection(section) => {
                 self.forge.section = section;
-                self.select_view(AppView::Forge, cx);
+                let look = match section {
+                    ForgeSection::Backlog => crate::forge_v4::Look::Tasks,
+                    ForgeSection::Dependencies => crate::forge_v4::Look::Map,
+                    _ => crate::forge_v4::Look::Board,
+                };
+                self.show_forge_look(look, cx);
             }
             FlowTarget::Forge(action) => self.forge_action(action, cx),
             FlowTarget::PulsationSection(id, section) => {
