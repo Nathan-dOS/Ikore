@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayer 4D5a | [The Home of every project, its zoom to the other screens, the review of 4D2 and latency](f28-4d5a-validation-2026-12-23.md) |
 | Feature 28 Sublayer 4E | [The Companion over every project, the floating chat, Settings, the reserve and latency](f28-4e-validation-2026-12-23.md) |
 | Feature 28 Sublayer 4D2 | [Pulsations as lanes, map, trace, replay and grid, the review of 4E and latency](f28-4d2-validation-2026-12-23.md) |
 | Feature 28 Sublayer 4C | [What needs you, the review by line, sounds, `ComponentTreeV1` and latency](f28-4c-validation-2026-12-22.md) |
