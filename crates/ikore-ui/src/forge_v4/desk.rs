@@ -604,7 +604,13 @@ impl Desk {
                 .unwrap_or_default();
             cards.push(Card {
                 id: feature.id.clone(),
-                title: feature.title.clone(),
+                // Amber gives it a better name than the first words, before Ready writes it.
+                title: creation
+                    .filter(|_| state == CardState::Creating)
+                    .and_then(|read| read.view.brief.as_ref())
+                    .map(|(_, brief)| brief.title.trim())
+                    .filter(|title| !title.is_empty())
+                    .map_or_else(|| feature.title.clone(), str::to_owned),
                 summary,
                 column,
                 state,

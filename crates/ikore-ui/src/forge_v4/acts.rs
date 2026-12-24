@@ -504,6 +504,7 @@ impl AppModel {
         }
         self.forge_v4.error = None;
         if self.forge_v4.demo {
+            self.forge_v4.serial += 1;
             let here = self.still_here(&act);
             let outcome = super::demo::play(&mut self.forge_v4, &act);
             self.derive_forge_v4();

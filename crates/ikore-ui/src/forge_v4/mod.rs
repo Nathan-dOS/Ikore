@@ -206,9 +206,9 @@ pub(crate) struct ForgePlace {
 /// What the words of the line that asks are for.
 pub(crate) type Answered = Rc<dyn Fn(&mut AppModel, String, &mut Context<AppModel>)>;
 
-/// The place, the step, whether a break is open, how many questions were asked and whether a
-/// line asks for words.
-type Focused = (Place, usize, bool, usize, bool);
+/// The place, the step, whether a break is open, how many questions were asked, whether a line
+/// asks for words and the last act.
+type Focused = (Place, usize, bool, usize, bool, (u64, bool));
 
 /// Something accepted, on its way to the sheet.
 pub(crate) struct Flight {
@@ -996,6 +996,8 @@ impl AppModel {
             // Each question is answered from the same line, one after the other.
             state.current().map_or(0, |read| read.talk.len()),
             state.asking.is_some(),
+            // An act often takes away the button that began it.
+            (state.serial, state.busy.is_some()),
         );
         if state
             .zoom
@@ -1006,8 +1008,13 @@ impl AppModel {
             return;
         }
         let first = state.focused.replace(now).is_none();
-        if state.asking.is_some() {
-            // The line that asks took the keys when it opened.
+        let editing = state
+            .journey
+            .rupture
+            .as_ref()
+            .is_some_and(|rupture| rupture.editing);
+        if state.asking.is_some() || editing || state.search_open || state.busy.is_some() {
+            // Who is writing keeps the keys.
             return;
         }
         let writes = state.place == Place::Journey

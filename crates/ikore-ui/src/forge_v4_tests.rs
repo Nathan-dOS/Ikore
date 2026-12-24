@@ -852,3 +852,15 @@ fn a_task_is_written_over_any_screen_and_only_saved_with_a_title(cx: &mut TestAp
     press(&model, visual, "escape");
     assert!(!model.read_with(visual, |model, _| model.forge.new_open));
 }
+
+#[gpui::test]
+fn escape_still_answers_when_the_button_that_was_pressed_went_away(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Plan, 1440.0, 900.0);
+    reach(&model, visual, "forge-accept:criterion-3");
+    press(&model, visual, "escape");
+    assert_eq!(
+        forge(&model, visual, |s| s.place.clone()),
+        Place::Deliveries
+    );
+}
