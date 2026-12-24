@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28, to revisit at the end | [Caveats left open until the implementation ends](f28-open-items.md) |
 | Redaction of the execution timeline | [Quoted values kept by the redaction of the timeline, the fix and the repair of older rows](timeline-redaction-2026-12-24.md) |
 | Redaction of the audit tables | [Permission refusals, CLI subagent runs and agent summaries kept unredacted, the fix and the repair of older rows](audit-tables-redaction-2026-12-24.md) |
 | Feature 28 Sublayer 3C | [Durable pipeline checkpoints, line notes, reminders and the Visualizer](f28-3c-checkpoints-2026-12-17.md) |
