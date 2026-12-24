@@ -37,6 +37,9 @@ enum BenchmarkScenario {
     /// The Forge with 63 features and 433 tasks (`4D5b`): the board and a card that is dragged,
     /// the tasks, the map, a journey and the page of a break.
     ForgeScale,
+    /// The Logs with 793 runs, 5,660 events and an output past five thousand lines (`4D3`): the
+    /// explorer, the histogram, a run, the tape, the replay and the whole output.
+    LogsScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -53,6 +56,7 @@ impl BenchmarkScenario {
             "pulsations-scale" => Some(Self::PulsationsScale),
             "home-scale" => Some(Self::HomeScale),
             "forge-scale" => Some(Self::ForgeScale),
+            "logs-scale" => Some(Self::LogsScale),
             _ => None,
         }
     }
@@ -70,6 +74,7 @@ impl BenchmarkScenario {
             Self::PulsationsScale => "pulsations-scale",
             Self::HomeScale => "home-scale",
             Self::ForgeScale => "forge-scale",
+            Self::LogsScale => "logs-scale",
         }
     }
 
@@ -87,6 +92,7 @@ impl BenchmarkScenario {
                 | Self::PulsationsScale
                 | Self::HomeScale
                 | Self::ForgeScale
+                | Self::LogsScale
         )
     }
 }
@@ -226,6 +232,11 @@ impl FrameLatencyProbe {
     /// The workload drives the `Pulsations` screen (`4D2`).
     pub(crate) fn drives_pulsations(&self) -> bool {
         self.scenario == BenchmarkScenario::PulsationsScale
+    }
+
+    /// The workload drives the Logs (`4D3`).
+    pub(crate) fn drives_logs(&self) -> bool {
+        self.scenario == BenchmarkScenario::LogsScale
     }
 
     /// The workload drives the Forge (`4D5b`).

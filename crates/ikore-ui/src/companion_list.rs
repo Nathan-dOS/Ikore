@@ -556,7 +556,7 @@ fn row_actions(
 }
 
 /// `text` with what the search found in it marked.
-fn marked(text: &str, query: &str) -> StyledText {
+pub(crate) fn marked(text: &str, query: &str) -> StyledText {
     let mark = HighlightStyle {
         color: Some(theme::accent().into()),
         background_color: Some(theme::accent_soft().into()),

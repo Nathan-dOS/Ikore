@@ -1496,3 +1496,14 @@ Run `cargo nextest run --locked --workspace -E 'test(forge_v4) or test(reading_t
 - **Visual QA (`4D5b`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D5b` takes the scenarios of `forge_v4/shots.rs` (`4d5b-board` to `4d5b-large-map`). `4d5b-project` with `-Workspace` opens a folder with the real core. `demo-4d5b` is the one to open by hand.
 - **The whole journey without a model**: `cli_fixture` answers as Amber, Compass, Prumo and Sextant. Copied as `claude.exe` first in `PATH`, with a data folder and a user folder of its own and the Integrator on `claude` with the model `claude-haiku-4-5-20251001`, the real app goes from the first words to a feature on the board. `[fixture:ask-once]` in the words makes Amber ask.
 - Evidence record: [Feature 28 Sublayer 4D5b validation](../quality/f28-4d5b-validation-2026-12-24.md).
+
+## Feature 28 Layer 4D3 `Logs`
+
+Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(logs_reading)' --retries 0` for focused 4D3 regressions.
+
+- **Reading (`logs_reading_tests`)**: On a real database: a step linked to its session, still running too, a session with no tokens measured, what the app wrote placed on the run going then and only there, one run whole with its request and recording, only by its project, a wait for the developer, a provider call with its redacted answer, and a payload that does not parse.
+- **The view (`logs_v4::data::tests`, `logs_v4::term::tests`)**: Long outputs folded around their failures, calls and results as one block, patterns, run naming, what opens by itself, turns, facets, the histogram, a run that failed without a step saying so, and a line end cut between two pieces.
+- **The screen (`logs_v4_tests`)**: Every state at three sizes, patterns and their occurrences, facets and chips, the search, the runs of one agent, the live run that stops following, the wheel, the terminal, arrivals from other screens, the whole output without a panel, keys after a click, and a run that ends while away, on a stand-in backend.
+- **`ADR-039` 4D3 benchmark (`logs-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario logs-scale -EnforceThresholds -Samples 400` on a release build: 793 runs, 5,660 events and an output past 5,000 lines, in acts of 40 frames (every event under the wheel, the histogram, a pattern, a row that grows into its run, the blocks and the tape, the replay, the terminal and the whole output, and the runs of one agent).
+- **Visual QA (`4D3`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D3` takes `4d3-explorer`, `4d3-pattern`, `4d3-events`, `4d3-filtered`, `4d3-search`, `4d3-run`, `4d3-live`, `4d3-terminal`, `4d3-full`, `4d3-raw`, `4d3-agent`, `4d3-waiting`, `4d3-large` and `4d3-empty`. `scripts/open-visual-demo.ps1 -Scenario demo-4d3` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D3 validation](../quality/f28-4d3-validation-2026-12-24.md).

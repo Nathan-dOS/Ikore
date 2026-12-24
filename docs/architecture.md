@@ -411,6 +411,22 @@ counted, not asked of a model. The review, the preparation, the artifacts and th
 report of a pulsation are the panels the app already had, under the drawing of
 its run.
 
+## What the agents did, as logs
+
+`Logs` reads three things, all read-only, in
+[logs_reading](../crates/ikore-core/src/orchestration/logs_reading.rs): the runs
+of a project in seven days with what the host kept of each, one run whole with
+the request the app sent, and its recorded output while it is kept. A run is a
+session of a CLI, linked to the step of a pipeline by the node or by its slot,
+or a call to a provider that no session ran. What the app itself wrote lands on
+the run going at that time. Nothing is written for the screen.
+
+The interface builds blocks and patterns from that reading away from the thread
+that draws ([data](../crates/ikore-ui/src/logs_v4/data.rs)). Patterns put like
+events together by their words; no model reads them. A long output keeps its
+start, its failures and its end, and the panel draws the whole of it as a
+virtual list. A replay only moves a cursor: it starts no agent.
+
 ## The front page of every project
 
 The app opens on the Home. The core reads it at once for every project that is

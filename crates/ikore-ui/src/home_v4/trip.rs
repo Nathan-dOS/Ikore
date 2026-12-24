@@ -304,9 +304,9 @@ impl AppModel {
             }
             Go::Logs { run, .. } => {
                 self.mark_seen_on_home(&run);
-                // The list is only read with Logs on screen: the run is chosen when it comes.
-                self.logs.update(cx, |logs, _| logs.want(run));
+                // The list is only read with Logs on screen: the run opens when it comes.
                 self.select_view(AppView::Logs, cx);
+                self.want_log(crate::logs_v4::Wanted::Execution(run), cx);
             }
             Go::Lanes(_) => {
                 self.select_view(AppView::Pulsations, cx);
@@ -434,6 +434,14 @@ impl AppModel {
                     && !state.sheet_full
                     && !state.search_open
                     && (state.level == Level::Inside(run.clone()) || state.is_going_into(run))
+            }
+            // Still on the run it opened, with nothing over it.
+            (Go::Logs { run, .. }, AppView::Logs) => {
+                let state = &self.logs_v4;
+                state.cursor.is_none()
+                    && state
+                        .run()
+                        .is_some_and(|open| open.data.execution_id.as_ref() == Some(run))
             }
             (Go::Canvas { run, .. }, AppView::Agents) => matches!(
                 &self.pipelines_v4.zoom,

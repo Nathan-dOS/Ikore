@@ -113,6 +113,8 @@ pub(crate) enum VisualQaScenario {
     HomeProject,
     // 4D5b: the Forge, from the deliveries to the end of a creation.
     Forge(crate::forge_v4::shots::Shot),
+    // 4D3: the Logs, from the explorer to the run of an agent.
+    Logs(crate::logs_v4::shots::Shot),
 }
 
 impl VisualQaScenario {
@@ -202,7 +204,9 @@ impl VisualQaScenario {
             "4d5a-large" => Some(Self::HomeLarge),
             "4d5a-wide" => Some(Self::HomeWide),
             "4d5a-project" => Some(Self::HomeProject),
-            raw => crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge),
+            raw => crate::logs_v4::shots::Shot::parse(raw)
+                .map(Self::Logs)
+                .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge)),
         }
     }
 
@@ -290,6 +294,7 @@ impl VisualQaScenario {
             Self::HomeWide => "4d5a-wide",
             Self::HomeProject => "4d5a-project",
             Self::Forge(shot) => shot.id(),
+            Self::Logs(shot) => shot.id(),
         }
     }
 }
@@ -523,6 +528,9 @@ impl AppModel {
             self.show_home_scenario(scenario, window, cx);
             if let VisualQaScenario::Forge(shot) = scenario {
                 self.scroll_forge_shot(shot);
+            }
+            if let VisualQaScenario::Logs(shot) = scenario {
+                self.scroll_logs_shot(shot);
             }
         }
         if scenario == VisualQaScenario::HomeProject {
@@ -992,6 +1000,7 @@ impl AppModel {
             | VisualQaScenario::PulsesProject
             | VisualQaScenario::HomeProject => {}
             VisualQaScenario::Forge(shot) => self.open_forge_shot(shot, cx),
+            VisualQaScenario::Logs(shot) => self.open_logs_shot(shot, cx),
             VisualQaScenario::HomeQueue
             | VisualQaScenario::HomeQuestion
             | VisualQaScenario::HomeLoop

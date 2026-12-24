@@ -5063,13 +5063,30 @@ fn agents_api_detail_accepts_vertical_wheel_scrolling(cx: &mut TestAppContext) {
     );
 }
 
+/// Since `N206`–`N208` the routing and the runtime events of the old detail live in the panel
+/// (`F28-C4-4D3-1`); the blocks of a run scroll in `logs_v4_tests.rs`.
 #[gpui::test]
 fn agent_logs_detail_accepts_vertical_wheel_scrolling(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(960.0), px(640.0)));
+    visual.simulate_resize(size(px(1100.0), px(640.0)));
     select(&model, visual, AppView::Logs);
+    model.update(visual, |model, cx| {
+        model.logs.update(cx, |logs, _| {
+            logs.events = (0..40)
+                .map(|sequence| crate::logs::RuntimeEventRecord {
+                    category: "Watcher".into(),
+                    name: "changed".into(),
+                    summary: "crates/ikore-ui/src/theme.rs".into(),
+                    sequence: Some(sequence),
+                    timestamp: "10:02:11".into(),
+                })
+                .collect();
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
 
-    let scroll = visual.debug_bounds("logs-detail-scroll").unwrap();
+    let scroll = visual.debug_bounds("logs-panel-scroll").unwrap();
     let before = visual
         .debug_bounds("logs-toggle-events")
         .expect("events control should be present near the end of the Logs detail");

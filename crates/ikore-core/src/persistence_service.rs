@@ -151,6 +151,12 @@ pub use needs_you::{
 #[path = "orchestration/home_reading.rs"]
 mod home_reading;
 pub use home_reading::{DayUsage, HomeProject, HomeQuery, HomeReading, RunFiles};
+#[path = "orchestration/logs_reading.rs"]
+mod logs_reading;
+pub use logs_reading::{
+    LogEvent, LogFrame, LogRun, LogRunDetail, LogRunStatus, LogStep, LogTokens, LogWait, LogsQuery,
+    LogsReading,
+};
 #[path = "orchestration/activity_events.rs"]
 mod activity_events;
 pub use activity_events::{ActivityEvent, ActivityKind, EventCursor};

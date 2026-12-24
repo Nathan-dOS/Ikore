@@ -1550,6 +1550,17 @@ mod tests {
                 "pipelines_v4 resources",
                 include_str!("../pipelines_v4/resources_tab.rs"),
             ),
+            ("logs_v4 mod", include_str!("../logs_v4/mod.rs")),
+            ("logs_v4 data", include_str!("../logs_v4/data.rs")),
+            ("logs_v4 demo", include_str!("../logs_v4/demo.rs")),
+            ("logs_v4 explore", include_str!("../logs_v4/explore.rs")),
+            ("logs_v4 nav", include_str!("../logs_v4/nav.rs")),
+            ("logs_v4 panel", include_str!("../logs_v4/panel.rs")),
+            ("logs_v4 run", include_str!("../logs_v4/run.rs")),
+            ("logs_v4 shots", include_str!("../logs_v4/shots.rs")),
+            ("logs_v4 tape", include_str!("../logs_v4/tape.rs")),
+            ("logs_v4 term", include_str!("../logs_v4/term.rs")),
+            ("logs_v4 view", include_str!("../logs_v4/view.rs")),
         ];
         // Spelled apart, so this test does not find itself.
         let words = [

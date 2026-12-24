@@ -66,7 +66,9 @@ mod layout_tests;
 mod learning_view;
 mod lifecycle;
 mod logs;
-mod logs_view;
+mod logs_v4;
+#[cfg(test)]
+mod logs_v4_tests;
 mod mcp_settings;
 mod motion;
 mod native_editor;
@@ -82,6 +84,7 @@ mod performance_agents_canvas;
 mod performance_companion;
 mod performance_forge;
 mod performance_home;
+mod performance_logs;
 mod performance_pipelines_v4;
 mod performance_pulsations;
 mod performance_review;

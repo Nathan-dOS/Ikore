@@ -22,6 +22,7 @@ use super::stage::{APPROACH, Go, Move, Turn};
 use super::timeline::{Preset, Span};
 use super::{Drag, Hover, Level, PanelTab, PulsationsV4, PulseView, SheetTab, lanes, trace};
 use crate::app_model::{AppModel, AppView};
+use crate::logs_v4::Wanted;
 use crate::pipelines_v4::blocks::{action_title, agent_title};
 use crate::pipelines_v4::world::{Point2, snug_tile};
 use crate::pipelines_v4::{GridTileKind, PipelineTileEntry};
@@ -1275,21 +1276,31 @@ impl AppModel {
         self.dispatch_ui_command(go, "pulsations", window, cx);
     }
 
+    /// The `Logs` at the moment this screen shows: the run going then, and the agent in view.
     pub(crate) fn see_in_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = &self.pulsations_v4;
-        let picked = state
-            .run()
-            .map(|run| &state.pulses.runs[run])
-            .and_then(|run| {
-                let first = run.agents().next().map(|agent| agent.agent_id.clone());
-                let agent = state.agent.clone().or(first)?;
-                Some((run.data.pipeline_id.clone(), agent))
-            });
-        if let Some((pipeline, agent)) = picked {
-            self.jump_from_block(&pipeline, &agent, Some(AppView::Logs), window, cx);
-        } else {
-            let go = UiCommand::Navigate(AppView::Logs);
-            self.dispatch_ui_command(go, "pulsations", window, cx);
+        let at = state.now();
+        let picked = state.run().map(|run| {
+            let run = &state.pulses.runs[run].data;
+            (run.id.clone(), run.pipeline_id.clone(), state.agent.clone())
+        });
+        if let Some((_, pipeline, Some(agent))) = &picked {
+            let docked = self.dock_agent_of(pipeline, agent);
+            self.agents
+                .update(cx, |agents, _| agents.selected_agent = Some(docked));
+        }
+        let go = UiCommand::Navigate(AppView::Logs);
+        self.dispatch_ui_command(go, "pulsations", window, cx);
+        if let Some((execution, _, agent)) = picked {
+            self.logs_v4.visit = Some(AppView::Pulsations);
+            self.want_log(
+                Wanted::Moment {
+                    execution,
+                    agent,
+                    at,
+                },
+                cx,
+            );
         }
     }
 
