@@ -189,6 +189,26 @@ pub(crate) struct Hover {
     pub(crate) at: Point<Pixels>,
 }
 
+/// Where a band of the page was drawn last, with the page at its top.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct BandPlace {
+    pub(crate) top: Pixels,
+    pub(crate) height: Pixels,
+    /// The width of the page then: at another one it is as tall as it wants again.
+    pub(crate) width: Pixels,
+}
+
+impl BandPlace {
+    /// Out of sight, and not about to be seen with the next turn of the wheel.
+    pub(crate) fn is_far(&self, page: Bounds<Pixels>, scrolled: Pixels) -> bool {
+        const NEAR: Pixels = gpui::px(160.0);
+        let top = self.top + scrolled;
+        self.height > gpui::px(0.0)
+            && self.width == page.size.width
+            && (top > page.bottom() + NEAR || top + self.height < page.top() - NEAR)
+    }
+}
+
 pub(crate) struct HomeV4 {
     pub(crate) projects: Vec<Project>,
     read: Option<HomeReading>,
@@ -229,6 +249,7 @@ pub(crate) struct HomeV4 {
     /// Where each thing that leads somewhere is on the window, by its key.
     pub(crate) places: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) bands: Rc<[Cell<BandPlace>; 4]>,
     /// The frame of the screen: what a trip grows to.
     pub(crate) frame: Rc<Cell<Bounds<Pixels>>>,
 
@@ -290,6 +311,7 @@ impl Default for HomeV4 {
             panel_scroll: ScrollHandle::new(),
             places: Rc::default(),
             bounds: Rc::default(),
+            bands: Rc::default(),
             frame: Rc::default(),
             arrived: None,
             filtered: None,
@@ -745,6 +767,10 @@ impl AppModel {
         let week = story::week(&shown, &usage, now);
         self.home_v4.lines = lines;
         self.home_v4.week = week;
+        // They may be as tall as something else now.
+        for band in self.home_v4.bands.iter() {
+            band.set(BandPlace::default());
+        }
     }
 
     /// Called on every poll of the app.

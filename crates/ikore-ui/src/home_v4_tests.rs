@@ -657,6 +657,29 @@ fn the_panel_has_the_item_the_week_and_the_system_and_nothing_of_the_learning(
     assert!(!model.read_with(visual, |model, cx| model.context_rail_collapsed(cx)));
 }
 
+/// What is out of sight is not worked out on every frame, and the page is as long as it was.
+#[gpui::test]
+fn a_band_under_the_fold_only_keeps_its_place(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, 1440.0, 700.0);
+    let read = |visual: &VisualTestContext| {
+        model.read_with(visual, |model, _| {
+            let state = &model.home_v4;
+            let offset = state.scroll.offset().y;
+            let far = |place: usize| state.bands[place].get().is_far(state.bounds.get(), offset);
+            (far(3), state.scroll.max_offset().height)
+        })
+    };
+    let (far, length) = read(visual);
+    assert!(far && length > px(400.0));
+    model.update(visual, |model, _| {
+        let end = gpui::point(px(0.0), -length);
+        model.home_v4.scroll.set_offset(end);
+    });
+    settle(&model, visual);
+    assert_eq!(read(visual), (false, length));
+}
+
 #[gpui::test]
 fn everything_stays_inside_its_band_at_every_width(cx: &mut TestAppContext) {
     let _motion = reduced(true);
@@ -665,13 +688,25 @@ fn everything_stays_inside_its_band_at_every_width(cx: &mut TestAppContext) {
         visual.simulate_resize(size(px(width), px(height)));
         settle(&model, visual);
         let page = visual.debug_bounds("home").unwrap();
-        for selector in ["home-queue", "home-pulses", "home-since", "home-week"] {
+        let inside = |visual: &mut VisualTestContext, selector: &'static str| {
             let band = visual.debug_bounds(selector).unwrap();
             assert!(
                 band.left() >= page.left() && band.right() <= page.right(),
                 "{selector} at {width}: {band:?} in {page:?}"
             );
-        }
+        };
+        inside(visual, "home-queue");
+        inside(visual, "home-pulses");
+        // The others are under the fold: they are drawn as the page comes to them.
+        model.update(visual, |model, _| {
+            let scroll = &model.home_v4.scroll;
+            scroll.set_offset(gpui::point(px(0.0), -scroll.max_offset().height));
+        });
+        settle(&model, visual);
+        inside(visual, "home-since");
+        inside(visual, "home-week");
+        let week = visual.debug_bounds("home-week").unwrap();
+        assert!(week.top() >= page.top() && week.bottom() <= page.bottom());
         for number in ["tokens", "runs", "failures", "typical", "rework"] {
             let cell = visual
                 .debug_bounds(leak(format!("home-number:{number}")))
@@ -680,5 +715,8 @@ fn everything_stays_inside_its_band_at_every_width(cx: &mut TestAppContext) {
         }
         let strip = visual.debug_bounds("home-strip:proj-store").unwrap();
         assert!(strip.size.width > px(200.0), "{strip:?} at {width}");
+        model.update(visual, |model, _| {
+            model.home_v4.scroll.set_offset(gpui::Point::default());
+        });
     }
 }

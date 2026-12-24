@@ -14,8 +14,8 @@ use super::story::{Aim, Found, Group, Line, Project, compact, since_words};
 use super::strip::{self, Look};
 use super::trip::Go;
 use super::{
-    ARRIVES, ARRIVES_STEP, Chart, FILTERS, FILTERS_STEP, FLASH, GROWS, GROWS_AFTER, GROWS_STEP,
-    Hover, LEAVES, Leaving, OPENS, Picked, Place, line_key, part, queue_key, strip_key,
+    ARRIVES, ARRIVES_STEP, BandPlace, Chart, FILTERS, FILTERS_STEP, FLASH, GROWS, GROWS_AFTER,
+    GROWS_STEP, Hover, LEAVES, Leaving, OPENS, Picked, Place, line_key, part, queue_key, strip_key,
 };
 use crate::app_model::{AppModel, AppView};
 use crate::flow::FlowTarget;
@@ -105,11 +105,18 @@ pub(crate) fn home_panel(
                 .when(!start, |page| {
                     page.child(band(model, 0, at, queue(model, at, cx)))
                         .child(band(model, 1, at, pulses(model, at, cx)))
-                        .children(since(model, at, cx).map(|content| band(model, 2, at, content)))
-                        // A new project has no week to tell yet.
-                        .when(state.week != empty || state.demo, |page| {
-                            page.child(band(model, 3, at, week(model, at, cx)))
-                        })
+                        .children(
+                            seen_band(model, 2, |model| since(model, at, cx))
+                                .map(|content| band(model, 2, at, content)),
+                        )
+                        .children(
+                            seen_band(model, 3, |model| {
+                                // A new project has no week to tell yet.
+                                let any = state.week != empty || state.demo;
+                                any.then(|| week(model, at, cx))
+                            })
+                            .map(|content| band(model, 3, at, content)),
+                        )
                 }),
         );
     div()
@@ -153,6 +160,38 @@ fn arriving<E: Styled>(model: &AppModel, element: E, step: usize, at: Instant) -
         ),
         None => element,
     }
+}
+
+/// A band under the fold is only its place on the page: what is out of sight is not worked out
+/// on every frame. It is drawn once to know how tall it is, and again as it comes near.
+fn seen_band(
+    model: &AppModel,
+    place: usize,
+    content: impl FnOnce(&AppModel) -> Option<Div>,
+) -> Option<Div> {
+    let state = &model.home_v4;
+    let page = state.bounds.get();
+    let known = state.bands[place].get();
+    if known.is_far(page, state.scroll.offset().y) {
+        return Some(div().h(known.height));
+    }
+    let (bands, scroll) = (state.bands.clone(), state.scroll.clone());
+    content(model).map(|content| {
+        content.relative().child(
+            canvas(
+                move |area, _, _| {
+                    bands[place].set(BandPlace {
+                        top: area.top() - scroll.offset().y,
+                        height: area.size.height,
+                        width: page.size.width,
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+    })
 }
 
 /// When another project is chosen, the bands come again, faster.
@@ -1203,6 +1242,9 @@ fn lane(
                             canvas(
                                 move |bounds, _, _| measured.set(bounds),
                                 move |bounds, _, window, cx| {
+                                    if !window.content_mask().bounds.intersects(&bounds) {
+                                        return;
+                                    }
                                     let width = f32::from(bounds.size.width);
                                     let shapes = strip::shapes(&drawn, now, width);
                                     let mut pen = Pen::new(window, cx, bounds);
