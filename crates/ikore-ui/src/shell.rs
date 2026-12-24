@@ -26,7 +26,6 @@ use crate::shell_commands::{PageTransitionKind, UiCommand};
 use crate::sizing::{HEADER_HEIGHT, NAV_RAIL_WIDTH, STATUS_BAR_HEIGHT};
 use crate::text_input::register_text_input_keybindings;
 use crate::theme;
-use crate::vault_view::vault_panel;
 use crate::workspace_view::workspace_content_panel;
 
 actions!(
@@ -339,6 +338,10 @@ impl AppModel {
         if self.active_view() == AppView::Logs && self.logs_escape(cx) {
             return true;
         }
+        // 2f. Out of the search, a Star, a note and then what an agent read (`R13`–`R20`).
+        if self.active_view() == AppView::Vault && self.observatory_escape(window, cx) {
+            return true;
+        }
         // 3. Home reverse zoom (`N238`)
         if self.shell_motion.entered_from_home && self.active_view() != AppView::Home {
             self.dispatch_ui_command(UiCommand::BackToHome, "shell-escape", window, cx);
@@ -522,6 +525,13 @@ impl Render for AppModel {
                 if model.active_view() == AppView::Logs
                     && !model.shell_motion.is_g_chord_active(now)
                     && model.logs_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if model.active_view() == AppView::Vault
+                    && !model.shell_motion.is_g_chord_active(now)
+                    && model.observatory_key(event, window, cx)
                 {
                     cx.stop_propagation();
                     return;
@@ -889,7 +899,13 @@ fn top_breadcrumb_line(
     let pulsations = active == AppView::Pulsations;
     // The Home looks at every project: its filter takes the place of the open one.
     let home = active == AppView::Home;
-    let has_sub_item = sub_item.is_some();
+    let observatory = active == AppView::Vault;
+    let crumbs = if observatory {
+        crate::observatory_v4::view::crumbs(model, cx)
+    } else {
+        Vec::new()
+    };
+    let has_sub_item = sub_item.is_some() || !crumbs.is_empty();
     let forge = active == AppView::Forge;
     let logs = active == AppView::Logs;
     // The journey a break belongs to, on the way back from its page.
@@ -1170,6 +1186,11 @@ fn top_breadcrumb_line(
                                 .hover(|s| s.text_color(theme::text()))
                                 .on_click(cx.listener(|model, _, _, cx| model.close_log(cx)))
                         })
+                        .when(has_sub_item && observatory, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(|model, _, _, cx| model.see_whole_sky(cx)))
+                        })
                         .when(has_sub_item && pulsations, |el| {
                             el.cursor_pointer()
                                 .hover(|s| s.text_color(theme::text()))
@@ -1229,6 +1250,7 @@ fn top_breadcrumb_line(
                                 .child(words),
                         )
                 }))
+                .children(crumbs)
                 .when_some(sub_item, |row, item| {
                     row.child(separator()).child(
                         div()
@@ -1264,8 +1286,11 @@ fn top_breadcrumb_line(
                 .when(logs, |right| {
                     right.child(crate::logs_v4::view::search(model, cx))
                 })
+                .when(observatory, |right| {
+                    right.child(crate::observatory_v4::view::search(model, cx))
+                })
                 .when(
-                    !companion && !pulsations && !home && !forge && !logs,
+                    !companion && !pulsations && !home && !forge && !logs && !observatory,
                     |right| {
                         right.child(crate::widgets::small_icon_button(
                             "topline-search",
@@ -2181,7 +2206,7 @@ fn content_panel(
         AppView::Forge => crate::forge_v4::view::forge_panel(model, window, cx),
         AppView::Workspace => workspace_content_panel(model, cx).into_any_element(),
         AppView::Pulsations => pulsations_screen(model, window, cx),
-        AppView::Vault => vault_panel(model, cx),
+        AppView::Vault => crate::observatory_v4::view::observatory_screen(model, window, cx),
         AppView::Chat => chat_panel(model, cx),
         AppView::Notes => crate::notes_view::notes_panel(model, cx),
         AppView::Canvas => crate::canvas_view::canvas_panel(model, cx),

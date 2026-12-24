@@ -468,8 +468,15 @@ pub(crate) fn projects_sidebar(
             .as_ref()
             .map(ToString::to_string),
     ];
+    let sky = (model.active_view() == AppView::Vault).then(|| {
+        let reading = model.observatory_v4.reading.as_ref();
+        reading.map(|reading| reading.reader.clone())
+    });
     let is_selected = |session: &SessionEntry| {
         let selected = match session.kind {
+            SessionKind::Pulsation | SessionKind::Pipeline if sky.is_some() => {
+                return sky.as_ref().and_then(Option::as_ref) == Some(&session.id);
+            }
             SessionKind::Pulsation => &selected[0],
             SessionKind::Pipeline => &selected[1],
             SessionKind::Feature => &selected[2],
@@ -744,10 +751,7 @@ fn branch_row(
                 "Current branch. Click to show its runs.".to_owned()
             }
         } else {
-            format!(
-                "Look at the pipelines of {} without leaving your branch",
-                branch.name
-            )
+            format!("Look at {} without leaving your branch", branch.name)
         }))
         .on_click(cx.listener(move |model, _, window, cx| {
             if is_open_project && !is_active {
@@ -1489,6 +1493,15 @@ impl AppModel {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        // In the Observatory, an execution is what it read of the Sky (`R17`).
+        if self.active_view() == AppView::Vault
+            && !self.sees_vault_files()
+            && matches!(kind, SessionKind::Pulsation | SessionKind::Pipeline)
+        {
+            self.want_in_observatory(crate::observatory_v4::Wanted::Reading(id));
+            cx.notify();
+            return;
+        }
         match kind {
             SessionKind::Pulsation => {
                 if let Some(window) = window {

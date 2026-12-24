@@ -19,6 +19,8 @@ gpui.workspace = true
 ikore-contracts.workspace = true
 ikore-core.workspace = true
 ikore-editor.workspace = true
+# Already in the graph through gpui; the pictures of the Sky are painted from memory with it.
+image = { version = "0.25", default-features = false }
 serde_json.workspace = true
 tokio.workspace = true
 # Already in the graph through gpui; names the window handle for the native caption colours.

@@ -78,6 +78,9 @@ mod needs_you_core_tests;
 mod notes;
 mod notes_view;
 mod notifications;
+mod observatory_v4;
+#[cfg(test)]
+mod observatory_v4_tests;
 mod performance;
 mod performance_agent_dock;
 mod performance_agents_canvas;
@@ -85,6 +88,7 @@ mod performance_companion;
 mod performance_forge;
 mod performance_home;
 mod performance_logs;
+mod performance_observatory;
 mod performance_pipelines_v4;
 mod performance_pulsations;
 mod performance_review;

@@ -2996,6 +2996,8 @@ fn hovering_a_vault_dot_names_its_file_above_it(cx: &mut TestAppContext) {
                 indexed_at: "now".into(),
             });
         });
+        // The graph of the files is behind the Sky (`4D1`), until the Workspace has it.
+        m.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
     });
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Vault);
@@ -3152,7 +3154,8 @@ fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Vault);
+    select(&model, visual, AppView::Canvas);
+    // The Observatory has a panel of its own since `4D1`; the drawings keep the shared one.
     // Planning pulsation: primary = Follow pipeline (`UF9` Next Step strip + NEXT card).
     click(visual, "rail-step-flow-follow-pipeline");
     assert_eq!(
@@ -3160,7 +3163,7 @@ fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
         AppView::Pulsations
     );
     // The waiting card lists a pending review and jumps to it.
-    select(&model, visual, AppView::Vault);
+    select(&model, visual, AppView::Canvas);
     assert!(visual.debug_bounds("rail-waiting-hitl").is_none());
     model.update(visual, |m, cx| {
         m.pulsations.update(cx, |pulsations, _| {
@@ -3179,7 +3182,7 @@ fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
         PulsationDetailSection::Review
     );
     // Collapsed (`N211`), the `UF9` / `N180` header `"Needs you"` pill & `Ctrl+J` run the jump.
-    select(&model, visual, AppView::Vault);
+    select(&model, visual, AppView::Canvas);
     model.update(visual, |m, cx| m.set_context_rail_collapsed(true, cx));
     visual.run_until_parked();
     click(visual, "header-needs-you");
@@ -3196,6 +3199,8 @@ fn vault_columns_resize_and_expanding_the_graph_drops_them(cx: &mut TestAppConte
         m.vault.update(cx, |vault, _| {
             vault.workspace_root = Some("C:\\vault".into());
         });
+        // The columns of the files are behind the Sky (`4D1`), until the Workspace has them.
+        m.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
     });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));

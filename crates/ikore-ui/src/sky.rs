@@ -12,15 +12,15 @@ use std::sync::Arc;
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, Task};
 use ikore_core::AppCore;
 use ikore_core::sky_ui::{
-    SKY_COVERAGE_GUIDANCE, SkyApplyCompanionFixOutcome, SkyApplyCompanionFixRequest,
-    SkyApplySymbolUpdateOutcome, SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdOutcome,
+    SkyApplyCompanionFixOutcome, SkyApplyCompanionFixRequest, SkyApplySymbolUpdateOutcome,
+    SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdOutcome,
     SkyApproveDuplicateStarIdRequest, SkyBranchInventoryView, SkyBranchSwitchOutcomeView,
     SkyBranchSwitchPreviewView, SkyCompanionFixView, SkyConflictResolutionOutcome, SkyConflictSide,
     SkyDirtyWorktreeAction, SkyEditorLifecycleEvent, SkyExecuteBranchSwitchRequest,
     SkyGitImportReportView, SkyHeadWatcherNoticeView, SkyHumanEditNoticeView, SkyNoticesSnapshot,
     SkyProjectOverview, SkyResolveConstellationConflictRequest, SkyResolveJournalOutcome,
     SkyResolveJournalRequest, SkyResolveStarMetadataConflictRequest, SkyRevertHumanEditOutcome,
-    SkyRevertHumanEditRequest, SkyStarView, SkyUiError, build_companion_fix_message,
+    SkyRevertHumanEditRequest, SkyUiError, build_companion_fix_message,
     extract_companion_star_proposal, sky_open_observatory_editor_session,
 };
 use ikore_editor::TextPosition;
@@ -415,11 +415,12 @@ impl SkyBackend for CoreSkyBackend {
     }
 }
 
-/// Active section inside the existing Vault view (`4-Q98`: no new top-level view).
+/// What the Observatory shows: the Sky, or the files and links of the workspace, which stay here
+/// until the Workspace has them (`4-Q98`, `4D4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum VaultSection {
-    #[default]
     FilesAndGraph,
+    #[default]
     Sky,
 }
 
@@ -553,8 +554,6 @@ pub(crate) struct SkyUi {
     pub(crate) loading: bool,
     pub(crate) notices_loading: bool,
     pub(crate) busy: bool,
-    pub(crate) selected_constellation_id: Option<String>,
-    pub(crate) selected_star_id: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) copied_trailer_id: Option<String>,
@@ -597,8 +596,6 @@ impl SkyUi {
         self.loading = false;
         self.notices_loading = false;
         self.busy = false;
-        self.selected_constellation_id = None;
-        self.selected_star_id = None;
         self.notice = None;
         self.error = None;
         self.copied_trailer_id = None;
@@ -663,36 +660,6 @@ impl SkyUi {
     pub(crate) fn apply_overview(&mut self, overview: SkyProjectOverview) {
         self.loading = false;
         self.error = None;
-        // Keep current selection when still present; otherwise pick the first Constellation/Star.
-        let con_valid = self
-            .selected_constellation_id
-            .as_ref()
-            .is_some_and(|id| overview.constellations.iter().any(|c| &c.id == id));
-        if !con_valid {
-            self.selected_constellation_id = overview.constellations.first().map(|c| c.id.clone());
-        }
-        let star_valid = self.selected_star_id.as_ref().is_some_and(|id| {
-            overview
-                .constellations
-                .iter()
-                .flat_map(|c| c.stars.iter())
-                .any(|s| &s.id == id)
-        });
-        if !star_valid {
-            self.selected_star_id = self
-                .selected_constellation_id
-                .as_ref()
-                .and_then(|cid| overview.constellations.iter().find(|c| &c.id == cid))
-                .and_then(|c| c.stars.first())
-                .or_else(|| {
-                    overview
-                        .constellations
-                        .iter()
-                        .flat_map(|c| c.stars.iter())
-                        .next()
-                })
-                .map(|s| s.id.clone());
-        }
         // Keep per-file linter error highlights in sync with active human-edit notifications.
         self.sync_error_lines_from_notices(&overview.human_edit_notices);
         self.last_overview_revision = Some(overview.revision);
@@ -781,34 +748,6 @@ impl SkyUi {
         }
     }
 
-    /// Discrete fixed guidance line shown once in the Sky section (`4-Q98`).
-    pub(crate) fn guidance_text(&self) -> &str {
-        self.overview
-            .as_ref()
-            .map(|o| o.coverage.guidance_message.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(SKY_COVERAGE_GUIDANCE)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn selected_constellation(
-        &self,
-    ) -> Option<&ikore_core::sky_ui::SkyConstellationView> {
-        let overview = self.overview.as_ref()?;
-        let id = self.selected_constellation_id.as_ref()?;
-        overview.constellations.iter().find(|c| &c.id == id)
-    }
-
-    pub(crate) fn selected_star(&self) -> Option<&SkyStarView> {
-        let overview = self.overview.as_ref()?;
-        let id = self.selected_star_id.as_ref()?;
-        overview
-            .constellations
-            .iter()
-            .flat_map(|c| c.stars.iter())
-            .find(|s| &s.id == id)
-    }
-
     pub(crate) fn persistent_red_banners(&self) -> Vec<&SkyHumanEditNoticeView> {
         self.human_edit_notices()
             .iter()
@@ -883,39 +822,6 @@ impl AppModel {
         cx.notify();
     }
 
-    pub(crate) fn select_sky_constellation(&mut self, id: String, cx: &mut Context<Self>) {
-        self.sky.selected_constellation_id = Some(id.clone());
-        if let Some(first_star) = self
-            .sky
-            .overview
-            .as_ref()
-            .and_then(|o| o.constellations.iter().find(|c| c.id == id))
-            .and_then(|c| c.stars.first())
-            .map(|s| s.id.clone())
-        {
-            self.sky.selected_star_id = Some(first_star);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn select_sky_star(&mut self, id: String, cx: &mut Context<Self>) {
-        self.sky.selected_star_id = Some(id.clone());
-        if let Some(con_id) = self
-            .sky
-            .overview
-            .as_ref()
-            .and_then(|o| {
-                o.constellations
-                    .iter()
-                    .find(|c| c.stars.iter().any(|s| s.id == id))
-            })
-            .map(|c| c.id.clone())
-        {
-            self.sky.selected_constellation_id = Some(con_id);
-        }
-        cx.notify();
-    }
-
     /// Polls lightweight `sky_notices` on the lifecycle timer (`4-Q112`).
     ///
     /// Never fetches the full `SkyProjectOverview` unless `Vault -> Sky` is currently visible AND
@@ -957,6 +863,7 @@ impl AppModel {
                         && model.sky.vault_section == VaultSection::Sky;
                     if sky_visible && model.sky.last_overview_revision != Some(revision) {
                         model.refresh_sky_overview(cx);
+                        model.refresh_observatory(cx);
                     }
                 }
                 cx.notify();
@@ -2861,9 +2768,6 @@ pub(crate) mod tests {
         let mut sky = SkyUi::default();
         sky.apply_overview(empty_overview(false));
         assert_eq!(sky.coverage_line(), None);
-        assert_eq!(sky.guidance_text(), SKY_COVERAGE_GUIDANCE);
-        assert!(sky.selected_constellation().is_none());
-        assert!(sky.selected_star().is_none());
         assert_eq!(sky.attention_count(), 0);
         assert!(!sky.overview.as_ref().unwrap().is_git_repo);
     }
@@ -2897,12 +2801,19 @@ pub(crate) mod tests {
         assert_eq!(sky.coverage_line(), Some("Sky: indexing"));
     }
 
+    /// A project whose Sky has no notes, for what the panel says beside them.
+    fn empty_sky() -> Arc<dyn crate::observatory_v4::backend::ObservatoryBackend> {
+        use crate::observatory_v4::demo::{DemoBackend, Loading};
+        Arc::new(DemoBackend::new(Loading::Ready, false))
+    }
+
     #[gpui::test]
     fn sky_vault_actions_delegate_to_backend_and_sync_notifications(cx: &mut gpui::TestAppContext) {
         let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
         let (model, visual) = cx.add_window_view(|_, cx| {
             let mut m = AppModel::new_for_test(cx);
             m.set_sky_backend_for_test(backend.clone());
+            m.observatory_v4.backend = Some(empty_sky());
             m.workspace.update(cx, |ws, _| {
                 ws.project_id = Some("proj-1".into());
                 ws.root_path = Some("/repo".into());
@@ -2946,7 +2857,6 @@ pub(crate) mod tests {
         // Persistent red banner renders non-modally and Sky section elements exist.
         assert!(visual.debug_bounds("sky-persistent-red-banner:2").is_some());
         assert!(visual.debug_bounds("sky-coverage-label").is_some());
-        assert!(visual.debug_bounds("sky-guidance-text").is_some());
         assert!(visual.debug_bounds("sky-journal-keep:tx-proj-1").is_some());
         assert!(
             visual
@@ -2954,7 +2864,6 @@ pub(crate) mod tests {
                 .is_some()
         );
         assert!(visual.debug_bounds("sky-journal-keep:tx-neb-1").is_some());
-        assert!(visual.debug_bounds("sky-apply-symbol:0").is_some());
         assert!(
             visual
                 .debug_bounds("sky-copy-trailer:pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A")
@@ -3039,6 +2948,7 @@ pub(crate) mod tests {
         let (model, visual) = cx.add_window_view(|_, cx| {
             let mut m = AppModel::new_for_test(cx);
             m.set_sky_backend_for_test(backend.clone());
+            m.observatory_v4.backend = Some(empty_sky());
             m.workspace.update(cx, |ws, _| {
                 ws.project_id = Some("proj-1".into());
                 ws.root_path = Some("/repo".into());
@@ -3058,9 +2968,8 @@ pub(crate) mod tests {
             visual.debug_bounds("sky-coverage-label").is_none(),
             "coverage line must be omitted completely when denominator is absent (4-Q98, 4d)"
         );
-        assert!(visual.debug_bounds("sky-guidance-text").is_some());
         assert!(visual.debug_bounds("sky-non-git-note").is_some());
-        assert!(visual.debug_bounds("sky-constellations-empty").is_some());
+        assert!(visual.debug_bounds("observatory-empty").is_some());
     }
 
     #[test]
@@ -4079,8 +3988,9 @@ pub(crate) mod tests {
         assert!(visual.debug_bounds("sky-branch-selector").is_some());
         assert!(visual.debug_bounds("sky-red-banner-strip").is_some());
 
-        // Switching to Vault on `Files & Graph` still does NOT call `overview`.
+        // The files and links of the workspace still do NOT call `overview`.
         model.update(visual, |m, cx| {
+            m.select_vault_section(VaultSection::FilesAndGraph, cx);
             m.select_view(AppView::Vault, cx);
             m.refresh_sky_notices(cx);
         });

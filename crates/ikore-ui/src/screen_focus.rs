@@ -38,6 +38,7 @@ impl AppModel {
         let focus = match self.active_view() {
             AppView::Logs => &self.logs_v4.focus,
             AppView::Pulsations => &self.pulsations_v4.focus,
+            AppView::Vault => &self.observatory_v4.focus_handles,
             _ => return false,
         };
         focus.holds(window, cx)
