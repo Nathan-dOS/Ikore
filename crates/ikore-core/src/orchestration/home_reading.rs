@@ -68,10 +68,9 @@ pub struct HomeQuery {
     pub runs_since: String,
     /// Changed files are only named for runs that ended after this (milliseconds).
     pub files_since_ms: i64,
-    /// Tokens of this moment or later (RFC 3339).
-    pub usage_since: String,
-    /// Minutes the clock of the developer is ahead of UTC: a day ends at their midnight.
-    pub utc_offset_minutes: i32,
+    /// The days whose tokens are read, the oldest first: `2026-12-23` and when it began for the
+    /// developer (RFC 3339). A day ends where the next one begins, also when the clocks change.
+    pub usage_days: Vec<(String, String)>,
     /// Runs of each engine of each project at most.
     pub most_runs: usize,
 }
@@ -187,30 +186,38 @@ impl PersistenceService {
     }
 
     fn usage_by_day(&self, query: &HomeQuery) -> Result<Vec<DayUsage>, Error> {
-        let shift = format!("{:+} minutes", query.utc_offset_minutes);
-        Ok(self
-            .connection()?
-            .prepare(
-                "SELECT project_id, date(started_at, ?2) AS day,
-                        COALESCE(observed_model, requested_model, 'Unknown model') AS model,
-                        COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                        SUM(MAX(COALESCE(total_tokens, 0),
-                                COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)))
-                   FROM all_token_usage_records
-                  WHERE julianday(started_at) >= julianday(?1)
-                  GROUP BY project_id, day, model ORDER BY day, project_id, model",
-            )?
-            .query_map(params![query.usage_since, shift], |row| {
-                Ok(DayUsage {
+        let db = self.connection()?;
+        // The text of a moment is indexed and its value is not: whole days of room on each side
+        // hold any time zone, and what is left is compared by its value.
+        let mut statement = db.prepare(
+            "SELECT project_id,
+                    COALESCE(observed_model, requested_model, 'Unknown model') AS model,
+                    COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                    SUM(MAX(COALESCE(total_tokens, 0),
+                            COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)))
+               FROM all_token_usage_records
+              WHERE started_at >= date(?1, '-2 days')
+                AND started_at < date(COALESCE(?2, '9999-01-01'), '+3 days')
+                AND julianday(started_at) >= julianday(?1)
+                AND (?2 IS NULL OR julianday(started_at) < julianday(?2))
+              GROUP BY project_id, model ORDER BY project_id, model",
+        )?;
+        let mut usage = Vec::new();
+        for (index, (day, from)) in query.usage_days.iter().enumerate() {
+            let to = query.usage_days.get(index + 1).map(|(_, next)| next);
+            let mut rows = statement.query(params![from, to])?;
+            while let Some(row) = rows.next()? {
+                usage.push(DayUsage {
                     project_id: row.get(0)?,
-                    day: row.get(1)?,
-                    model: row.get(2)?,
-                    input: row.get(3)?,
-                    output: row.get(4)?,
-                    total: row.get(5)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?)
+                    day: day.clone(),
+                    model: row.get(1)?,
+                    input: row.get(2)?,
+                    output: row.get(3)?,
+                    total: row.get(4)?,
+                });
+            }
+        }
+        Ok(usage)
     }
 }
 

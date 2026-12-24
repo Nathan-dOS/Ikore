@@ -14,7 +14,7 @@ use ikore_core::persistence_service::{
 };
 use ikore_core::terminals::{CliAvailability, CliBackend, TerminalsSnapshot};
 
-use super::Visit;
+use super::{Place, Visit};
 use crate::app_model::{AppModel, AppView};
 use crate::needs_you::demo as needs;
 use crate::needs_you::words::Act;
@@ -572,13 +572,14 @@ impl AppModel {
             since: Some(left),
             away: now - left,
             seen_at: Some(now),
-            seen: std::iter::once("files:exec-docs-22".to_owned()).collect(),
+            seen: std::iter::once(("files:exec-docs-22".to_owned(), now)).collect(),
             resolved: Vec::new(),
         });
-        self.home_v4.place = Some((
-            AppView::Workspace,
-            Some("crates/ikore-ui/src/pulsations_v4/lanes.rs".into()),
-        ));
+        self.home_v4.place = Some(Place {
+            project: self.open_project_id(cx),
+            view: AppView::Workspace,
+            what: Some("crates/ikore-ui/src/pulsations_v4/lanes.rs".into()),
+        });
         self.needs_you.seed(queue(large));
         let found = |backend: CliBackend, version: &str| CliAvailability {
             backend,

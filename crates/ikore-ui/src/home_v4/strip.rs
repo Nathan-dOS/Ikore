@@ -16,7 +16,7 @@ use crate::theme;
 
 /// How much time a strip shows.
 pub(crate) const REACH: Ms = 8 * HOUR;
-pub(crate) const HEIGHT: f32 = 46.0;
+pub(crate) const HEIGHT: f32 = 42.0;
 /// The ground of the pulses, from the bottom.
 const FOOT: f32 = 4.0;
 /// How much a pulse goes up with each agent.
@@ -84,8 +84,8 @@ pub(crate) fn shapes(project: &Project, now: Ms, width: f32) -> Vec<Shape> {
         .runs
         .iter()
         .enumerate()
-        .filter(|(_, run)| project.runs().any(|known| std::ptr::eq(known, *run)))
         .filter(|(_, run)| run.end_or(now) > now - REACH && run.data.start_ms <= now)
+        .filter(|(_, run)| super::story::counts(run))
         .collect();
     let most = shown.iter().map(|(_, run)| run.height()).max();
     let unit = UNIT.min((HEIGHT - FOOT - 8.0) / most.unwrap_or(1).max(1) as f32);

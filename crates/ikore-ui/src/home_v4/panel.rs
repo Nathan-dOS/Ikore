@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, 
 use ikore_core::persistence_service::NeedsYouItem;
 use ikore_core::terminals::{CliAvailabilityState, CliBackend};
 
-use super::story::{Line, Project, compact};
+use super::story::{Aim, Line, Project, compact};
 use super::trip::Go;
 use super::{Chart, Picked, Tab, charts, line_key, queue_key};
 use crate::app_model::AppModel;
@@ -604,15 +604,17 @@ fn line_sections(model: &AppModel, line: &Line, cx: &mut Context<AppModel>) -> V
         None => line.group.words().to_owned(),
     };
     let id = line.id.clone();
-    let go = small_btn(
-        "home-follow",
-        line.aim.words(),
-        ButtonVariant::Primary,
-        true,
-        cx,
-        move |model, window, cx| model.follow_home_line(&id, window, cx),
-    )
-    .into_any_element();
+    let go = (line.aim != Aim::Nowhere).then(|| {
+        small_btn(
+            "home-follow",
+            line.aim.words(),
+            ButtonVariant::Primary,
+            true,
+            cx,
+            move |model, window, cx| model.follow_home_line(&id, window, cx),
+        )
+        .into_any_element()
+    });
     let mut sections = vec![
         head(
             place,
@@ -626,7 +628,7 @@ fn line_sections(model: &AppModel, line: &Line, cx: &mut Context<AppModel>) -> V
                     })
                     .into_any_element(),
             ],
-            vec![go],
+            go.into_iter().collect(),
         )
         .into_any_element(),
     ];

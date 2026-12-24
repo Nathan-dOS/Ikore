@@ -868,6 +868,7 @@ impl AppModel {
             .needs_you
             .item(id)
             .map(|item| (item.project_id.clone(), receipt(item, choice)));
+        let home = self.active_view() == AppView::Home;
         let state = &mut self.needs_you;
         let text = told.as_ref().map(|(_, text)| text.clone());
         // The next question of the same batch takes the place of this one, under the same id.
@@ -882,7 +883,7 @@ impl AppModel {
             if state.draft.as_ref().is_some_and(|draft| draft.item == id) {
                 state.draft = None;
             }
-            if state.open && state.draft.is_none() && state.asking.is_none() {
+            if (state.open || home) && state.draft.is_none() && state.asking.is_none() {
                 state.take_focus = Some(TakeFocus::Card);
             }
             cx.notify();
@@ -920,7 +921,7 @@ impl AppModel {
             state.draft = None;
         }
         // The developer may already be writing on another one.
-        if state.open && state.draft.is_none() && state.asking.is_none() {
+        if (state.open || home) && state.draft.is_none() && state.asking.is_none() {
             state.take_focus = Some(TakeFocus::Card);
         }
         if let Some(text) = text {

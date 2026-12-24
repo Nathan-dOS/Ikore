@@ -8,7 +8,7 @@
 //! same items, the same answers and the same commands as the quick card.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ use self::trip::{Came, Trip};
 use crate::app_model::{AppModel, AppView};
 use crate::needs_you::words;
 use crate::pulsations_v4::history::{HOUR, MINUTE, Ms, Pulses};
+use crate::pulsations_v4::timeline::midnight;
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod charts;
@@ -50,6 +51,8 @@ const QUIET_TICK: Duration = Duration::from_secs(20);
 const MOST_RUNS: usize = 600;
 /// What was answered today, at most.
 const RECEIPTS: usize = 60;
+/// What was opened, at most.
+const SEEN: usize = 400;
 /// Things of the queue on screen before "Show more".
 pub(crate) const QUEUE_ROWS: usize = 8;
 
@@ -92,6 +95,15 @@ pub(crate) enum Chart {
     Rework,
 }
 
+/// A place of a project that is not the Home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) project: Option<String>,
+    pub(crate) view: AppView,
+    /// What was open there.
+    pub(crate) what: Option<String>,
+}
+
 /// Something answered today.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved {
@@ -109,15 +121,13 @@ struct Visit {
     away: Ms,
     /// The last moment the Home was on screen.
     seen_at: Option<Ms>,
-    /// What was opened somewhere since then.
-    seen: HashSet<String>,
+    /// What was opened, here or on another screen, and when.
+    seen: HashMap<String, Ms>,
     resolved: Vec<Resolved>,
 }
 
 impl Visit {
     fn write(&self) -> String {
-        let mut seen: Vec<&String> = self.seen.iter().collect();
-        seen.sort_unstable();
         let resolved: Vec<Value> = self
             .resolved
             .iter()
@@ -127,7 +137,7 @@ impl Visit {
             "since": self.since,
             "away": self.away,
             "seenAt": self.seen_at,
-            "seen": seen,
+            "seen": self.seen,
             "resolved": resolved,
         })
         .to_string()
@@ -142,7 +152,12 @@ impl Visit {
             since: value["since"].as_i64(),
             away: value["away"].as_i64().unwrap_or_default(),
             seen_at: value["seenAt"].as_i64(),
-            seen: list("seen").iter().filter_map(words).collect(),
+            seen: value["seen"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(what, at)| Some((what.clone(), at.as_i64()?)))
+                .collect(),
             resolved: list("resolved")
                 .iter()
                 .filter_map(|done| {
@@ -190,8 +205,10 @@ pub(crate) struct HomeV4 {
     pub(crate) lines: Vec<Line>,
     pub(crate) week: Week,
     visit: Option<Visit>,
+    /// When the visit was last written down.
+    written_at: Option<Ms>,
     /// Where the developer was before the Home, to go on from there (`UF8`).
-    pub(crate) place: Option<(AppView, Option<String>)>,
+    pub(crate) place: Option<Place>,
 
     pub(crate) show_all: bool,
     pub(crate) show_resolved: bool,
@@ -255,6 +272,7 @@ impl Default for HomeV4 {
             lines: Vec::new(),
             week: Week::default(),
             visit: None,
+            written_at: None,
             place: None,
             show_all: false,
             show_resolved: false,
@@ -330,14 +348,23 @@ impl HomeV4 {
     }
 
     pub(crate) fn has_seen(&self, line: &Line) -> bool {
-        self.visit.as_ref().is_some_and(|visit| {
-            visit.seen.contains(&line.id)
-                || (line.id.starts_with("run:")
-                    && line
-                        .run
-                        .as_ref()
-                        .is_some_and(|run| visit.seen.contains(run)))
-        })
+        let Some(visit) = &self.visit else {
+            return false;
+        };
+        let run = line.run.as_ref();
+        let opened = run.filter(|_| line.id.starts_with("run:"));
+        let at = visit
+            .seen
+            .get(&line.id)
+            .max(opened.and_then(|run| visit.seen.get(run)));
+        // A run looked at while it still went on ended unseen.
+        let end = opened
+            .zip(line.project.as_ref())
+            .and_then(|(run, (project, _))| {
+                let pulses = &self.project(project)?.pulses;
+                pulses.runs[pulses.run_by_id(run)?].data.end_ms
+            });
+        at.is_some_and(|at| end.is_none_or(|end| *at >= end))
     }
 
     /// What was answered today, the newest first, of the projects on screen.
@@ -365,7 +392,8 @@ impl HomeV4 {
         if let Some(seen) = visit.seen_at.filter(|seen| now - seen >= AWAY) {
             visit.since = Some(seen);
             visit.away = now - seen;
-            visit.seen.clear();
+            // What was opened on another screen meanwhile is not new.
+            visit.seen.retain(|_, at| *at >= seen);
         }
         visit.seen_at = Some(now);
     }
@@ -447,7 +475,10 @@ fn joined(history: PulseHistory, now: Ms) -> Pulses {
 impl AppModel {
     /// The Home is where the queue is answered: the quick card does not open over it.
     pub(crate) fn home_has_the_queue(&self) -> bool {
-        self.active_view() == AppView::Home && self.needs_you.loaded
+        self.active_view() == AppView::Home
+            && self.needs_you.loaded
+            && !self.covers_the_screen()
+            && !self.settings_modal.open
     }
 
     /// Where the developer comes from is where they may go on (`UF8`).
@@ -457,7 +488,33 @@ impl AppModel {
             return;
         }
         let what = crate::shell::active_sub_item_label(self, from, cx);
-        self.home_v4.place = Some((from, what));
+        let project = self.open_project_id(cx);
+        if let Some(project) = project.as_ref().filter(|_| !self.home_v4.demo) {
+            let text = json!({"view": from.id(), "what": what}).to_string();
+            self.persist_ui_preference(&place_key(project), &text);
+        }
+        self.home_v4.place = Some(Place {
+            project,
+            view: from,
+            what,
+        });
+    }
+
+    /// Another project is open: the place to go on from is the one it was left at.
+    pub(crate) fn recall_place_for_home(&mut self, project: &str) {
+        if self.home_v4.demo {
+            return;
+        }
+        let kept = self
+            .read_ui_preference(&place_key(project))
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        self.home_v4.place = kept.and_then(|kept| {
+            Some(Place {
+                project: Some(project.to_owned()),
+                view: AppView::from_id(kept["view"].as_str()?),
+                what: kept["what"].as_str().map(str::to_owned),
+            })
+        });
     }
 
     /// Another screen takes the place of the Home.
@@ -493,37 +550,50 @@ impl AppModel {
             self.home_v4.visit = Visit::read(&text);
         }
         let now = self.home_v4.now();
-        let before = self.home_v4.visit.clone();
+        let since = |state: &HomeV4| state.visit.as_ref().map(|visit| visit.since);
+        let before = since(&self.home_v4);
         self.home_v4.look(now);
-        let kept = before.as_ref().and_then(|visit| visit.seen_at);
-        let moved =
-            before.map(|visit| visit.since) != self.home_v4.visit.as_ref().map(|visit| visit.since);
-        if moved || kept.is_none_or(|kept| now - kept >= MINUTE) {
+        let written = self.home_v4.written_at;
+        if before != since(&self.home_v4) || written.is_none_or(|at| now - at >= MINUTE) {
             self.keep_home_visit();
         }
         cx.notify();
     }
 
-    fn keep_home_visit(&self) {
+    fn keep_home_visit(&mut self) {
         if self.home_v4.demo {
             return;
         }
+        self.home_v4.written_at = Some(self.home_v4.now());
         if let Some(visit) = &self.home_v4.visit {
             self.persist_ui_preference(VISIT_KEY, &visit.write());
         }
     }
 
-    /// Something of "since you left" was opened, here or on another screen.
+    /// The app closes with the Home on screen: until now is when it was last seen.
+    pub(crate) fn close_home(&mut self, cx: &mut Context<Self>) {
+        if self.active_view() == AppView::Home && self.home_v4.visit.is_some() {
+            self.look_at_home(cx);
+            self.keep_home_visit();
+        }
+    }
+
+    /// Something was opened, here or on another screen. What it is may only be told later, on the
+    /// way back to the Home.
     pub(crate) fn mark_seen_on_home(&mut self, what: &str) {
-        let known = self
-            .home_v4
-            .lines
-            .iter()
-            .any(|line| line.id == what || line.run.as_deref() == Some(what));
-        if known
-            && let Some(visit) = &mut self.home_v4.visit
-            && visit.seen.insert(what.to_owned())
-        {
+        let now = self.home_v4.now();
+        let Some(visit) = &mut self.home_v4.visit else {
+            return;
+        };
+        let before = visit.seen.insert(what.to_owned(), now);
+        while visit.seen.len() > SEEN {
+            let oldest = visit.seen.iter().min_by_key(|(_, at)| **at);
+            let Some(oldest) = oldest.map(|(what, _)| what.clone()) else {
+                break;
+            };
+            visit.seen.remove(&oldest);
+        }
+        if before.is_none_or(|before| now - before >= MINUTE) {
             self.keep_home_visit();
         }
     }
@@ -561,13 +631,10 @@ impl AppModel {
         let query = HomeQuery {
             runs_since: text(now - story::REACH),
             files_since_ms: state.since(),
-            usage_since: text(crate::pulsations_v4::timeline::day_start(
-                now - (story::DAYS as Ms - 1) * crate::pulsations_v4::history::DAY,
-            )),
-            utc_offset_minutes: crate::pulsations_v4::timeline::local(now)
-                .offset()
-                .local_minus_utc()
-                / 60,
+            usage_days: story::last_days(now)
+                .into_iter()
+                .map(|day| (day.to_string(), text(midnight(day, now))))
+                .collect(),
             most_runs: MOST_RUNS,
         };
         let before = state.read.clone();
@@ -630,7 +697,7 @@ impl AppModel {
                 name: project.name.clone(),
                 branch: project.branch.clone(),
                 pulses: Rc::new(pulses),
-                files: project.files.clone(),
+                files: Rc::new(project.files.clone()),
             })
             .collect();
         // What could not be read now stays as it was.
@@ -666,7 +733,11 @@ impl AppModel {
             .usage
             .iter()
             .filter(|used| match &state.filter {
-                None => true,
+                // What a project that is gone spent has no run to go with it here.
+                None => used
+                    .project_id
+                    .as_deref()
+                    .is_none_or(|id| state.project(id).is_some()),
                 only => used.project_id == *only,
             })
             .collect();
@@ -825,6 +896,8 @@ impl AppModel {
         if self.home_v4.filter == project {
             return;
         }
+        // What an answer asked for goes away with its thing.
+        self.needs_you.rest(cx);
         let state = &mut self.home_v4;
         state.filter = project;
         state.picked = None;
@@ -866,7 +939,13 @@ impl AppModel {
     /// `Ctrl+Enter` acts on the open thing of the queue, or takes the first next step when
     /// nothing waits (`N166`). What asks before it acts still asks.
     pub(crate) fn home_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Only what was already open on screen is answered: another one is shown first.
+        let drawn = self.home_v4.open.clone();
         self.keep_one_open();
+        if self.home_v4.open != drawn {
+            cx.notify();
+            return;
+        }
         if self.needs_you.lit_item().is_some() {
             self.needs_you_enter(window, cx);
         } else if let Some(step) = view::next_steps(self, cx).into_iter().next() {
@@ -876,6 +955,11 @@ impl AppModel {
 
     /// `Esc` on the Home: what an answer asked for, the search, then the filter (`QH2`).
     pub(crate) fn home_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        // A project that takes long to open does not hold the Home.
+        if self.home_v4.pending.is_some() {
+            self.give_the_trip_up(cx);
+            return true;
+        }
         if self.needs_you.asking.is_some() || self.needs_you.draft.is_some() {
             self.needs_you_escape(cx);
             return true;
@@ -1036,13 +1120,13 @@ impl AppModel {
         }
         self.mark_seen_on_home(id);
         let go = match aim {
-            Aim::Queue(_) => return,
+            Aim::Queue(_) | Aim::Nowhere => return,
             Aim::Run { project, run } => trip::Go::Run {
                 project,
                 run,
                 review: false,
             },
-            Aim::Lanes(project) => trip::Go::Lanes(project),
+            Aim::Lanes(project) => trip::Go::Lanes(Some(project)),
             Aim::File { project, path } => trip::Go::File { project, path },
         };
         self.go_from_home(go, &line_key(id), window, cx);
@@ -1057,6 +1141,10 @@ impl AppModel {
 /// Nothing was open before and nothing leaves: the first one is just there.
 fn before_first(folding: &Option<(String, f32)>, leaving: &[Leaving]) -> bool {
     folding.is_none() && leaving.is_empty()
+}
+
+fn place_key(project: &str) -> String {
+    format!("ui.home.place:{project}")
 }
 
 pub(crate) fn queue_key(id: &str) -> String {

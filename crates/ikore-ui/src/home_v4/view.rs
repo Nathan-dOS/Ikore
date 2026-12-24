@@ -10,12 +10,12 @@ use gpui::{
 };
 use ikore_core::persistence_service::NeedsYouItem;
 
-use super::story::{Found, Group, Line, Project, compact, since_words};
+use super::story::{Aim, Found, Group, Line, Project, compact, since_words};
 use super::strip::{self, Look};
 use super::trip::Go;
 use super::{
     ARRIVES, ARRIVES_STEP, Chart, FILTERS, FILTERS_STEP, FLASH, GROWS, GROWS_AFTER, GROWS_STEP,
-    Hover, LEAVES, Leaving, OPENS, Picked, line_key, part, queue_key, strip_key,
+    Hover, LEAVES, Leaving, OPENS, Picked, Place, line_key, part, queue_key, strip_key,
 };
 use crate::app_model::{AppModel, AppView};
 use crate::flow::FlowTarget;
@@ -34,7 +34,7 @@ use crate::widgets::{StateMark, icon, info_tip, small_icon_button, state_mark, t
 pub(crate) const STEPS: usize = 18;
 const WIDEST: f32 = 1120.0;
 const MARGIN: f32 = 22.0;
-const ROW: f32 = 36.0;
+const ROW: f32 = 34.0;
 /// The columns every band shares: the mark, then the name of the project.
 const MARK: f32 = 14.0;
 const NAME: f32 = 86.0;
@@ -96,11 +96,11 @@ pub(crate) fn home_panel(
                     }
                 })
                 .px(px(MARGIN))
-                .pt(px(20.0))
+                .pt(px(16.0))
                 .pb(px(foot_room))
                 .flex()
                 .flex_col()
-                .gap(px(26.0))
+                .gap(px(22.0))
                 .when(start, |page| page.child(open_project(model, cx)))
                 .when(!start, |page| {
                     page.child(band(model, 0, at, queue(model, at, cx)))
@@ -588,7 +588,7 @@ fn opened(model: &AppModel, item: &NeedsYouItem, cx: &mut Context<AppModel>) -> 
         .w_full()
         .px(px(PAD))
         .pt(px(12.0))
-        .pb(px(14.0))
+        .pb(px(12.0))
         .child(
             div()
                 .absolute()
@@ -734,7 +734,8 @@ pub(crate) fn next_steps(model: &AppModel, cx: &gpui::App) -> Vec<Step> {
                 go: Go::Step(step.target),
             });
         }
-        if let Some((view, what)) = &model.home_v4.place {
+        let place = model.home_v4.place.as_ref();
+        if let Some(Place { view, what, .. }) = place.filter(|place| place.project == open) {
             let what = what.as_ref().map_or_else(String::new, |what| {
                 format!(" · {}", what.rsplit('/').next().unwrap_or(what))
             });
@@ -1173,7 +1174,7 @@ fn lane(
     div()
         .relative()
         .flex_shrink_0()
-        .h(px(if narrow { 72.0 } else { 58.0 }))
+        .h(px(if narrow { 66.0 } else { 52.0 }))
         .px(px(PAD))
         .when(index > 0, |lane| {
             lane.border_t_1().border_color(theme::border())
@@ -1554,7 +1555,7 @@ fn line(
                 .text_color(ink)
                 .child(told.words.clone()),
         )
-        .child(
+        .children((told.aim != Aim::Nowhere).then(|| {
             div()
                 .id(SharedString::from(button))
                 .debug_selector(move || button_selector.clone())
@@ -1578,8 +1579,8 @@ fn line(
                     model.follow_home_line(&go, window, cx);
                 }))
                 .child(told.aim.words())
-                .child(icon(Icon::ArrowRight, px(12.0), theme::text_muted())),
-        )
+                .child(icon(Icon::ArrowRight, px(12.0), theme::text_muted()))
+        }))
 }
 
 // ------------------------------------------------------------------ the week

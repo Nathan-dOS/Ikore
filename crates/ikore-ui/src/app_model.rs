@@ -1717,6 +1717,7 @@ impl AppModel {
     pub(crate) fn open_selected_workspace(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.canvas_can_leave(cx) {
             self.pending_canvas_workspace = Some(path);
+            self.give_the_trip_up(cx);
             self.status = "Saving the drawing before changing projects…".into();
             self.select_view(AppView::Canvas, cx);
             return;
@@ -9074,6 +9075,14 @@ impl AppModel {
                 // the next steps there.
                 if model.active_view != AppView::Home {
                     model.select_view(AppView::Home, cx);
+                } else {
+                    model.open_home(cx);
+                }
+                if !model.projects_sidebar.user_toggled {
+                    model.projects_sidebar.open =
+                        crate::projects_sidebar::ProjectsSidebar::default_open_for_view(
+                            AppView::Home,
+                        );
                 }
             });
         }));
@@ -9093,11 +9102,13 @@ impl AppModel {
                 self.status = "Ready — select a workspace".into();
             }
             Ok(Err(error)) => {
+                self.give_the_trip_up(cx);
                 self.hydrating = false;
                 self.status = format!("Failed to restore session: {error}").into();
                 self.push_header_notice(HeaderNoticeKind::Error, error, cx);
             }
             Err(error) => {
+                self.give_the_trip_up(cx);
                 self.hydrating = false;
                 self.status = format!("Restore worker failed: {error}").into();
                 self.push_header_notice(
@@ -9232,6 +9243,7 @@ impl AppModel {
         self.reset_pipelines_v4_for_project_switch(cx);
         self.apply_pending_sidebar_session(&restored.project_id, cx);
         self.arrive_at_visit(&restored.project_id, cx);
+        self.recall_place_for_home(&restored.project_id);
         self.home_project_opened(&restored.project_id, cx);
         let active_view = self.active_view;
         self.needs_resync = false;
@@ -9410,6 +9422,7 @@ impl AppModel {
 
     fn flush_pending_session(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let companion = self.flush_companion_for_shutdown(cx);
+        self.close_home(cx);
         if let Some(backend) = &self.pulsations_backend {
             backend.set_viewing_execution(None);
         }

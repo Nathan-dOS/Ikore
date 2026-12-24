@@ -621,7 +621,16 @@ impl Render for AppModel {
                     model.cycle_current_section(1, cx);
                 }
             }))
+            .capture_key_up(cx.listener(|model, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    model.shell_motion.primary_down = None;
+                }
+            }))
             .on_action(cx.listener(|model, _: &RunPrimaryFlowStep, window, cx| {
+                // Held down, it would answer the next thing before it was read.
+                if !model.shell_motion.presses_primary(Instant::now()) {
+                    return;
+                }
                 // What lies over the screen has its own answers: the ones under it stay put.
                 if model.settings_modal.open
                     || model.command_palette.open

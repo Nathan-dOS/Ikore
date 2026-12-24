@@ -213,12 +213,22 @@ pub(crate) struct ShellMotionState {
     /// Last time the right panel transitioned to collapsed, driving the `260 ms` reveal of
     /// the top-line "Show panel" button (`N211`).
     pub(crate) panel_collapsed_at: Option<Instant>,
+    /// The last primary step by its key, until the key goes up: a key held down is one step.
+    pub(crate) primary_down: Option<Instant>,
     /// Monotonic command sequence counter for [`UiCommandReceipt`].
     pub(crate) command_seq: u64,
 }
 
 impl ShellMotionState {
     pub(crate) const G_CHORD_TIMEOUT: Duration = Duration::from_millis(900);
+    /// The longest a held key takes to repeat. Past it, the key went up in another window.
+    const HELD: Duration = Duration::from_millis(1_200);
+
+    /// The key of the primary step went down at `now`. False when it only repeats.
+    pub(crate) fn presses_primary(&mut self, now: Instant) -> bool {
+        let before = self.primary_down.replace(now);
+        before.is_none_or(|before| now.saturating_duration_since(before) >= Self::HELD)
+    }
 
     pub(crate) fn start_rail_slide(&mut self, from_index: usize, to_index: usize) {
         if from_index == to_index {

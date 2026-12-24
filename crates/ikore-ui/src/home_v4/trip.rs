@@ -44,7 +44,7 @@ pub(crate) enum Go {
         project: String,
         run: String,
     },
-    /// Everything that ran, of one project or of the open one.
+    /// Everything that ran, of a project or of the open one.
     Lanes(Option<String>),
     File {
         project: String,
@@ -175,17 +175,27 @@ impl AppModel {
             self.land_from_home(go, Some(window), cx);
             return;
         }
+        let since = Instant::now();
         state.trip = Some(Trip {
             way: Way::There(go.clone()),
             key: key.to_owned(),
             from,
-            since: Instant::now(),
+            since,
             landed: None,
         });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(motion::HOME_ZOOM_IN).await;
             this.update_in(cx, |model, window, cx| {
-                model.land_from_home(go, Some(window), cx);
+                // Another way may have been taken meanwhile: the newest one counts.
+                let trip = model.home_v4.trip.as_ref();
+                if trip.is_none_or(|trip| trip.since != since) {
+                    return;
+                }
+                if model.active_view() == AppView::Home {
+                    model.land_from_home(go, Some(window), cx);
+                } else {
+                    model.give_the_trip_up(cx);
+                }
             })
             .ok();
         })
@@ -233,11 +243,27 @@ impl AppModel {
         }
     }
 
-    /// Called once a project is open: the trip that needed it goes on.
+    /// Called once a project is open: the trip that needed it goes on. One that needed another
+    /// project is over.
     pub(crate) fn home_project_opened(&mut self, project: &str, cx: &mut Context<Self>) {
-        if let Some((_, go)) = self.home_v4.pending.take_if(|(id, _)| id == project) {
-            self.arrive_from_home(go, None, cx);
+        match self.home_v4.pending.take() {
+            Some((id, go)) if id == project => self.arrive_from_home(go, None, cx),
+            Some(_) => self.give_the_trip_up(cx),
+            // Opened by hand: the Home did not lead here.
+            None => {
+                self.home_v4.came = None;
+                self.shell_motion.entered_from_home = false;
+            }
         }
+    }
+
+    /// The trip leads nowhere any more: its project did not open, or another way was taken.
+    pub(crate) fn give_the_trip_up(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.home_v4;
+        state.pending = None;
+        state.trip = None;
+        state.came = None;
+        cx.notify();
     }
 
     fn arrive_from_home(&mut self, go: Go, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -272,22 +298,14 @@ impl AppModel {
             }
             Go::Canvas { project, run } => {
                 self.select_view(AppView::Agents, cx);
+                self.mark_seen_on_home(&run);
                 let pipeline = self.pipeline_of_home_run(&project, &run);
                 self.open_pipeline_in_v4(pipeline, Some(run), cx);
             }
             Go::Logs { run, .. } => {
-                // The run of the first agent; a pipeline the list does not name opens it whole.
-                let first = self
-                    .logs
-                    .read(cx)
-                    .snapshot
-                    .runs
-                    .iter()
-                    .find(|known| known.pulsation_id.as_ref() == Some(&run))
-                    .map(|known| known.id.clone());
-                if let Some(first) = first {
-                    self.select_log_run(first, cx);
-                }
+                self.mark_seen_on_home(&run);
+                // The list is only read with Logs on screen: the run is chosen when it comes.
+                self.logs.update(cx, |logs, _| logs.want(run));
                 self.select_view(AppView::Logs, cx);
             }
             Go::Lanes(_) => {
@@ -444,8 +462,14 @@ pub(crate) fn overlay(
             let gone = trip.landed.map_or(0.0, |since| {
                 part(since, Duration::ZERO, motion::HOME_ZOOM_REVEAL, at)
             });
-            if gone >= 1.0 || trip.since.elapsed() > OPENING {
+            if gone >= 1.0 {
                 state.trip = None;
+                return None;
+            }
+            if trip.landed.is_none() && trip.since.elapsed() > OPENING {
+                state.trip = None;
+                state.pending = None;
+                state.came = None;
                 return None;
             }
             // The words of a screen the developer is about to see leave before it is there.

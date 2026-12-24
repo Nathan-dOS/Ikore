@@ -114,7 +114,7 @@ fn project(id: &str, runs: Vec<RunHistory>) -> Project {
         name: id.to_uppercase(),
         branch: Some("main".into()),
         pulses: Rc::new(joined(history, noon())),
-        files: HashMap::new(),
+        files: Rc::default(),
     }
 }
 
@@ -153,7 +153,7 @@ fn what_happened_is_told_by_kind_and_the_newest_first() {
             plain("star", "stars", Completed, 40, Some(35)),
         ],
     );
-    second.files.insert(
+    Rc::make_mut(&mut second.files).insert(
         "docs".into(),
         RunFiles {
             paths: vec!["docs/api.md".into(), "docs/login.md".into()],
@@ -217,6 +217,39 @@ fn a_kind_with_many_lines_counts_the_rest() {
     let lines = told(&[&project("one", runs)], ago(400));
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[4].1, "and 3 more deliveries");
+}
+
+/// "And 3 more" of one project opens that project; of several, no screen has them all. And a
+/// line that was seen is another one when something joins it.
+#[test]
+fn what_is_only_counted_leads_to_its_project_or_nowhere() {
+    let made = |project_id: &str, many: i64| {
+        let runs = (0..many)
+            .map(|index| {
+                plain(
+                    &format!("{project_id}-{index}"),
+                    "docs",
+                    SessionStatus::Completed,
+                    300 - index * 10,
+                    Some(290 - index * 10),
+                )
+            })
+            .collect();
+        project(project_id, runs)
+    };
+    let finished = |projects: &[&Project]| tell(projects, &[], ago(400)).remove(0);
+    let (one, two) = (made("one", 2), made("two", 1));
+    let line = finished(&[&one]);
+    assert_eq!(line.words, "2 runs finished");
+    assert_eq!(line.aim, Aim::Lanes("one".into()));
+    let both = finished(&[&one, &two]);
+    assert_eq!(both.words, "3 runs finished in 2 projects");
+    assert_eq!(both.aim, Aim::Nowhere);
+    assert_ne!(
+        finished(&[&made("one", 3)]).id,
+        line.id,
+        "one more joined it"
+    );
 }
 
 #[test]
@@ -506,13 +539,41 @@ fn a_short_trip_keeps_since_you_left_and_a_real_absence_opens_a_new_one() {
     home.look(ago(400));
     assert_eq!(home.visit.as_ref().unwrap().since, Some(ago(580)));
     assert_eq!(home.away(), Some(180 * MINUTE));
-    home.visit.as_mut().unwrap().seen.insert("run:a".into());
+    let seen = &mut home.visit.as_mut().unwrap().seen;
+    seen.insert("run:a".into(), ago(390));
+    seen.insert("b".into(), ago(350));
     home.look(ago(371));
     assert_eq!(home.visit.as_ref().unwrap().since, Some(ago(580)));
-    assert!(home.visit.as_ref().unwrap().seen.contains("run:a"));
+    assert!(home.visit.as_ref().unwrap().seen.contains_key("run:a"));
     home.look(ago(341));
     assert_eq!(home.visit.as_ref().unwrap().since, Some(ago(371)));
-    assert!(home.visit.as_ref().unwrap().seen.is_empty());
+    // What was opened on another screen while the Home was not there is still seen (`R75`).
+    let seen = &home.visit.as_ref().unwrap().seen;
+    assert_eq!(seen.keys().collect::<Vec<_>>(), ["b"]);
+}
+
+/// A run looked at while it still went on ended unseen.
+#[test]
+fn a_run_opened_before_it_ended_is_still_new() {
+    let ended = plain(
+        "a",
+        "implementation",
+        SessionStatus::Completed,
+        60,
+        Some(30),
+    );
+    let mut home = HomeV4 {
+        fixed_now: Some(noon()),
+        projects: vec![project("one", vec![ended])],
+        ..Default::default()
+    };
+    home.look(noon());
+    let line = tell(&home.shown(), &[], ago(400)).remove(0);
+    for (at, seen) in [(ago(45), false), (ago(20), true)] {
+        let known = &mut home.visit.as_mut().unwrap().seen;
+        known.insert("a".into(), at);
+        assert_eq!(home.has_seen(&line), seen);
+    }
 }
 
 #[test]
@@ -521,7 +582,7 @@ fn what_the_home_keeps_is_read_back_whole() {
         since: Some(ago(5)),
         away: 7 * HOUR,
         seen_at: Some(ago(1)),
-        seen: ["run:a".to_owned(), "files:b".to_owned()].into(),
+        seen: [("run:a".to_owned(), ago(4)), ("files:b".to_owned(), ago(3))].into(),
         resolved: vec![Resolved {
             at: ago(2),
             project: "one".into(),

@@ -86,8 +86,9 @@ impl Fixture {
                 files_since_ms: chrono::DateTime::parse_from_rfc3339("2026-12-22T12:00:00Z")
                     .unwrap()
                     .timestamp_millis(),
-                usage_since: "2026-12-17T03:00:00Z".into(),
-                utc_offset_minutes: -180,
+                usage_days: (17..24)
+                    .map(|day| (format!("2026-12-{day}"), format!("2026-12-{day}T03:00:00Z")))
+                    .collect(),
                 most_runs: 100,
             })
             .unwrap()
@@ -204,4 +205,26 @@ fn a_day_of_tokens_ends_at_the_midnight_of_the_developer() {
         ]
     );
     assert_eq!(usage[0].model, "sonnet 5.5");
+}
+
+/// On the night the clocks change a day has 25 hours: the first one is not the day before.
+#[test]
+fn a_day_of_tokens_follows_the_clocks_that_change() {
+    let fixture = Fixture::new();
+    fixture.tokens(None, "a", "2026-11-01T04:30:00Z", 5, 0);
+    fixture.tokens(None, "b", "2026-11-02T04:30:00Z", 7, 0);
+    fixture.tokens(None, "c", "2026-11-02T05:30:00Z", 9, 0);
+    let days = [
+        ("2026-11-01", "2026-11-01T04:00:00Z"),
+        ("2026-11-02", "2026-11-02T05:00:00Z"),
+    ];
+    let read = fixture.service.home_reading(&HomeQuery {
+        runs_since: "2026-11-01T00:00:00Z".into(),
+        files_since_ms: 0,
+        usage_days: days.map(|(day, from)| (day.into(), from.into())).into(),
+        most_runs: 1,
+    });
+    let usage = read.unwrap().usage;
+    let seen: Vec<_> = usage.iter().map(|day| (&*day.day, day.input)).collect();
+    assert_eq!(seen, [("2026-11-01", 12), ("2026-11-02", 9)]);
 }

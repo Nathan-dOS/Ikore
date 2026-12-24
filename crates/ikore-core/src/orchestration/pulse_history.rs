@@ -695,11 +695,21 @@ fn close_stage(run: &mut RunHistory, walk: &StageWalk, at: Option<i64>, end: Tur
 /// The tokens the CLIs reported, by agent. An agent whose CLI reported none keeps `None`: the
 /// screen says it was not measured instead of showing a zero.
 fn read_tokens(db: &Connection, project_id: &str, runs: &mut Runs) -> Result<(), Error> {
+    // Nothing is spent before the first run that was read: the rest of the ledger is left alone.
+    // A day of room, since the index holds the text of the moment.
+    let Some(first) = runs.list.iter().map(|run| run.start_ms).min() else {
+        return Ok(());
+    };
+    let first = chrono::DateTime::from_timestamp_millis(first - 24 * 60 * 60 * 1_000)
+        .unwrap_or_default()
+        .format("%Y-%m-%d")
+        .to_string();
     let mut statement = db.prepare(
         "SELECT n.execution_id, n.agent_id, SUM(u.total_tokens)
            FROM token_usage_records u
            JOIN pipeline_node_runs n ON n.terminal_run_id = u.source_id
-          WHERE u.source_kind = 'terminal_run' AND u.project_id = ?1 AND n.status <> 'reused'
+          WHERE u.source_kind = 'terminal_run' AND u.project_id = ?1
+            AND u.started_at >= ?2 AND n.status <> 'reused'
           GROUP BY 1, 2
          UNION ALL
          SELECT t.pulsation_id,
@@ -710,10 +720,10 @@ fn read_tokens(db: &Connection, project_id: &str, runs: &mut Runs) -> Result<(),
                 SUM(u.total_tokens)
            FROM token_usage_records u JOIN terminal_runs t ON t.id = u.source_id
           WHERE u.source_kind = 'terminal_run' AND u.project_id = ?1
-            AND t.pulsation_id IS NOT NULL AND t.agent_role IS NOT NULL
+            AND u.started_at >= ?2 AND t.pulsation_id IS NOT NULL AND t.agent_role IS NOT NULL
           GROUP BY 1, 2",
     )?;
-    let mut rows = statement.query([project_id])?;
+    let mut rows = statement.query([project_id, &first])?;
     while let Some(row) = rows.next()? {
         let execution: Option<String> = row.get(0)?;
         let agent: Option<String> = row.get(1)?;

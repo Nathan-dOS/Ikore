@@ -352,6 +352,9 @@ impl AppModel {
             .put_review_away(cx)
             .and_then(|review| review.return_focus)
             .or(back);
+        if let Some(run) = &item.run {
+            self.mark_seen_on_home(&run.execution_id);
+        }
         let mut review = CheckpointReview::new(item, cx);
         review.return_focus = back;
         if let Some(text) = self.needs_you.kept(id, "general") {

@@ -100,12 +100,12 @@ fn the_app_opens_on_the_home_with_every_project_and_goes_to_any_of_them(cx: &mut
         }
         .insert(&harness);
     }
-    // The app was left in the Notes of `ikore`.
+    // The app was left in the Logs of `ikore`.
     let session = serde_json::json!({
         "projectId": own.id,
         "workspaceRoot": own.workspace_path,
         "workspaceViewMode": "editor",
-        "activeView": "notes",
+        "activeView": "logs",
         "tabs": [],
     });
     persistence
@@ -121,7 +121,8 @@ fn the_app_opens_on_the_home_with_every_project_and_goes_to_any_of_them(cx: &mut
     model.read_with(visual, |model, _| {
         assert_eq!(model.active_view(), AppView::Home, "`N234`");
         let place = model.home_v4.place.as_ref();
-        assert_eq!(place.map(|(view, _)| *view), Some(AppView::Notes), "`UF8`");
+        assert_eq!(place.map(|place| place.view), Some(AppView::Logs), "`UF8`");
+        assert!(!model.projects_sidebar.open, "the Home has every project");
     });
     model.update(visual, |model, cx| {
         model.refresh_needs_you(cx);
@@ -154,6 +155,38 @@ fn the_app_opens_on_the_home_with_every_project_and_goes_to_any_of_them(cx: &mut
     assert_eq!(answered.state, "answered");
     let kept = persistence.get_ui_preference("ui.home.visit").unwrap();
     assert!(kept.unwrap().contains("Answered “Wait” · ikore"));
+
+    // It is written down from time to time, and not only on the way out (`R75`).
+    let kept_at = || {
+        let kept = persistence.get_ui_preference("ui.home.visit").unwrap();
+        let kept: serde_json::Value = serde_json::from_str(&kept.unwrap()).unwrap();
+        kept["seenAt"].as_i64().unwrap()
+    };
+    model.update(visual, |model, cx| {
+        let start = model.home_v4.now();
+        for step in 1..=20 {
+            model.home_v4.fixed_now = Some(start + step * 5_000);
+            model.open_home(cx);
+        }
+        assert!(kept_at() >= start + 55_000);
+        model.home_v4.fixed_now = None;
+    });
+
+    // Its folder is gone: the Home stays, and nothing jumps when it opens later.
+    let away = harness.data_dir().join("away");
+    std::fs::rename(&shop_folder, &away).unwrap();
+    model.update(visual, |model, cx| model.dismiss_header_notice(cx));
+    visual.run_until_parked();
+    click(visual, "home-see-pulsations".into());
+    wait(&model, visual, "the project fails", |model, _| {
+        model.home_v4.pending.is_none()
+    });
+    model.read_with(visual, |model, cx| {
+        assert_eq!(model.active_view(), AppView::Home);
+        assert!(model.home_v4.trip.is_none() && model.home_v4.came.is_none());
+        assert_eq!(model.open_project_id(cx).as_deref(), Some(&*own.id));
+    });
+    std::fs::rename(&away, &shop_folder).unwrap();
 
     // The run of `shop` opens `shop`, inside the run, with one way back.
     // The notice of a folder just opened hangs over the panel until it is read.

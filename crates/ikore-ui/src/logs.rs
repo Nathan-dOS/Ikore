@@ -165,6 +165,8 @@ pub(crate) struct LogsModel {
     pub(crate) loading: bool,
     pub(crate) poll_in_flight: bool,
     pub(crate) selected_run_id: Option<SharedString>,
+    /// An execution another screen asked for, before the list was read.
+    wanted: Option<String>,
     pub(crate) expanded_groups: HashSet<String>,
     expanded_initialized: bool,
     pub(crate) events: Vec<RuntimeEventRecord>,
@@ -190,6 +192,11 @@ impl LogsModel {
         Some(self.poll_generation)
     }
 
+    /// Chooses the first agent of an execution as soon as the list with it is read.
+    pub(crate) fn want(&mut self, execution: String) {
+        self.wanted = Some(execution);
+    }
+
     pub(crate) fn apply_poll(&mut self, generation: u64, snapshot: LogsSnapshot) -> bool {
         if generation != self.poll_generation {
             return false;
@@ -197,6 +204,15 @@ impl LogsModel {
         self.poll_in_flight = false;
         self.loading = false;
         self.error = None;
+        if let Some(wanted) = self.wanted.take()
+            && let Some(run) = snapshot
+                .runs
+                .iter()
+                .find(|run| run.pulsation_id.as_ref() == Some(&wanted))
+        {
+            self.selected_run_id = Some(run.id.clone().into());
+            self.expanded_groups.insert(wanted);
+        }
         if self
             .selected_run_id
             .as_ref()
@@ -743,5 +759,22 @@ mod tests {
         ));
         assert!(!model.is_group_expanded("pulse-1"));
         assert!(!model.is_group_expanded("pulse-2"));
+
+        // An execution another screen asked for is chosen when the list with it comes, once.
+        model.want("pulse-1".into());
+        for _ in 0..2 {
+            let generation = model.begin_poll().unwrap();
+            model.apply_poll(
+                generation,
+                super::LogsSnapshot {
+                    runs: runs.clone(),
+                    metrics: Vec::new(),
+                },
+            );
+            let chosen = model.selected_run_id.clone().unwrap();
+            let of = runs.iter().find(|run| run.id == chosen.as_ref()).unwrap();
+            assert_eq!(of.pulsation_id.as_deref(), Some("pulse-1"));
+            assert!(model.is_group_expanded("pulse-1"));
+        }
     }
 }

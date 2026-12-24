@@ -203,6 +203,83 @@ fn the_keyboard_walks_the_queue_and_answers_the_open_one(cx: &mut TestAppContext
     assert_eq!(opened(&model, visual), before);
 }
 
+/// The next thing was not read yet when a held key repeats.
+#[gpui::test]
+fn a_primary_key_held_down_answers_one_thing_only(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click(&model, visual, queue_key(SMALL));
+    let before = queue(&model, visual);
+    for _ in 0..4 {
+        press(&model, visual, "ctrl-enter");
+    }
+    let after = queue(&model, visual);
+    assert_eq!(after.len(), before.len() - 1);
+    assert_eq!(view(&model, visual), AppView::Home);
+    // The key went up, and down again: now it is about the one that is open.
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("ctrl-enter").unwrap(),
+    });
+    let next = opened(&model, visual).unwrap();
+    press(&model, visual, "ctrl-enter");
+    model.read_with(visual, |model, _| {
+        let answered = !model.needs_you.waiting().any(|item| item.id == next);
+        let asks = model.needs_you.asking.is_some() || model.needs_you.draft.is_some();
+        assert!(answered || asks || model.checkpoint_review.is_some());
+    });
+}
+
+/// What was open left by itself: the key does not answer the one that takes its place.
+#[gpui::test]
+fn the_primary_key_never_answers_what_was_not_on_screen(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    visual.update(|window, cx| {
+        model.update(cx, |model, cx| {
+            let left: Vec<NeedsYouItem> = model.needs_you.waiting().skip(1).cloned().collect();
+            let many = left.len();
+            model.needs_you.seed(left);
+            model.home_primary(window, cx);
+            assert_eq!(model.needs_you.count(), many);
+            assert!(model.checkpoint_review.is_none() && model.home_v4.trip.is_none());
+        });
+    });
+}
+
+#[gpui::test]
+fn the_keyboard_comes_back_to_the_queue_after_a_written_answer(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click(&model, visual, format!("need-act:{BIG}:adjust"));
+    assert!(model.read_with(visual, |model, _| model.needs_you.draft.is_some()));
+    visual.simulate_input("Keep the old name");
+    press(&model, visual, "enter");
+    let first = opened(&model, visual).unwrap();
+    assert_ne!(first, BIG);
+    press(&model, visual, "down");
+    assert_ne!(opened(&model, visual).unwrap(), first);
+}
+
+#[gpui::test]
+fn another_project_takes_away_what_an_answer_asked_for(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click(&model, visual, format!("need-act:{BIG}:adjust"));
+    model.update(visual, |model, cx| {
+        model.filter_home(Some("proj-docs".into()), cx);
+        assert!(model.needs_you.draft.is_none() && model.needs_you.asking.is_none());
+    });
+}
+
+/// With a review over the Home the queue under it stays put.
+#[gpui::test]
+fn the_queue_under_a_review_does_not_move(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click(&model, visual, format!("need-act:{BIG}:review"));
+    assert!(!model.read_with(visual, |model, _| model.home_has_the_queue()));
+}
+
 #[gpui::test]
 fn the_counter_of_the_header_goes_to_the_queue(cx: &mut TestAppContext) {
     let _motion = reduced(true);
@@ -485,6 +562,44 @@ fn with_nothing_waiting_it_says_what_comes_next(cx: &mut TestAppContext) {
     settle(&model, visual);
     click(&model, visual, "home-step:resume");
     assert_eq!(view(&model, visual), AppView::Notes);
+}
+
+/// A project that does not open leaves the Home as it was, and nothing jumps later.
+#[gpui::test]
+fn a_trip_that_cannot_go_on_is_given_up(cx: &mut TestAppContext) {
+    let _motion = reduced(false);
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    let go = || crate::home_v4::trip::Go::Lanes(Some(STORE.into()));
+    let start = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            model.update(cx, |model, cx| {
+                model.go_from_home(go(), "home-strip:proj-store", window, cx);
+                assert!(model.home_v4.trip.is_some());
+            });
+        });
+    };
+    // Another way was taken while the thing grew: the newest one counts.
+    start(&model, visual);
+    model.update(visual, |model, cx| model.select_view(AppView::Forge, cx));
+    visual
+        .executor()
+        .advance_clock(crate::motion::HOME_ZOOM_IN * 2);
+    settle(&model, visual);
+    model.read_with(visual, |model, _| {
+        assert_eq!(model.active_view(), AppView::Forge);
+        assert!(model.home_v4.trip.is_none() && model.home_v4.came.is_none());
+    });
+    // `Esc` does not wait for a project that takes long to open.
+    model.update(visual, |model, cx| model.select_view(AppView::Home, cx));
+    start(&model, visual);
+    model.update(visual, |model, cx| {
+        model.home_v4.pending = Some((STORE.into(), go()));
+        assert!(model.home_escape(cx));
+        assert!(model.home_v4.pending.is_none() && model.home_v4.trip.is_none());
+        // Opened by hand later, the project opens as always.
+        model.home_project_opened(STORE, cx);
+        assert_eq!(model.active_view(), AppView::Home);
+    });
 }
 
 // ------------------------------------------------------------------ the week and the panel

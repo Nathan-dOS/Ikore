@@ -30,11 +30,12 @@ pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) branch: Option<String>,
     pub(crate) pulses: Rc<Pulses>,
-    pub(crate) files: HashMap<String, RunFiles>,
+    /// Shared: the screen holds a project for each thing that is drawn of it.
+    pub(crate) files: Rc<HashMap<String, RunFiles>>,
 }
 
 /// A question between agents is a run for the host, and only a step for the developer.
-fn counts(run: &Run) -> bool {
+pub(super) fn counts(run: &Run) -> bool {
     run.data
         .origin
         .as_ref()
@@ -98,8 +99,10 @@ pub(crate) enum Aim {
         project: String,
         run: String,
     },
-    /// Everything that ran, of one project or of the open one.
-    Lanes(Option<String>),
+    /// Everything that ran of a project.
+    Lanes(String),
+    /// It tells about several projects at once, and no screen has them all.
+    Nowhere,
     File {
         project: String,
         path: String,
@@ -112,6 +115,7 @@ impl Aim {
             Self::Queue(_) => "Open in the queue",
             Self::Run { .. } | Self::Lanes(_) => "Pulsations",
             Self::File { .. } => "Workspace",
+            Self::Nowhere => "",
         }
     }
 }
@@ -199,15 +203,28 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
             run: run.data.id.clone(),
         }),
     };
-    // What is beyond the lines of a kind is only counted.
-    let rest = |group, left: usize, one: &str, many: &str| {
-        (left > 0).then(|| Line {
-            id: format!("rest:{}", Group::words(group)),
+    // The one project that all of these are of.
+    let only = |runs: &[(&Project, &Run)]| {
+        let (first, _) = runs.first()?;
+        let same = runs.iter().all(|(project, _)| project.id == first.id);
+        same.then(|| (first.id.clone(), first.name.clone()))
+    };
+    let lanes = |project: &Option<(String, String)>| match project {
+        Some((id, _)) => Aim::Lanes(id.clone()),
+        None => Aim::Nowhere,
+    };
+    // What is beyond the lines of a kind is only counted. The newest one is part of its name: a
+    // line that was seen is another one when something joins it.
+    let rest = |group, runs: &[(&Project, &Run)], one: &str, many: &str| {
+        let left = runs.get(LINES..).filter(|left| !left.is_empty())?;
+        let project = only(left);
+        Some(Line {
+            id: format!("rest:{}:{}", Group::words(group), runs[0].1.data.id),
             group,
-            project: None,
+            aim: lanes(&project),
+            project,
             run: None,
-            words: format!("and {}", count(left, one, many)),
-            aim: Aim::Lanes(None),
+            words: format!("and {}", count(left.len(), one, many)),
         })
     };
 
@@ -216,8 +233,9 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
     let delivered: Vec<_> = ended
         .iter()
         .filter(|(_, run, _)| done(run) && implements(run))
+        .map(|(project, run, _)| (*project, *run))
         .collect();
-    for (project, run, _) in delivered.iter().take(LINES) {
+    for (project, run) in delivered.iter().take(LINES) {
         let what = run.data.title.as_deref().unwrap_or("its change");
         let after = match most_rounds(run) {
             0 | 1 => String::new(),
@@ -228,7 +246,7 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
     }
     lines.extend(rest(
         Group::Delivered,
-        delivered.len().saturating_sub(LINES),
+        &delivered,
         "more delivery",
         "more deliveries",
     ));
@@ -248,14 +266,18 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
             aim: Aim::Queue(item.id.clone()),
         });
     }
-    let broken: Vec<_> = ended.iter().filter(|(_, run, _)| failed(run)).collect();
-    for (project, run, _) in broken.iter().take(LINES) {
+    let broken: Vec<_> = ended
+        .iter()
+        .filter(|(_, run, _)| failed(run))
+        .map(|(project, run, _)| (*project, *run))
+        .collect();
+    for (project, run) in broken.iter().take(LINES) {
         let words = failure_words(run);
         lines.push(line("run", Group::Failed, project, run, words, None));
     }
     lines.extend(rest(
         Group::Failed,
-        broken.len().saturating_sub(LINES),
+        &broken,
         "more failure",
         "more failures",
     ));
@@ -275,12 +297,13 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
                 .iter()
                 .any(|(_, known, _)| std::ptr::eq(*known, *run))
         })
+        .map(|(project, run, _)| (*project, *run))
         .collect();
     if !others.is_empty() {
-        let mut where_from: Vec<&str> = others.iter().map(|(from, _, _)| &*from.id).collect();
+        let mut where_from: Vec<&str> = others.iter().map(|(from, _)| &*from.id).collect();
         where_from.sort_unstable();
         where_from.dedup();
-        let one = (where_from.len() == 1).then(|| others[0].0);
+        let one = only(&others);
         let what = if delivered.is_empty() && waited.is_empty() {
             count(others.len(), "run", "runs")
         } else {
@@ -291,12 +314,12 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
             None => format!(" in {} projects", where_from.len()),
         };
         lines.push(Line {
-            id: format!("finished:{}", others.len()),
+            id: format!("finished:{}", others[0].1.data.id),
             group: Group::Finished,
-            project: one.and_then(about),
+            aim: lanes(&one),
+            project: one,
             run: None,
             words: format!("{what} finished{place}"),
-            aim: Aim::Lanes(one.map(|project| project.id.clone())),
         });
     }
     for (project, run, (from, to)) in waited {
@@ -323,9 +346,10 @@ pub(crate) fn tell(projects: &[&Project], needs: &[&NeedsYouItem], since: Ms) ->
         });
         lines.push(line("files", Group::Changed, project, run, words, aim));
     }
+    let touched: Vec<_> = changed.iter().map(|(from, run, _)| (*from, *run)).collect();
     lines.extend(rest(
         Group::Changed,
-        changed.len().saturating_sub(LINES),
+        &touched,
         "more run changed files",
         "more runs changed files",
     ));
@@ -442,12 +466,18 @@ fn largest(all: HashMap<String, i64>) -> Vec<(String, i64)> {
     all
 }
 
-pub(crate) fn week(projects: &[&Project], usage: &[&DayUsage], now: Ms) -> Week {
+/// The days of the week that ends today, the oldest first.
+pub(crate) fn last_days(now: Ms) -> Vec<NaiveDate> {
     let today = local(now).date_naive();
-    let days: Vec<NaiveDate> = (0..DAYS)
+    (0..DAYS)
         .rev()
         .filter_map(|back| today.checked_sub_days(chrono::Days::new(back as u64)))
-        .collect();
+        .collect()
+}
+
+pub(crate) fn week(projects: &[&Project], usage: &[&DayUsage], now: Ms) -> Week {
+    let today = local(now).date_naive();
+    let days = last_days(now);
     let place = |at: Ms| {
         let day = local(at).date_naive();
         days.iter().position(|known| *known == day)
@@ -534,7 +564,9 @@ pub(crate) fn week(projects: &[&Project], usage: &[&DayUsage], now: Ms) -> Week 
     week.typical = lengths.iter_mut().map(|day| median(day)).collect();
     week.rework = by_day.iter().map(|day| share(day)).collect();
     week.rework_all = share(&by_day.concat());
-    week.rework_before = share(&before);
+    // Without every run of the week before, there is nothing to compare with.
+    let whole = projects.iter().all(|project| !project.pulses.truncated);
+    week.rework_before = share(&before).filter(|_| whole);
     week
 }
 

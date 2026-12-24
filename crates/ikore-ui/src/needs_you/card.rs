@@ -763,7 +763,7 @@ fn small_diff(size: &ReviewSize) -> Div {
     };
     let row = |name: Div, added: usize, removed: usize, uncounted: bool| {
         div()
-            .h(px(22.0))
+            .h(px(19.0))
             .flex()
             .items_center()
             .child(name)
