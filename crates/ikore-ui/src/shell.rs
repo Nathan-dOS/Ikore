@@ -4,8 +4,8 @@ use std::time::Instant;
 use anyhow::Context as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Focusable, FontWeight, IntoElement, KeyBinding, KeyDownEvent,
-    Render, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, size,
+    Modifiers, Render, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::*, px, size,
 };
 use ikore_core::AppCore;
 use ikore_core::embedding_service::ModelPullEvent;
@@ -16,7 +16,6 @@ use crate::chat_view::chat_panel;
 use crate::flow::FlowTarget;
 use crate::hitl::register_hitl_keybindings;
 use crate::icons::Icon;
-use crate::logs_view::logs_panel;
 use crate::motion;
 use crate::native_editor::register_editor_keybindings;
 use crate::pulsations_v4::view::pulsations_screen;
@@ -336,6 +335,10 @@ impl AppModel {
         if self.active_view() == AppView::Pulsations && self.pulsations_escape(cx) {
             return true;
         }
+        // 2e. Out of a menu, a replay, a run, a pattern and then the filters of the Logs.
+        if self.active_view() == AppView::Logs && self.logs_escape(cx) {
+            return true;
+        }
         // 3. Home reverse zoom (`N238`)
         if self.shell_motion.entered_from_home && self.active_view() != AppView::Home {
             self.dispatch_ui_command(UiCommand::BackToHome, "shell-escape", window, cx);
@@ -476,6 +479,17 @@ impl Render for AppModel {
                     }
                     return;
                 }
+                // The Logs step through the runs of an agent with Alt and the arrows.
+                if model.active_view() == AppView::Logs
+                    && matches!(key, "left" | "right")
+                    && event.keystroke.modifiers == Modifiers::alt()
+                    && !model.command_palette.open
+                    && !model.settings_modal.open
+                    && model.logs_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 // `g` + letter navigation chords (only when no modifiers, no modal/palette open,
                 // and focus is not inside a text input / editor).
                 if event.keystroke.modifiers.modified()
@@ -491,6 +505,8 @@ impl Render for AppModel {
                         && !(handle == model.canvas.focus && model.canvas.editing_label.is_none())
                         && !model.projects_sidebar.owns_focus(&handle)
                         && !model.work_panel.owns_panel_focus(&handle)
+                        && !(model.active_view() == AppView::Logs
+                            && model.logs_v4.owns_focus(window, cx))
                 });
                 if in_text_context {
                     return;
@@ -499,6 +515,13 @@ impl Render for AppModel {
                 if model.active_view() == AppView::Pulsations
                     && !model.shell_motion.is_g_chord_active(now)
                     && model.pulsations_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if model.active_view() == AppView::Logs
+                    && !model.shell_motion.is_g_chord_active(now)
+                    && model.logs_key(event, window, cx)
                 {
                     cx.stop_propagation();
                     return;
@@ -868,6 +891,7 @@ fn top_breadcrumb_line(
     let home = active == AppView::Home;
     let has_sub_item = sub_item.is_some();
     let forge = active == AppView::Forge;
+    let logs = active == AppView::Logs;
     // The journey a break belongs to, on the way back from its page.
     let outer_forge = forge
         .then(|| crate::forge_v4::view::place_words(model))
@@ -1014,10 +1038,14 @@ fn top_breadcrumb_line(
                     row.child(separator())
                         .child(crate::pulsations_v4::view::branch_filter(model, cx))
                 })
+                .when(logs && branch_info.is_some(), |row| {
+                    row.child(separator())
+                        .child(crate::logs_v4::view::branch_filter(model, cx))
+                })
                 .when_some(
                     branch_info
                         .clone()
-                        .filter(|_| !companion && !pulsations && !home),
+                        .filter(|_| !companion && !pulsations && !home && !logs),
                     |row, (branch_name, readonly)| {
                         let branch_ink = if readonly {
                             theme::accent()
@@ -1137,6 +1165,11 @@ fn top_breadcrumb_line(
                                     model.zoom_out_pipelines_v4(cx);
                                 }))
                         })
+                        .when(has_sub_item && logs, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(|model, _, _, cx| model.close_log(cx)))
+                        })
                         .when(has_sub_item && pulsations, |el| {
                             el.cursor_pointer()
                                 .hover(|s| s.text_color(theme::text()))
@@ -1228,23 +1261,29 @@ fn top_breadcrumb_line(
                 .when(forge, |right| {
                     right.child(crate::forge_v4::view::search(model, cx))
                 })
-                .when(!companion && !pulsations && !home && !forge, |right| {
-                    right.child(crate::widgets::small_icon_button(
-                        "topline-search",
-                        Icon::Search,
-                        "Search commands and screens",
-                        true,
-                        cx,
-                        |model, window, cx| {
-                            model.dispatch_ui_command(
-                                UiCommand::OpenCommandPalette,
-                                "topline-search",
-                                window,
-                                cx,
-                            );
-                        },
-                    ))
+                .when(logs, |right| {
+                    right.child(crate::logs_v4::view::search(model, cx))
                 })
+                .when(
+                    !companion && !pulsations && !home && !forge && !logs,
+                    |right| {
+                        right.child(crate::widgets::small_icon_button(
+                            "topline-search",
+                            Icon::Search,
+                            "Search commands and screens",
+                            true,
+                            cx,
+                            |model, window, cx| {
+                                model.dispatch_ui_command(
+                                    UiCommand::OpenCommandPalette,
+                                    "topline-search",
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ))
+                    },
+                )
                 // `N211`: "Show panel" lives on the top breadcrumb line ONLY while the right panel
                 // is hidden (and on views that host the work panel), keeping zero duplicate buttons.
                 .when(!right_panel_open, |right| {
@@ -1427,6 +1466,7 @@ pub(crate) fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App)
             .last()
             .map(|(words, _)| words.clone()),
         AppView::Forge => crate::forge_v4::view::place_words(model).pop(),
+        AppView::Logs => model.logs_v4.run().map(crate::logs_v4::data::Run::title),
         AppView::Agents => {
             if model.pipelines_v4.has_v4_workspace() {
                 match model.pipelines_v4.active_tab {
@@ -2147,7 +2187,7 @@ fn content_panel(
         AppView::Canvas => crate::canvas_view::canvas_panel(model, cx),
         AppView::Agents => agents_panel(model, window, cx),
         AppView::Learning => crate::learning_view::learning_panel(model, cx),
-        AppView::Logs => logs_panel(model, cx),
+        AppView::Logs => crate::logs_v4::view::logs_screen(model, window, cx),
     }
 }
 

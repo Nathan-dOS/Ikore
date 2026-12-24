@@ -332,7 +332,7 @@ pub struct AppModel {
     pub(crate) vault_backend: Option<Arc<dyn VaultBackend>>,
     pub(crate) settings_backend: Option<Arc<dyn SettingsBackend>>,
     pub(crate) agents_backend: Option<Arc<dyn AgentsBackend>>,
-    logs_backend: Option<Arc<dyn LogsBackend>>,
+    pub(crate) logs_backend: Option<Arc<dyn LogsBackend>>,
     pub(crate) chat_backend: Option<Arc<dyn ChatBackend>>,
     pub navigation: Entity<NavigationModel>,
     pub workspace: Entity<WorkspaceEditorModel>,
@@ -602,6 +602,7 @@ pub struct AppModel {
     pub(crate) pipelines_v4: crate::pipelines_v4::PipelinesV4State,
     /// The `Pulsations` screen (`4D2`): what ran, on its lanes and in its replay.
     pub(crate) pulsations_v4: crate::pulsations_v4::PulsationsV4,
+    pub(crate) logs_v4: crate::logs_v4::LogsV4,
     /// What waits for the developer in every project, and the card that answers it (`N163`).
     pub(crate) needs_you: crate::needs_you::NeedsYouState,
     /// The review of a checkpoint, over the screen (`N48`).
@@ -1189,6 +1190,7 @@ impl AppModel {
             visual_qa: None,
             pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
             pulsations_v4: crate::pulsations_v4::PulsationsV4::default(),
+            logs_v4: crate::logs_v4::LogsV4::default(),
             needs_you: crate::needs_you::NeedsYouState::new(cx),
             checkpoint_review: None,
             visit: None,
@@ -1363,7 +1365,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_forge);
-            let updates = if forge {
+            let logs = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_logs);
+            let updates = if logs {
+                crate::performance_logs::apply(self, frame, cx)
+            } else if forge {
                 crate::performance_forge::apply(self, frame, cx)
             } else if home {
                 crate::performance_home::apply(self, frame, cx)
@@ -8803,6 +8811,7 @@ impl AppModel {
         if self.active_view != AppView::Logs {
             return;
         }
+        self.read_logs(cx);
         let Some(backend) = self.logs_backend.clone() else {
             return;
         };
@@ -8810,19 +8819,9 @@ impl AppModel {
         let Some(generation) = generation else {
             return;
         };
-        let active_project_id = self.workspace.read(cx).project_id.clone();
-        let project_id = active_project_id.as_ref().map(ToString::to_string);
         self.logs_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend.observability(project_id, None).await;
+            let result = backend.observability().await;
             let _ = this.update(cx, |model, cx| {
-                if model.workspace.read(cx).project_id != active_project_id {
-                    model.logs.update(cx, |logs, _| {
-                        logs.discard_poll(generation);
-                        logs.reset_expansion();
-                    });
-                    model.refresh_logs(cx);
-                    return;
-                }
                 match result {
                     Ok(snapshot) => {
                         model.logs.update(cx, |logs, _| {
@@ -8840,29 +8839,9 @@ impl AppModel {
         }));
     }
 
+    /// The log of the run of the orchestration another screen names.
     pub(crate) fn select_log_run(&mut self, run_id: String, cx: &mut Context<Self>) {
-        self.logs.update(cx, |logs, _| {
-            logs.selected_run_id = Some(run_id.into());
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_log_pulsation_group(&mut self, key: String, cx: &mut Context<Self>) {
-        self.logs.update(cx, |logs, _| {
-            logs.toggle_group(&key);
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn jump_to_pulsation_from_logs(
-        &mut self,
-        pulsation_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.select(&pulsation_id);
-        });
-        self.select_view(AppView::Pulsations, cx);
+        self.want_log(crate::logs_v4::Wanted::AgentRun(run_id), cx);
     }
 
     fn resync_llm_execution(&mut self, execution_id: String, cx: &mut Context<Self>) {

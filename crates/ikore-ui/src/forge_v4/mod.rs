@@ -1662,8 +1662,8 @@ impl AppModel {
 
     pub(crate) fn see_run_in_logs(&mut self, run: &str, cx: &mut Context<Self>) {
         let run = run.to_owned();
-        self.logs.update(cx, |logs, _| logs.want(run));
         self.select_view(AppView::Logs, cx);
+        self.want_log(crate::logs_v4::Wanted::Execution(run), cx);
     }
 
     /// Another screen leads to a feature: its page or its journey opens over the board.

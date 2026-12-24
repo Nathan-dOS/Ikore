@@ -331,6 +331,9 @@ impl AppModel {
                 }))
                 .collect();
         }
+        if id == "logs-branch" {
+            return self.log_branch_choices(cx);
+        }
         if id == "pulsations-branch" {
             let current = self.pulsations_v4.filter.branch.as_deref();
             let own = self.active_branch_name(cx);
@@ -874,6 +877,10 @@ impl AppModel {
         }
         if id == "pulsations-branch" {
             self.set_pulse_branch((!value.is_empty()).then(|| value.to_owned()), cx);
+            return;
+        }
+        if id == "logs-branch" {
+            self.set_log_branch((!value.is_empty()).then(|| value.to_owned()), cx);
             return;
         }
         if id.starts_with("host-") || matches!(id, "companion-model" | "companion-reserve") {

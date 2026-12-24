@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -7,7 +7,8 @@ use gpui::SharedString;
 use ikore_core::AppCore;
 use ikore_core::llm::{LlmEventEnvelope, LlmExecutionSnapshot, LlmRoutingMetric, LlmStreamEvent};
 use ikore_core::persistence_service::{
-    AgentRunListItem, GetLlmExecutionSnapshotRequest, ListAgentRunsRequest, PersistenceCommandError,
+    GetLlmExecutionSnapshotRequest, LogFrame, LogRunDetail, LogsQuery, LogsReading,
+    PersistenceCommandError, PersistenceServiceError,
 };
 use ikore_core::workspace_service::WorkspaceChangedEvent;
 
@@ -39,28 +40,25 @@ fn keep_output_tail(output: String) -> String {
 pub(crate) type LogsFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, UiCommandError>> + Send + 'static>>;
 
-/// A pulsation group being accumulated in `grouped_runs`: `(pulsation_id, title, status, runs)`.
-type PulsationGroupEntry = (
-    Option<String>,
-    String,
-    Option<String>,
-    Vec<AgentRunListItem>,
-);
-
+/// How the providers of the app have been doing, for the panel of the Logs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LogsSnapshot {
-    pub(crate) runs: Vec<AgentRunListItem>,
     pub(crate) metrics: Vec<LlmRoutingMetric>,
 }
 
 pub(crate) trait LogsBackend: Send + Sync {
-    fn observability(
-        &self,
-        project_id: Option<String>,
-        pulsation_id: Option<String>,
-    ) -> LogsFuture<LogsSnapshot>;
+    fn observability(&self) -> LogsFuture<LogsSnapshot>;
     fn execution_snapshot(&self, execution_id: String) -> LogsFuture<LlmExecutionSnapshot>;
+    /// Every run of a project since a moment (RFC 3339), with what was kept of each.
+    fn reading(&self, project_id: String, since: String) -> LogsFuture<LogsReading>;
+    /// One run with the whole content of what was kept.
+    fn run(&self, project_id: String, run_id: String) -> LogsFuture<LogRunDetail>;
+    /// The raw output of a session, while its recording is kept.
+    fn recording(&self, project_id: String, run_id: String) -> LogsFuture<Option<Vec<LogFrame>>>;
 }
+
+/// Runs of each engine read at most for one screen.
+const MOST_RUNS: usize = 1_000;
 
 pub(crate) struct CoreLogsBackend {
     core: Arc<AppCore>,
@@ -69,6 +67,24 @@ pub(crate) struct CoreLogsBackend {
 impl CoreLogsBackend {
     pub(crate) fn new(core: Arc<AppCore>) -> Self {
         Self { core }
+    }
+
+    /// Runs a read of the database away from the thread that draws.
+    fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&AppCore) -> Result<T, PersistenceServiceError> + Send + 'static,
+    ) -> LogsFuture<T> {
+        let core = Arc::clone(&self.core);
+        let runtime = core.runtime_handle().clone();
+        Box::pin(async move {
+            runtime
+                .spawn_blocking(move || read(&core))
+                .await
+                .map_err(|error| {
+                    UiCommandError::worker(format!("log reader interrupted: {error}"))
+                })?
+                .map_err(command_error)
+        })
     }
 }
 
@@ -79,33 +95,11 @@ fn command_error(
 }
 
 impl LogsBackend for CoreLogsBackend {
-    fn observability(
-        &self,
-        project_id: Option<String>,
-        pulsation_id: Option<String>,
-    ) -> LogsFuture<LogsSnapshot> {
-        let core = Arc::clone(&self.core);
-        let runtime = core.runtime_handle().clone();
-        Box::pin(async move {
-            runtime
-                .spawn_blocking(move || {
-                    let persistence = core.persistence();
-                    let metrics = persistence.get_llm_routing_metrics()?.metrics;
-                    let runs = persistence
-                        .list_agent_runs(ListAgentRunsRequest {
-                            project_id,
-                            pulsation_id,
-                        })?
-                        .runs;
-                    Ok(LogsSnapshot { runs, metrics })
-                })
-                .await
-                .map_err(|error| {
-                    UiCommandError::worker(format!(
-                        "worker de observabilidade interrompido: {error}"
-                    ))
-                })?
-                .map_err(command_error)
+    fn observability(&self) -> LogsFuture<LogsSnapshot> {
+        self.read(|core| {
+            Ok(LogsSnapshot {
+                metrics: core.persistence().get_llm_routing_metrics()?.metrics,
+            })
         })
     }
 
@@ -126,6 +120,26 @@ impl LogsBackend for CoreLogsBackend {
                 .map_err(command_error)
         })
     }
+
+    fn reading(&self, project_id: String, since: String) -> LogsFuture<LogsReading> {
+        self.read(move |core| {
+            core.persistence().logs_reading(
+                &project_id,
+                &LogsQuery {
+                    since,
+                    most_runs: MOST_RUNS,
+                },
+            )
+        })
+    }
+
+    fn run(&self, project_id: String, run_id: String) -> LogsFuture<LogRunDetail> {
+        self.read(move |core| core.persistence().log_run(&project_id, &run_id))
+    }
+
+    fn recording(&self, project_id: String, run_id: String) -> LogsFuture<Option<Vec<LogFrame>>> {
+        self.read(move |core| core.persistence().log_recording(&project_id, &run_id))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,17 +147,6 @@ pub(crate) enum SequenceClassification {
     Next,
     Stale,
     Gap,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PulsationLogGroup {
-    pub(crate) key: String,
-    pub(crate) pulsation_id: Option<String>,
-    pub(crate) title: String,
-    pub(crate) order_label: Option<String>,
-    pub(crate) status: Option<String>,
-    pub(crate) is_expanded: bool,
-    pub(crate) runs: Vec<AgentRunListItem>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,11 +167,6 @@ pub(crate) struct LogsModel {
     pub(crate) snapshot: LogsSnapshot,
     pub(crate) loading: bool,
     pub(crate) poll_in_flight: bool,
-    pub(crate) selected_run_id: Option<SharedString>,
-    /// An execution another screen asked for, before the list was read.
-    wanted: Option<String>,
-    pub(crate) expanded_groups: HashSet<String>,
-    expanded_initialized: bool,
     pub(crate) events: Vec<RuntimeEventRecord>,
     pub(crate) visible_output: SharedString,
     pub(crate) visible_output_complete: bool,
@@ -187,14 +185,9 @@ impl LogsModel {
             return None;
         }
         self.poll_in_flight = true;
-        self.loading = self.snapshot.runs.is_empty() && self.snapshot.metrics.is_empty();
+        self.loading = self.snapshot.metrics.is_empty();
         self.poll_generation = self.poll_generation.saturating_add(1);
         Some(self.poll_generation)
-    }
-
-    /// Chooses the first agent of an execution as soon as the list with it is read.
-    pub(crate) fn want(&mut self, execution: String) {
-        self.wanted = Some(execution);
     }
 
     pub(crate) fn apply_poll(&mut self, generation: u64, snapshot: LogsSnapshot) -> bool {
@@ -204,113 +197,12 @@ impl LogsModel {
         self.poll_in_flight = false;
         self.loading = false;
         self.error = None;
-        if let Some(wanted) = self.wanted.take()
-            && let Some(run) = snapshot
-                .runs
-                .iter()
-                .find(|run| run.pulsation_id.as_ref() == Some(&wanted))
-        {
-            self.selected_run_id = Some(run.id.clone().into());
-            self.expanded_groups.insert(wanted);
-        }
-        if self
-            .selected_run_id
-            .as_ref()
-            .is_none_or(|selected| !snapshot.runs.iter().any(|run| run.id == selected.as_ref()))
-        {
-            self.selected_run_id = snapshot.runs.first().map(|run| run.id.clone().into());
-        }
         if !self.routing_visibility_initialized && !snapshot.metrics.is_empty() {
             self.collapsed_routing = snapshot.metrics.len() > 3;
             self.routing_visibility_initialized = true;
         }
-        if !self.expanded_initialized
-            && let Some(first_run) = snapshot.runs.first()
-        {
-            let initial_key = first_run
-                .pulsation_id
-                .clone()
-                .unwrap_or_else(|| "general".to_string());
-            self.expanded_groups.insert(initial_key);
-            self.expanded_initialized = true;
-        }
         self.snapshot = snapshot;
         true
-    }
-
-    pub(crate) fn toggle_group(&mut self, key: &str) {
-        if self.expanded_groups.contains(key) {
-            self.expanded_groups.remove(key);
-        } else {
-            self.expanded_groups.insert(key.to_string());
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_group_expanded(&self, key: &str) -> bool {
-        self.expanded_groups.contains(key)
-    }
-
-    pub(crate) fn reset_expansion(&mut self) {
-        self.expanded_initialized = false;
-        self.expanded_groups.clear();
-    }
-
-    pub(crate) fn grouped_runs(&self) -> Vec<PulsationLogGroup> {
-        let mut group_keys = Vec::new();
-        let mut groups: HashMap<String, PulsationGroupEntry> = HashMap::new();
-
-        for run in &self.snapshot.runs {
-            let key = run
-                .pulsation_id
-                .clone()
-                .unwrap_or_else(|| "general".to_string());
-            if !groups.contains_key(&key) {
-                group_keys.push(key.clone());
-                let (pulsation_id, title, status) = if let Some(id) = &run.pulsation_id {
-                    let title = run
-                        .pulsation_name
-                        .clone()
-                        .unwrap_or_else(|| format!("Pulsation {}", &id[..id.len().min(8)]));
-                    (Some(id.clone()), title, run.pulsation_status.clone())
-                } else {
-                    (None, "General / Terminal Runs".to_string(), None)
-                };
-                groups.insert(key.clone(), (pulsation_id, title, status, Vec::new()));
-            }
-            groups
-                .get_mut(&key)
-                .expect("every run group is inserted before its first member")
-                .3
-                .push(run.clone());
-        }
-
-        let pulsation_keys: Vec<&String> = group_keys.iter().filter(|k| *k != "general").collect();
-        let total_pulsations = pulsation_keys.len();
-        let order_map: HashMap<String, usize> = pulsation_keys
-            .iter()
-            .enumerate()
-            .map(|(idx, key)| ((*key).clone(), total_pulsations.saturating_sub(idx)))
-            .collect();
-
-        group_keys
-            .into_iter()
-            .filter_map(|key| {
-                let (pulsation_id, title, status, mut runs) = groups.remove(&key)?;
-                runs.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-                let order_label = order_map.get(&key).map(|order| format!("#{order}"));
-                let is_expanded = self.expanded_groups.contains(&key);
-                Some(PulsationLogGroup {
-                    key,
-                    pulsation_id,
-                    title,
-                    order_label,
-                    status,
-                    is_expanded,
-                    runs,
-                })
-            })
-            .collect()
     }
 
     pub(crate) fn visible_events(&self) -> impl Iterator<Item = &RuntimeEventRecord> {
@@ -332,13 +224,6 @@ impl LogsModel {
         self.loading = false;
         self.error = Some(error);
         true
-    }
-
-    pub(crate) fn discard_poll(&mut self, generation: u64) {
-        if generation == self.poll_generation {
-            self.poll_in_flight = false;
-            self.loading = false;
-        }
     }
 
     pub(crate) fn record_workspace(&mut self, event: WorkspaceChangedEvent) {
@@ -442,11 +327,6 @@ impl LogsModel {
         self.visible_output_complete = snapshot.visible_output_complete;
         self.resync_pending = false;
         true
-    }
-
-    pub(crate) fn selected_run(&self) -> Option<&AgentRunListItem> {
-        let id = self.selected_run_id.as_ref()?;
-        self.snapshot.runs.iter().find(|run| run.id == id.as_ref())
     }
 
     fn classify(&mut self, envelope: &LlmEventEnvelope) -> SequenceClassification {
@@ -622,159 +502,5 @@ mod tests {
         assert!(model.begin_poll().is_none());
         assert!(model.apply_poll(generation, Default::default()));
         assert!(model.begin_poll().is_some());
-    }
-
-    #[test]
-    fn groups_runs_by_pulsation_with_correct_order_and_expansion() {
-        use ikore_core::persistence_service::AgentRunListItem;
-        let mut model = LogsModel::default();
-
-        let run =
-            |id: &str, pulse: Option<(&str, &str)>, agent: &str, status: &str, created: &str| {
-                AgentRunListItem {
-                    id: id.into(),
-                    job_id: format!("job-{id}"),
-                    agent_name: agent.into(),
-                    status: status.into(),
-                    input_tokens: Some(100),
-                    output_tokens: Some(50),
-                    provider: Some("anthropic".into()),
-                    model: Some("claude-3-5".into()),
-                    estimated_cost_usd: Some(0.001),
-                    last_error: if status == "failed" {
-                        Some("syntax error".into())
-                    } else {
-                        None
-                    },
-                    started_at: Some(created.into()),
-                    finished_at: Some(created.into()),
-                    raw_output: Some("raw output".into()),
-                    structured_output: None,
-                    created_at: created.into(),
-                    updated_at: created.into(),
-                    pulsation_id: pulse.map(|p| p.0.into()),
-                    pulsation_name: pulse.map(|p| p.1.into()),
-                    pulsation_status: pulse.map(|_| "done".into()),
-                    job_kind: Some("pipeline_stage".into()),
-                    duration_ms: Some(1200),
-                    cancellation_reason: None,
-                    validation_error: None,
-                    tool_trace: None,
-                }
-            };
-
-        // Snapshot with 4 runs:
-        // - run-4 in pulse-2 (created at 10:30)
-        // - run-3 in pulse-1 (created at 10:20)
-        // - run-2 in pulse-1 (created at 10:10)
-        // - run-1 standalone (created at 10:00)
-        let runs = vec![
-            run(
-                "run-4",
-                Some(("pulse-2", "Feature Two")),
-                "Spec Agent",
-                "completed",
-                "2026-09-16T10:30:00Z",
-            ),
-            run(
-                "run-3",
-                Some(("pulse-1", "Feature One")),
-                "Task Specifier",
-                "failed",
-                "2026-09-16T10:20:00Z",
-            ),
-            run(
-                "run-2",
-                Some(("pulse-1", "Feature One")),
-                "Spec Agent",
-                "completed",
-                "2026-09-16T10:10:00Z",
-            ),
-            run(
-                "run-1",
-                None,
-                "Terminal Agent",
-                "completed",
-                "2026-09-16T10:00:00Z",
-            ),
-        ];
-
-        let snapshot = super::LogsSnapshot {
-            runs: runs.clone(),
-            metrics: Vec::new(),
-        };
-
-        let generation = model.begin_poll().unwrap();
-        assert!(model.apply_poll(generation, snapshot));
-
-        // The top group (pulse-2) is expanded by default (Option A)
-        assert!(model.is_group_expanded("pulse-2"));
-        assert!(!model.is_group_expanded("pulse-1"));
-
-        let groups = model.grouped_runs();
-        assert_eq!(groups.len(), 3);
-
-        // Group 1: pulse-2 (newest pulsation -> #2)
-        assert_eq!(groups[0].key, "pulse-2");
-        assert_eq!(groups[0].title, "Feature Two");
-        assert_eq!(groups[0].order_label.as_deref(), Some("#2"));
-        assert!(groups[0].is_expanded);
-        assert_eq!(groups[0].runs.len(), 1);
-
-        // Group 2: pulse-1 (older pulsation -> #1)
-        assert_eq!(groups[1].key, "pulse-1");
-        assert_eq!(groups[1].title, "Feature One");
-        assert_eq!(groups[1].order_label.as_deref(), Some("#1"));
-        assert!(!groups[1].is_expanded);
-        assert_eq!(groups[1].runs.len(), 2);
-        // Inside pulse-1, runs are ordered chronologically: run-2 (10:10) then run-3 (10:20)
-        assert_eq!(groups[1].runs[0].id, "run-2");
-        assert_eq!(groups[1].runs[1].id, "run-3");
-
-        // Group 3: standalone/general runs
-        assert_eq!(groups[2].key, "general");
-        assert_eq!(groups[2].pulsation_id, None);
-        assert_eq!(groups[2].runs.len(), 1);
-
-        // Toggle expansion of pulse-1
-        model.toggle_group("pulse-1");
-        assert!(model.is_group_expanded("pulse-1"));
-        let re_groups = model.grouped_runs();
-        assert!(re_groups[1].is_expanded);
-
-        // Collapse both pulse-1 and pulse-2 so all groups are closed
-        model.toggle_group("pulse-1");
-        model.toggle_group("pulse-2");
-        assert!(!model.is_group_expanded("pulse-1"));
-        assert!(!model.is_group_expanded("pulse-2"));
-
-        // Subsequent poll must NOT re-expand pulse-2
-        let gen2 = model.begin_poll().unwrap();
-        assert!(model.apply_poll(
-            gen2,
-            super::LogsSnapshot {
-                runs: runs.clone(),
-                metrics: Vec::new(),
-            }
-        ));
-        assert!(!model.is_group_expanded("pulse-1"));
-        assert!(!model.is_group_expanded("pulse-2"));
-
-        // An execution another screen asked for is chosen when the list with it comes, once.
-        model.want("pulse-1".into());
-        for _ in 0..2 {
-            let generation = model.begin_poll().unwrap();
-            model.apply_poll(
-                generation,
-                super::LogsSnapshot {
-                    runs: runs.clone(),
-                    metrics: Vec::new(),
-                },
-            );
-            let chosen = model.selected_run_id.clone().unwrap();
-            let of = runs.iter().find(|run| run.id == chosen.as_ref()).unwrap();
-            assert_eq!(of.pulsation_id.as_deref(), Some("pulse-1"));
-            assert!(model.is_group_expanded("pulse-1"));
-        }
     }
 }

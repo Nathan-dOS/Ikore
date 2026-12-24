@@ -359,6 +359,9 @@ impl AppModel {
         self.agents
             .update(cx, |agents, _| agents.selected_agent = Some(agent));
         self.dispatch_ui_command(UiCommand::Navigate(view), "pipeline-block", window, cx);
+        if view == AppView::Logs {
+            self.logs_v4.visit = Some(AppView::Agents);
+        }
     }
 
     /// From a pipeline to its runs in Pulsations or its features in the Forge.
