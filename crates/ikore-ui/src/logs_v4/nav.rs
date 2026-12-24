@@ -1334,8 +1334,13 @@ impl AppModel {
     }
 
     pub(crate) fn see_log_in_observatory(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = self.logs_v4.run() else {
+            return;
+        };
+        let read = run.data.execution_id.as_ref().unwrap_or(&run.data.id);
+        let wanted = crate::observatory_v4::Wanted::Reading(read.clone());
+        self.want_in_observatory(wanted, cx);
         self.select_view(AppView::Vault, cx);
-        self.select_vault_section(crate::sky::VaultSection::Sky, cx);
     }
 
     pub(crate) fn scroll_log_panel_to_top(&mut self) {

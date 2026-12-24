@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayer 4D1 | [The Observatory: the Sky, the load of a project, the review of 4D3 and latency with 10,000 notes](f28-4d1-validation-2026-12-24.md) |
 | Feature 28 Layer 4 finishing pass 1 | [Companion, Settings and Logs against the v4 prototype, the keyboard after a click and latency](f28-acabamento-1-validation-2026-12-24.md) |
 | Feature 28 Sublayer 4D3 | [The Logs: explorer, a run with its tape, blocks, replay and terminal, the review of 4D5b and latency](f28-4d3-validation-2026-12-24.md) |
 | Feature 28 Sublayer 4D5b | [The Forge, the journey of a feature, deliberate breaks of a rule, the review of 4D5a and latency](f28-4d5b-validation-2026-12-24.md) |

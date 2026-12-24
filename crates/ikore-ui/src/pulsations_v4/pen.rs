@@ -44,6 +44,13 @@ impl Ink {
         }
     }
 
+    pub(crate) fn medium(self) -> Self {
+        Self {
+            weight: FontWeight::MEDIUM,
+            ..self
+        }
+    }
+
     pub(crate) fn mono(self) -> Self {
         Self { mono: true, ..self }
     }

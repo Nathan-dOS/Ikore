@@ -356,11 +356,30 @@ impl AppModel {
         {
             self.select_log_run(run, cx);
         }
+        let name = self
+            .pipelines_v4
+            .tile(pipeline_id)
+            .and_then(|tile| {
+                let mut agents = tile.file.as_ref()?.agents.iter();
+                agents.find(|known| known.id.as_str() == agent_id)
+            })
+            .map_or_else(
+                || super::blocks::readable_id(agent_id),
+                |agent| super::blocks::agent_title(agent).0,
+            );
         self.agents
             .update(cx, |agents, _| agents.selected_agent = Some(agent));
         self.dispatch_ui_command(UiCommand::Navigate(view), "pipeline-block", window, cx);
         if view == AppView::Logs {
             self.logs_v4.visit = Some(AppView::Agents);
+        }
+        if view == AppView::Vault {
+            let visit = crate::observatory_v4::Visit {
+                pipeline: pipeline_id.to_owned(),
+                agent_id: agent_id.to_owned(),
+                agent: name,
+            };
+            self.arrive_in_observatory(visit, window.mouse_position(), cx);
         }
     }
 

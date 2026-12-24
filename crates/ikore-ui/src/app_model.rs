@@ -607,6 +607,8 @@ pub struct AppModel {
     /// The `Pulsations` screen (`4D2`): what ran, on its lanes and in its replay.
     pub(crate) pulsations_v4: crate::pulsations_v4::PulsationsV4,
     pub(crate) logs_v4: crate::logs_v4::LogsV4,
+    /// The `Observatory` screen (`4D1`): the Sky of the repository.
+    pub(crate) observatory_v4: crate::observatory_v4::ObservatoryV4,
     /// What waits for the developer in every project, and the card that answers it (`N163`).
     pub(crate) needs_you: crate::needs_you::NeedsYouState,
     /// The review of a checkpoint, over the screen (`N48`).
@@ -642,12 +644,16 @@ impl AppModel {
         );
         let sky_backend: Arc<dyn crate::sky::SkyBackend> =
             Arc::new(crate::sky::CoreSkyBackend::new(Arc::clone(&core)));
+        let observatory_backend = Arc::new(
+            crate::observatory_v4::backend::CoreObservatoryBackend::new(Arc::clone(&core)),
+        );
         let mut model = Self::build(
             Some(core),
             Some(session_persistence),
             Some(workspace_backend),
             cx,
         );
+        model.observatory_v4.backend = Some(observatory_backend);
         model.pulsations_backend = Some(pulsations_backend);
         model.vault_backend = Some(vault_backend);
         model.settings_backend = Some(settings_backend);
@@ -1209,6 +1215,7 @@ impl AppModel {
             pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
             pulsations_v4: crate::pulsations_v4::PulsationsV4::default(),
             logs_v4: crate::logs_v4::LogsV4::default(),
+            observatory_v4: crate::observatory_v4::ObservatoryV4::default(),
             needs_you: crate::needs_you::NeedsYouState::new(cx),
             checkpoint_review: None,
             visit: None,
@@ -1387,7 +1394,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_logs);
-            let updates = if logs {
+            let observatory = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_observatory);
+            let updates = if observatory {
+                crate::performance_observatory::apply(self, frame, cx)
+            } else if logs {
                 crate::performance_logs::apply(self, frame, cx)
             } else if forge {
                 crate::performance_forge::apply(self, frame, cx)
@@ -1568,14 +1581,11 @@ impl AppModel {
             // Both explorers show the same tree; either one opening consumes the stale marker.
             AppView::Vault | AppView::Workspace if self.vault.read(cx).stale => {
                 self.schedule_vault_refresh(cx);
-                if view == AppView::Vault && self.sky.vault_section == crate::sky::VaultSection::Sky
-                {
-                    self.refresh_sky_overview(cx);
+                if view == AppView::Vault {
+                    self.open_observatory_screen(cx);
                 }
             }
-            AppView::Vault if self.sky.vault_section == crate::sky::VaultSection::Sky => {
-                self.refresh_sky_overview(cx);
-            }
+            AppView::Vault => self.open_observatory_screen(cx),
             AppView::Agents => {
                 self.refresh_agents(cx);
                 if self.pipelines_v4.tiles.is_empty() {
@@ -1878,6 +1888,8 @@ impl AppModel {
                     None if consent => "Inventory completed; structural mapping scheduled".into(),
                     None => "Brownfield mapping disabled".into(),
                 };
+                // The Observatory asks the same question.
+                model.read_charge(cx);
                 cx.notify();
             });
         }));
@@ -3608,10 +3620,9 @@ impl AppModel {
             return;
         }
         self.refresh_sky_notices(cx);
-        if self.active_view() == AppView::Vault
-            && self.sky.vault_section == crate::sky::VaultSection::Sky
-        {
+        if self.active_view() == AppView::Vault && !self.sees_vault_files() {
             self.refresh_sky_overview(cx);
+            self.refresh_observatory(cx);
         }
         let Some(backend) = self.vault_backend.clone() else {
             return;
@@ -9296,10 +9307,12 @@ impl AppModel {
             AppView::Logs => self.refresh_logs(cx),
             AppView::Home => self.open_home(cx),
             AppView::Pulsations => self.open_pulsations_screen(cx),
+            AppView::Vault => self.open_observatory_screen(cx),
             _ => {}
         }
         // What the last project ran is not this one's, whatever screen is open.
         self.own_pulses(cx);
+        self.own_observatory(cx);
         if active_view != AppView::Agents {
             self.refresh_agents_quiet(cx);
         }

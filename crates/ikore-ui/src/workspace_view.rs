@@ -174,8 +174,10 @@ pub(crate) fn workspace_content_panel(
         .when(
             brownfield.state != BrownfieldOnboardingState::NotApplicable,
             |panel| {
+                let ways = crate::observatory_v4::charge::onboarding(model, "workspace", cx);
                 panel.child(brownfield_onboarding_card(
                     brownfield,
+                    ways,
                     active_path.clone(),
                     model.confirm_brownfield_revoke,
                     cx,
@@ -294,6 +296,7 @@ pub(crate) fn workspace_content_panel(
 
 fn brownfield_onboarding_card(
     onboarding: BrownfieldOnboardingModel,
+    ways: AnyElement,
     active_path: Option<String>,
     confirm_revoke: bool,
     cx: &mut Context<AppModel>,
@@ -301,8 +304,8 @@ fn brownfield_onboarding_card(
     let (title, description) = match onboarding.state {
         BrownfieldOnboardingState::NotApplicable => ("", ""),
         BrownfieldOnboardingState::Pending => (
-            "Existing workspace detected",
-            "Gradual mapping enumerates only safe metadata and respects .gitignore. No scripts, builds, or LLM calls will be executed.",
+            "This project already has code",
+            "The app can make its Sky from the code, so the agents find what they need. It respects .gitignore and never runs a script or a build. Choose how it begins.",
         ),
         BrownfieldOnboardingState::Disabled => (
             "Gradual mapping disabled",
@@ -412,35 +415,13 @@ fn brownfield_onboarding_card(
                 .text_color(theme::danger())
                 .child(onboarding.error.unwrap_or_default()),
         )
+        // The three ways to begin (`N260`).
+        .when(consent_pending, |card| card.child(ways))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(
-                    onboarding.state == BrownfieldOnboardingState::Pending,
-                    |actions| {
-                        actions
-                            .child(brownfield_action_button(
-                                "brownfield-enable",
-                                if onboarding.busy {
-                                    "Mapping…"
-                                } else {
-                                    "Start gradual mapping"
-                                },
-                                true,
-                                onboarding.busy,
-                                cx,
-                            ))
-                            .child(brownfield_action_button(
-                                "brownfield-decline",
-                                "Use as fresh project (no mapping)",
-                                false,
-                                onboarding.busy,
-                                cx,
-                            ))
-                    },
-                )
                 .when(
                     onboarding.state == BrownfieldOnboardingState::Disabled,
                     |actions| {

@@ -1561,6 +1561,54 @@ mod tests {
             ("logs_v4 tape", include_str!("../logs_v4/tape.rs")),
             ("logs_v4 term", include_str!("../logs_v4/term.rs")),
             ("logs_v4 view", include_str!("../logs_v4/view.rs")),
+            (
+                "observatory_v4 backend",
+                include_str!("../observatory_v4/backend.rs"),
+            ),
+            (
+                "observatory_v4 charge",
+                include_str!("../observatory_v4/charge.rs"),
+            ),
+            (
+                "observatory_v4 chart",
+                include_str!("../observatory_v4/chart.rs"),
+            ),
+            (
+                "observatory_v4 demo",
+                include_str!("../observatory_v4/demo.rs"),
+            ),
+            (
+                "observatory_v4 flight",
+                include_str!("../observatory_v4/flight.rs"),
+            ),
+            (
+                "observatory_v4 land",
+                include_str!("../observatory_v4/land.rs"),
+            ),
+            (
+                "observatory_v4 mod",
+                include_str!("../observatory_v4/mod.rs"),
+            ),
+            (
+                "observatory_v4 nav",
+                include_str!("../observatory_v4/nav.rs"),
+            ),
+            (
+                "observatory_v4 paint",
+                include_str!("../observatory_v4/paint.rs"),
+            ),
+            (
+                "observatory_v4 panel",
+                include_str!("../observatory_v4/panel.rs"),
+            ),
+            (
+                "observatory_v4 shots",
+                include_str!("../observatory_v4/shots.rs"),
+            ),
+            (
+                "observatory_v4 view",
+                include_str!("../observatory_v4/view.rs"),
+            ),
         ];
         // Spelled apart, so this test does not find itself.
         let words = [

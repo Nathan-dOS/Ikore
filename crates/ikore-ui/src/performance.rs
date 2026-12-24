@@ -40,6 +40,9 @@ enum BenchmarkScenario {
     /// The Logs with 793 runs, 5,660 events and an output past five thousand lines (`4D3`): the
     /// explorer, the histogram, a run, the tape, the replay and the whole output.
     LogsScale,
+    /// The Observatory with 10,000 notes (`4D1`): the Sky under the wheel and the pointer, notes
+    /// that open and close, an execution, the search, another branch and another project.
+    ObservatoryScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -57,6 +60,7 @@ impl BenchmarkScenario {
             "home-scale" => Some(Self::HomeScale),
             "forge-scale" => Some(Self::ForgeScale),
             "logs-scale" => Some(Self::LogsScale),
+            "observatory-scale" => Some(Self::ObservatoryScale),
             _ => None,
         }
     }
@@ -75,6 +79,7 @@ impl BenchmarkScenario {
             Self::HomeScale => "home-scale",
             Self::ForgeScale => "forge-scale",
             Self::LogsScale => "logs-scale",
+            Self::ObservatoryScale => "observatory-scale",
         }
     }
 
@@ -93,6 +98,7 @@ impl BenchmarkScenario {
                 | Self::HomeScale
                 | Self::ForgeScale
                 | Self::LogsScale
+                | Self::ObservatoryScale
         )
     }
 }
@@ -237,6 +243,11 @@ impl FrameLatencyProbe {
     /// The workload drives the Logs (`4D3`).
     pub(crate) fn drives_logs(&self) -> bool {
         self.scenario == BenchmarkScenario::LogsScale
+    }
+
+    /// The workload drives the Observatory (`4D1`).
+    pub(crate) fn drives_observatory(&self) -> bool {
+        self.scenario == BenchmarkScenario::ObservatoryScale
     }
 
     /// The workload drives the Forge (`4D5b`).

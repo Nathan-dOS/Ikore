@@ -986,16 +986,7 @@ fn call_block(
             let all = lines_of(&result.text);
             match kind {
                 Kind::Edit => fold(diff_of(all)),
-                Kind::Sky => Body::Notes(
-                    result
-                        .text
-                        .lines()
-                        .map(str::trim)
-                        .filter(|line| !line.is_empty())
-                        .take(8)
-                        .map(str::to_owned)
-                        .collect(),
-                ),
+                Kind::Sky => Body::Notes(sky_notes(&result.text)),
                 _ => fold(all),
             }
         }
@@ -1037,10 +1028,61 @@ fn call_block(
     block
 }
 
+/// Notes a block lists at most.
+const SKY_NOTES: usize = 8;
+
+/// What an answer of the Sky brought: each Star in its own words, with its note. The host may cut
+/// a long answer, and some CLIs keep it as text inside their own JSON.
+fn sky_notes(text: &str) -> Vec<String> {
+    fn collect(value: &Value, notes: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                let of = |key: &str| fields.get(key).and_then(Value::as_str);
+                if let (Some(_), Some(text)) = (of("constellationId"), of("text")) {
+                    let note = of("constellation").filter(|note| !note.is_empty());
+                    let note =
+                        note.map_or_else(|| text.to_owned(), |note| format!("{note}: {text}"));
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
+                    return;
+                }
+                fields.values().for_each(|value| collect(value, notes));
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, notes)),
+            Value::String(inside) if inside.trim_start().starts_with(['{', '[']) => {
+                if let Ok(value) = serde_json::from_str(inside) {
+                    collect(&value, notes);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut notes = Vec::new();
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        collect(&value, &mut notes);
+    }
+    if notes.is_empty() {
+        let stars = text.matches("constellationId").count();
+        if stars > 0 {
+            return vec![counted(stars as u64, "Star", "Stars")];
+        }
+        notes = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    notes.truncate(SKY_NOTES);
+    notes
+}
+
 /// What a tool of the Sky did, in words: its name is the app's, not the developer's.
 fn sky_words(tool: &str) -> String {
     match tool.trim_start_matches("ikore.") {
-        "search_sky" => "Searched the Sky".to_owned(),
+        "search" | "search_sky" => "Searched the Sky".to_owned(),
+        "read_star" => "Read a Star".to_owned(),
         other => format!("Sky: {}", other.replace('_', " ")),
     }
 }

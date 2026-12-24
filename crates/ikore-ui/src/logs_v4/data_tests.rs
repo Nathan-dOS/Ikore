@@ -499,3 +499,21 @@ fn where_the_time_went_names_each_thing_once() {
     assert_eq!(messages[0].1, spent);
     assert!(steps.windows(2).all(|pair| pair[0].1 >= pair[1].1));
 }
+
+#[test]
+fn an_answer_of_the_sky_is_told_in_the_words_of_its_stars() {
+    let answer = r#"{"results":[{"stars":[
+        {"id":"star_A","constellationId":"con_A","constellation":"Quota retry","text":"A retry waits.",
+         "lines":[{"type":"link","target":"con_Z"}]},
+        {"id":"star_B","constellationId":"con_B","constellation":"","text":"One writer."}]}]}"#;
+    let told = ["Quota retry: A retry waits.", "One writer."];
+    assert_eq!(sky_notes(answer), told);
+    // Inside the JSON of the CLI, cut by the host, and in plain words.
+    let nested = json!([{ "type": "text", "text": answer }]).to_string();
+    assert_eq!(sky_notes(&nested), told);
+    assert_eq!(sky_notes(&answer[..answer.len() - 30]), ["2 Stars"]);
+    assert_eq!(sky_notes("\nNo Star for this.\n"), ["No Star for this."]);
+    assert_eq!(sky_words("ikore.search"), "Searched the Sky");
+    assert_eq!(sky_words("ikore.read_star"), "Read a Star");
+    assert_eq!(sky_words("ikore.propose_stars"), "Sky: propose stars");
+}

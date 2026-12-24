@@ -117,6 +117,8 @@ pub(crate) enum VisualQaScenario {
     Forge(crate::forge_v4::shots::Shot),
     // 4D3: the Logs, from the explorer to the run of an agent.
     Logs(crate::logs_v4::shots::Shot),
+    // 4D1: the Observatory, from the whole Sky to a Star and the load of a project.
+    Observatory(crate::observatory_v4::shots::Shot),
 }
 
 impl VisualQaScenario {
@@ -212,7 +214,8 @@ impl VisualQaScenario {
             "4d5a-project" => Some(Self::HomeProject),
             raw => crate::logs_v4::shots::Shot::parse(raw)
                 .map(Self::Logs)
-                .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge)),
+                .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge))
+                .or_else(|| crate::observatory_v4::shots::Shot::parse(raw).map(Self::Observatory)),
         }
     }
 
@@ -301,6 +304,7 @@ impl VisualQaScenario {
             Self::HomeProject => "4d5a-project",
             Self::Forge(shot) => shot.id(),
             Self::Logs(shot) => shot.id(),
+            Self::Observatory(shot) => shot.id(),
         })
     }
 }
@@ -473,6 +477,7 @@ impl AppModel {
                     | VisualQaScenario::HomeProject
                     | VisualQaScenario::SettingsProject(_)
                     | VisualQaScenario::Forge(crate::forge_v4::shots::Shot::Project)
+                    | VisualQaScenario::Observatory(crate::observatory_v4::shots::Shot::Project)
             );
             if !real {
                 let core = self.detach_core();
@@ -499,6 +504,7 @@ impl AppModel {
                     match scenario {
                         VisualQaScenario::HomeProject => AppView::Home,
                         VisualQaScenario::Forge(_) => AppView::Forge,
+                        VisualQaScenario::Observatory(_) => AppView::Vault,
                         _ => AppView::Agents,
                     },
                     cx,
@@ -539,6 +545,9 @@ impl AppModel {
             if let VisualQaScenario::Logs(shot) = scenario {
                 self.scroll_logs_shot(shot);
             }
+            if let VisualQaScenario::Observatory(shot) = scenario {
+                self.place_observatory_shot(shot, cx);
+            }
         }
         if scenario == VisualQaScenario::HomeProject {
             if !self.home_v4.loaded || self.open_project_id(cx).is_none() {
@@ -556,6 +565,17 @@ impl AppModel {
             }
             if self.active_view() != AppView::Forge {
                 self.select_view(AppView::Forge, cx);
+            }
+        } else if scenario
+            == VisualQaScenario::Observatory(crate::observatory_v4::shots::Shot::Project)
+        {
+            // Only the open screen reads the Sky, and a new project opens on Home.
+            if self.open_project_id(cx).is_some() && self.active_view() != AppView::Vault {
+                self.select_view(AppView::Vault, cx);
+            }
+            if self.observatory_v4.galaxy.is_none() {
+                window.request_animation_frame();
+                return;
             }
         } else if let VisualQaScenario::SettingsProject(page) = scenario {
             if self.open_project_id(cx).is_none() {
@@ -592,6 +612,13 @@ impl AppModel {
             }
             self.projects_sidebar.open = true;
         } else {
+            if matches!(scenario, VisualQaScenario::Observatory(_))
+                && self.observatory_v4.backdrop.is_none()
+                && !self.sees_vault_files()
+            {
+                window.request_animation_frame();
+                return;
+            }
             // The app may still be reading its empty database when the scenario starts.
             self.set_status_message("Session saved");
         }
@@ -1022,6 +1049,7 @@ impl AppModel {
             | VisualQaScenario::HomeProject => {}
             VisualQaScenario::Forge(shot) => self.open_forge_shot(shot, cx),
             VisualQaScenario::Logs(shot) => self.open_logs_shot(shot, cx),
+            VisualQaScenario::Observatory(shot) => self.open_observatory_shot(shot, cx),
             VisualQaScenario::HomeQueue
             | VisualQaScenario::HomeQuestion
             | VisualQaScenario::HomeLoop

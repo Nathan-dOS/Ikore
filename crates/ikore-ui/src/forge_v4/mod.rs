@@ -1541,6 +1541,8 @@ impl AppModel {
             Act::Break { request, .. } => self.break_approved(&request, cx),
             Act::LoadProject { load: true, .. } => {
                 self.select_view(AppView::Vault, cx);
+                self.select_vault_section(crate::sky::VaultSection::Sky, cx);
+                self.observatory_v4.charge.open = true;
                 say(
                     self,
                     "The Observatory loads the project, and shows the cost first. The creation \

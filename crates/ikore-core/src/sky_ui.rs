@@ -724,7 +724,7 @@ fn cached_duplicate_proposals() -> &'static DuplicateProposalCache {
     CACHE.get_or_init(Mutex::default)
 }
 
-fn constellation_type_label(kind: ConstellationType) -> &'static str {
+pub(crate) fn constellation_type_label(kind: ConstellationType) -> &'static str {
     match kind {
         ConstellationType::Feature => "feature",
         ConstellationType::Component => "component",
@@ -736,7 +736,7 @@ fn constellation_type_label(kind: ConstellationType) -> &'static str {
     }
 }
 
-fn star_kind_label(kind: StarKind) -> &'static str {
+pub(crate) fn star_kind_label(kind: StarKind) -> &'static str {
     match kind {
         StarKind::Behavior => "behavior",
         StarKind::Test => "test",
@@ -751,7 +751,7 @@ fn star_kind_label(kind: StarKind) -> &'static str {
     }
 }
 
-fn map_star_state(state: StarState) -> SkyStarState {
+pub(crate) fn map_star_state(state: StarState) -> SkyStarState {
     match state {
         StarState::Verified => SkyStarState::Verified,
         StarState::Pending => SkyStarState::Pending,
@@ -978,7 +978,7 @@ impl WatcherControl for NoopWatcherControl {
 }
 
 impl AppCore {
-    fn resolve_sky_project_root(&self, project_id: &str) -> Result<PathBuf, SkyUiError> {
+    pub(crate) fn resolve_sky_project_root(&self, project_id: &str) -> Result<PathBuf, SkyUiError> {
         let db = ikore_terminal::history::open(self.persistence().database_path())
             .map_err(|error| SkyUiError::new("index_unavailable", error.to_string()))?;
         let workspace_path: String = db

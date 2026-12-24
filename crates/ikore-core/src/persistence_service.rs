@@ -157,6 +157,9 @@ pub use logs_reading::{
     LogEvent, LogFrame, LogRun, LogRunDetail, LogRunStatus, LogStep, LogTokens, LogWait, LogsQuery,
     LogsReading,
 };
+#[path = "orchestration/sky_reading.rs"]
+mod sky_reading;
+pub use sky_reading::{SkyMark, SkyReader};
 #[path = "orchestration/activity_events.rs"]
 mod activity_events;
 pub use activity_events::{ActivityEvent, ActivityKind, EventCursor};

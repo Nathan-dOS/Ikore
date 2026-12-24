@@ -3095,6 +3095,7 @@ dependencies = [
  "ikore-core",
  "ikore-editor",
  "ikore-test-support",
+ "image",
  "raw-window-handle",
  "serde_json",
  "tokio",

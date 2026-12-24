@@ -52,6 +52,74 @@ impl ThemeMode {
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 
+/// The Sky of the Observatory: always night, in both themes (`N199`). Nothing here follows the
+/// theme of the app.
+pub(crate) mod night {
+    use gpui::{Rgba, rgb, rgba};
+
+    macro_rules! ink {
+        ($($(#[$doc:meta])* $name:ident = $hex:literal;)*) => {
+            $($(#[$doc])* pub(crate) fn $name() -> Rgba { rgb($hex) })*
+        };
+    }
+
+    ink! {
+        /// Behind everything, before its picture is there.
+        ground = 0x03050b;
+        note = 0xeef3ff;
+        faint_note = 0xe3ebff;
+        halo = 0x8fb0ff;
+        glow = 0xb9cdff;
+        star = 0xf4f8ff;
+        star_halo = 0x9fbaff;
+        star_glow = 0xc3d5ff;
+        star_unsure = 0xb9c4da;
+        star_planned = 0xcfd9ee;
+        star_rays = 0xeaf1ff;
+        stem = 0x86a9e0;
+        /// What asks to be repaired.
+        amber = 0xffb35c;
+        amber_glow = 0xffc27a;
+        amber_core = 0xffd29c;
+        amber_text = 0xffd3a3;
+        /// What an agent reads now, and the way it read.
+        live = 0x9fd0ff;
+        trail = 0x7cc4ff;
+        trail_ground = 0x0b2236;
+        trail_text = 0xcfe9ff;
+        line = 0x9fb4dc;
+        line_out = 0x9fc2ff;
+        line_in = 0x8a9cc4;
+        line_tip = 0xe3eeff;
+        line_text = 0xa9bde4;
+        border = 0x8ea3d0;
+        rim = 0x5d6f99;
+        region = 0xb4c6ea;
+        region_part = 0x7f93bd;
+        region_inside = 0x93a8d4;
+        name = 0xc9d6f0;
+        title = 0xeef3ff;
+        about = 0x9fb2d6;
+        /// The words of what floats over the Sky.
+        text = 0xe6ebf1;
+        text_soft = 0xc9d4e4;
+        text_muted = 0x9aa5b4;
+        text_code = 0x8fa3c4;
+        edge = 0x2a3444;
+        hover = 0x1a2230;
+    }
+
+    /// The ground of what floats over the Sky.
+    pub(crate) fn plate() -> Rgba {
+        rgba(0x090d_15ee)
+    }
+
+    /// Behind the word of a Line.
+    pub(crate) fn line_plate() -> Rgba {
+        rgba(0x0609_10e0)
+    }
+}
+
 #[cfg(test)]
 pub(crate) struct ThemeTestGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
