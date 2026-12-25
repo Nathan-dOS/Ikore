@@ -30,6 +30,7 @@ pub(crate) fn workspace_screen(
     model.ws_edit_broken_note(window, cx);
     // Told again by the picture drawn in this frame.
     model.workspace_v4.looking.replace(None);
+    model.ws_weigh_pictures(window, cx);
     model.ws_seek_refresh();
     track_highlight_order(&mut model.workspace_v4);
     fit_highlight(&mut model.workspace_v4);

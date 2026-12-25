@@ -713,10 +713,21 @@ pub(crate) fn picture(bytes: &[u8]) -> (Option<Arc<gpui::Image>>, Option<(u32, u
         .with_guessed_format()
         .ok()
         .and_then(|reader| reader.into_dimensions().ok());
+    if size.is_none_or(too_large_a_picture) {
+        return (None, size);
+    }
     (
         Some(Arc::new(gpui::Image::from_bytes(kind, bytes.to_vec()))),
         size,
     )
+}
+
+/// Whether a picture is more than the graphics card takes, or than it is worth in memory: a
+/// small file can hold a picture of gigabytes.
+pub(crate) fn too_large_a_picture((width, height): (u32, u32)) -> bool {
+    const SIDE: u32 = 16_384;
+    const PIXELS: u64 = 120_000_000;
+    width.max(height) > SIDE || u64::from(width) * u64::from(height) > PIXELS
 }
 
 /// The largest of the drawings an icon file holds.

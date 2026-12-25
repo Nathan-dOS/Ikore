@@ -11,6 +11,7 @@ use ikore_editor::data::Value;
 use ikore_editor::rich::parse_rich;
 use ikore_editor::tables::EnvLine;
 
+use super::pictures::Pictures;
 use super::view_bars::action;
 use super::{Comparison, FileKey, Mode, files};
 use crate::app_model::AppModel;
@@ -824,7 +825,12 @@ pub(crate) fn notebook(
                             .debug_selector(move || format!("ws-cell-image:{at}:{shown}"))
                             .ml(px(52.0))
                             .mb(px(10.0))
-                            .child(picture_box(Arc::clone(picture), *pixels, scale))
+                            .child(picture_box(
+                                &model.workspace_v4.pictures,
+                                Arc::clone(picture),
+                                *pixels,
+                                scale,
+                            ))
                             .into_any_element(),
                     );
                     continue;
@@ -960,8 +966,14 @@ pub(crate) fn svg(
         .into_any_element()
 }
 
-fn picture_box(image: Arc<gpui::Image>, pixels: Option<(u32, u32)>, scale: f32) -> Div {
+fn picture_box(
+    seen: &Pictures,
+    image: Arc<gpui::Image>,
+    pixels: Option<(u32, u32)>,
+    scale: f32,
+) -> Div {
     let (w, h) = pixels.unwrap_or((640, 400));
+    seen.saw(&image, (w, h));
     let (w, h) = (w as f32 * scale, h as f32 * scale);
     div()
         .w(px(w))
@@ -978,7 +990,11 @@ pub(crate) fn image(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let Some(picture) = doc.image.clone() else {
-        return super::read_code::empty("This image could not be read.");
+        let why = match doc.pixels {
+            Some((w, h)) => format!("{w} × {h} is too large a picture"),
+            None => "it is damaged, or its format is not known".into(),
+        };
+        return card_because(model, doc, Some(why), cx);
     };
     let state = &model.workspace_v4;
     let (w, h) = doc.pixels.unwrap_or((640, 400));
@@ -1052,7 +1068,12 @@ pub(crate) fn image(
                                     .flex_col()
                                     .gap(px(6.0))
                                     .child(words_small("Last commit", theme::danger()))
-                                    .child(picture_box(old, old_pixels, half)),
+                                    .child(picture_box(
+                                        &model.workspace_v4.pictures,
+                                        old,
+                                        old_pixels,
+                                        half,
+                                    )),
                             )
                             .child(
                                 div()
@@ -1060,7 +1081,12 @@ pub(crate) fn image(
                                     .flex_col()
                                     .gap(px(6.0))
                                     .child(words_small("Now", theme::success()))
-                                    .child(picture_box(picture, doc.pixels, half)),
+                                    .child(picture_box(
+                                        &model.workspace_v4.pictures,
+                                        picture,
+                                        doc.pixels,
+                                        half,
+                                    )),
                             )
                             .into_any_element()
                     }
@@ -1074,14 +1100,16 @@ pub(crate) fn image(
                             theme::text_muted(),
                         ))
                         .child(
-                            picture_box(old, old_pixels, fit).relative().child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .opacity(0.5)
-                                    .child(picture_box(picture, doc.pixels, fit)),
-                            ),
+                            picture_box(&model.workspace_v4.pictures, old, old_pixels, fit)
+                                .relative()
+                                .child(div().absolute().top_0().left_0().opacity(0.5).child(
+                                    picture_box(
+                                        &model.workspace_v4.pictures,
+                                        picture,
+                                        doc.pixels,
+                                        fit,
+                                    ),
+                                )),
                         )
                         .into_any_element(),
                     Comparison::Swipe => {
@@ -1097,7 +1125,12 @@ pub(crate) fn image(
                                     .relative()
                                     .w(px(width))
                                     .h(px(height))
-                                    .child(picture_box(old, old_pixels, fit))
+                                    .child(picture_box(
+                                        &model.workspace_v4.pictures,
+                                        old,
+                                        old_pixels,
+                                        fit,
+                                    ))
                                     .child(
                                         div()
                                             .absolute()
@@ -1111,7 +1144,12 @@ pub(crate) fn image(
                                                     .absolute()
                                                     .top_0()
                                                     .left(px(-width * swipe))
-                                                    .child(picture_box(picture, doc.pixels, fit)),
+                                                    .child(picture_box(
+                                                        &model.workspace_v4.pictures,
+                                                        picture,
+                                                        doc.pixels,
+                                                        fit,
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -1246,7 +1284,8 @@ pub(crate) fn zip(
                 Some(image) => {
                     let (w, h) = pixels.unwrap_or((320, 200));
                     let scale = (360.0 / w.max(1) as f32).min(1.0);
-                    picture_box(image, Some((w, h)), scale).into_any_element()
+                    picture_box(&model.workspace_v4.pictures, image, Some((w, h)), scale)
+                        .into_any_element()
                 }
                 None if !bytes.iter().take(4_000).any(|&b| b == 0) => div()
                     .font_family(theme::FONT_MONO)

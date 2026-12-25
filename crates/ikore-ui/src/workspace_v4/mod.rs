@@ -38,6 +38,7 @@ pub(crate) mod nav;
 pub(crate) mod panel;
 pub(crate) mod pdf;
 pub(crate) mod pick;
+pub(crate) mod pictures;
 pub(crate) mod read_binary;
 pub(crate) mod read_code;
 pub(crate) mod read_other;
@@ -332,6 +333,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) attention: Vec<(String, u32, u32, u32)>,
     /// The share of the code the Sky charts.
     pub(crate) coverage: Option<f64>,
+    /// The pictures drawn lately, given back when they weigh too much.
+    pub(crate) pictures: pictures::Pictures,
     /// The width of the reading column, for the pictures of a page.
     pub(crate) page_width: Rc<std::cell::Cell<f32>>,
     pub(crate) rows: Rc<Vec<tree::Row>>,

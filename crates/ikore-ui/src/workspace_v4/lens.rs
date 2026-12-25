@@ -251,6 +251,10 @@ pub(crate) fn lens(
     let frame = Rc::clone(&state.frame);
     let measured = state.room().0 > 1.0;
     let (scale, left, top) = state.placed(content);
+    if let Look::Picture(picture) = look {
+        let size = (content.0 as u32, content.1 as u32);
+        model.workspace_v4.pictures.saw(picture, size);
+    }
     let picture = match look {
         Look::Picture(picture) => Some(
             div()

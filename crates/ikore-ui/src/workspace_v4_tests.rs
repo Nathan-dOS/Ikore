@@ -1326,6 +1326,15 @@ fn the_question_about_the_sky_is_one_line_over_a_file(cx: &mut TestAppContext) {
     assert!(there(visual, "onboarding:workspace:whole"));
 }
 
+/// The check a PNG has at the end of each of its parts.
+fn crc(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
 /// Files of other programs are read as they are: a sheet parted by `;`, text of an old program
 /// or of PowerShell, and a page with the mark of its encoding, whose tasks are where they are.
 #[test]
@@ -1357,6 +1366,17 @@ fn files_of_other_programs_are_read_as_they_are() {
         (Kind::Text, "a\u{e7}\u{e3}o\r\n")
     );
     assert_eq!(log.encoding.label(), "UTF-16 LE");
+    // A picture of a few bytes that says it is of gigabytes is not opened.
+    let mut huge = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    huge.extend(40_000_u32.to_be_bytes());
+    huge.extend(40_000_u32.to_be_bytes());
+    huge.extend([8, 6, 0, 0, 0]);
+    huge.extend(crc(&huge[12..]).to_be_bytes());
+    huge.extend(b"\0\0\0\0IDAT");
+    huge.extend(crc(b"IDAT").to_be_bytes());
+    let huge = read("huge.png", &huge);
+    assert_eq!(huge.pixels, Some((40_000, 40_000)));
+    assert!(huge.image.is_none());
     let page = read("a.md", "\u{feff}# Plano\n\n- [ ] Um\n".as_bytes());
     assert!(matches!(
         &page.blocks[0],

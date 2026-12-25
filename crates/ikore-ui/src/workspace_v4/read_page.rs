@@ -675,6 +675,7 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
     match (picture, found) {
         (Some((picture, pixels)), Some(target)) => {
             let (w, h) = pixels.unwrap_or((640, 360));
+            page.model.workspace_v4.pictures.saw(&picture, (w, h));
             let column = page.model.workspace_v4.page_width.get();
             let room = if column > 0.0 {
                 (column - 66.0).max(80.0)

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::{E_FAIL, ERROR_WRONG_PASSWORD};
 
 use super::{storage, stream, told};
 use crate::Source;
@@ -19,7 +20,16 @@ pub struct Document {
 impl Document {
     /// Opens a document and reads the size of each page. One closed by a password is refused.
     pub fn open(source: &Source) -> Result<Self, String> {
-        Self::read(&source.clone().settled()).map_err(|error| told(&error))
+        Self::read(&source.clone().settled()).map_err(|error| {
+            // The renderer has no words of its own for either.
+            if error.code() == ERROR_WRONG_PASSWORD.to_hresult() {
+                "it is closed by a password".into()
+            } else if error.code() == E_FAIL {
+                "it is damaged, or not a PDF".into()
+            } else {
+                told(&error)
+            }
+        })
     }
 
     fn read(source: &Source) -> windows::core::Result<Self> {
@@ -80,10 +90,13 @@ impl Document {
     }
 }
 
-/// The widest a page of this shape is drawn: a long strip would take all of the memory.
+/// The widest a page of this shape is drawn: a long strip would take all of the memory, and
+/// more than a graphics card takes in one picture, even drawn larger by the scale of the screen.
 fn widest((width, height): (f32, f32)) -> u32 {
     const PIXELS: f32 = 12_000_000.0;
-    ((PIXELS * width / height).sqrt() as u32).max(16)
+    const TALLEST: f32 = 6_000.0;
+    let shape = width / height;
+    ((PIXELS * shape).sqrt().min(TALLEST * shape) as u32).max(16)
 }
 
 /// The width a PNG says it has, in its header.
@@ -96,8 +109,7 @@ mod tests {
     #[test]
     fn a_long_strip_is_drawn_narrow() {
         assert_eq!(super::widest((210.0, 297.0)), 2912);
-        let strip = super::widest((100.0, 20_000.0));
-        assert_eq!(strip, 244);
-        assert!(strip * 200 * strip < 12_100_000);
+        assert_eq!(super::widest((595.0, 5_950.0)), 600);
+        assert_eq!(super::widest((1.0, 1_000_000.0)), 16);
     }
 }
