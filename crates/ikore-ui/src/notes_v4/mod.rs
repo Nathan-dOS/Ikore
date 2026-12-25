@@ -18,7 +18,7 @@ pub(crate) mod demo;
 pub(crate) mod shots;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -195,9 +195,13 @@ pub(crate) struct NotesUi {
     pub glow: HashMap<String, Instant>,
     pub changed: Option<(Changed, Instant)>,
     pub spoken: Option<Spoken>,
-    /// The project and the text of "Start a feature" waiting for that project to open.
-    pub pending_feature: Option<(String, String, String)>,
-    pub pending_open_feature: Option<(String, String)>,
+    /// What waits for the project of a note to open: a way out of Notes.
+    pub pending: Option<(String, Going)>,
+    /// What the developer asked while another command was on its way.
+    queued: VecDeque<Op>,
+    /// The adjustment written and not sent, of each note.
+    refine_drafts: HashMap<String, String>,
+    refine_of: Option<String>,
     pub page_scroll: gpui::ScrollHandle,
     pub review_scroll: gpui::ScrollHandle,
     pub panel_scroll: gpui::ScrollHandle,
@@ -213,7 +217,6 @@ pub(crate) struct NotesUi {
     pub demo: bool,
     pub demo_history: HashMap<String, Vec<NoteTurn>>,
     pub fixed_now: Option<chrono::DateTime<chrono::Utc>>,
-    pub sidebar_before: Option<bool>,
 }
 
 impl NotesUi {
@@ -290,8 +293,10 @@ impl NotesUi {
             glow: HashMap::new(),
             changed: None,
             spoken: None,
-            pending_feature: None,
-            pending_open_feature: None,
+            pending: None,
+            queued: VecDeque::new(),
+            refine_drafts: HashMap::new(),
+            refine_of: None,
             page_scroll: Default::default(),
             review_scroll: Default::default(),
             panel_scroll: Default::default(),
@@ -305,7 +310,6 @@ impl NotesUi {
             demo: false,
             demo_history: HashMap::new(),
             fixed_now: None,
-            sidebar_before: None,
         }
     }
 
@@ -541,6 +545,15 @@ pub(crate) enum NotesAction {
     ToggleFailure,
 }
 
+/// A way out of Notes that needs the note's project open.
+#[derive(Debug, Clone)]
+pub(crate) enum Going {
+    Feature { text: String, note: String },
+    OpenFeature(String),
+    Logs(String),
+    Pipeline,
+}
+
 /// What the core, or the demonstration, is asked to do.
 #[derive(Debug, Clone)]
 pub(crate) enum Op {
@@ -664,8 +677,20 @@ impl AppModel {
                 cx.notify();
             }
             NotesAction::ConfirmDelete => {
-                if let Some(id) = self.notes.confirm_delete.take() {
-                    self.delete_note(id, cx);
+                let Some(id) = self.notes.confirm_delete.take() else {
+                    return;
+                };
+                let reviewing = self
+                    .notes
+                    .review
+                    .as_mut()
+                    .filter(|r| r.current() == Some(&id));
+                match reviewing {
+                    Some(review) => {
+                        review.confirming = true;
+                        self.decide_in_review(Verdict::Delete, cx);
+                    }
+                    None => self.delete_note(id, cx),
                 }
             }
             NotesAction::StartReview => self.start_review(cx),
@@ -736,9 +761,8 @@ impl AppModel {
         if self.notes.filter == project {
             return;
         }
-        if let Some(project) = &project {
-            self.notes.capture_project = Some(project.clone());
-        }
+        // The box follows the filter, and the open project when there is none.
+        self.notes.capture_project.clone_from(&project);
         self.notes.filter = project;
         self.notes.refiltered = (!crate::motion::reduced_motion()).then(Instant::now);
         self.notes.wall.scroll_to(Default::default());
@@ -759,6 +783,7 @@ impl AppModel {
                 since: Instant::now(),
                 back: false,
             });
+        self.keep_refine_draft(id, cx);
         self.notes.open = Some(id.to_owned());
         self.notes.selected = Some(id.to_owned());
         self.notes.raw_open = false;
@@ -773,6 +798,25 @@ impl AppModel {
             self.refresh_notes(cx);
         }
         cx.notify();
+    }
+
+    /// Each note keeps what was written to the Scribe and not sent.
+    fn keep_refine_draft(&mut self, next: &str, cx: &mut Context<Self>) {
+        if self.notes.refine_of.as_deref() == Some(next) {
+            return;
+        }
+        let written = self.notes.refine.read(cx).value().to_owned();
+        if let Some(before) = self.notes.refine_of.replace(next.to_owned()) {
+            if written.is_empty() {
+                self.notes.refine_drafts.remove(&before);
+            } else {
+                self.notes.refine_drafts.insert(before, written);
+            }
+        }
+        let kept = self.notes.refine_drafts.remove(next).unwrap_or_default();
+        self.notes
+            .refine
+            .update(cx, |input, cx| input.set_value(kept, cx));
     }
 
     pub(crate) fn close_note(&mut self, cx: &mut Context<Self>) {
@@ -814,6 +858,7 @@ impl AppModel {
             );
             return;
         }
+        self.drop_review(cx);
         self.notes.open = None;
         self.notes.zoom = None;
         self.notes.confirm_delete = None;
@@ -834,10 +879,23 @@ impl AppModel {
     }
 
     pub(crate) fn leave_review(&mut self, cx: &mut Context<Self>) {
-        if self.notes.review.take().is_some() {
+        if self.notes.review.is_some() {
+            self.drop_review(cx);
             self.notes.confirm_delete = None;
             self.refresh_notes(cx);
             cx.notify();
+        }
+    }
+
+    /// Ends the review; a card on its way out is still decided.
+    pub(crate) fn drop_review(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.notes.review.take() else {
+            return;
+        };
+        if let Some((verdict, _)) = review.leaving
+            && let Some(id) = review.current()
+        {
+            self.apply_verdict(id, verdict, cx);
         }
     }
 
@@ -888,8 +946,9 @@ impl AppModel {
         }
         review.confirming = false;
         if crate::motion::reduced_motion() {
-            self.apply_verdict(&id, verdict, cx);
+            // On to the next card before the note changes, or it would be passed over twice.
             self.advance_review(cx);
+            self.apply_verdict(&id, verdict, cx);
             return;
         }
         let since = Instant::now();
@@ -904,8 +963,8 @@ impl AppModel {
                     .and_then(|r| r.leaving)
                     .is_some_and(|(_, at)| at == since);
                 if still {
-                    model.apply_verdict(&id, verdict, cx);
                     model.advance_review(cx);
+                    model.apply_verdict(&id, verdict, cx);
                 }
             })
             .ok();
@@ -973,30 +1032,11 @@ impl AppModel {
         if note.is_new {
             self.run_notes(Op::Seen(id.to_owned()), cx);
         }
-        self.notes.open = None;
-        self.notes.zoom = None;
-        if self.open_project_id(cx).as_deref() == Some(project.as_str()) {
-            self.begin_note_feature(text, id.to_owned(), cx);
-            return;
-        }
-        let Some(path) = self.project_path(&project) else {
-            self.push_header_notice(
-                HeaderNoticeKind::Warning,
-                "This project is not in the list any more.",
-                cx,
-            );
-            return;
+        let going = Going::Feature {
+            text,
+            note: id.to_owned(),
         };
-        self.notes.pending_feature = Some((project.clone(), text, id.to_owned()));
-        self.switch_project_preserving_place(&project, path, cx);
-        if self.workspace_backend.is_none() {
-            self.notes_project_opened(&project, cx);
-        }
-    }
-
-    fn begin_note_feature(&mut self, text: String, note: String, cx: &mut Context<Self>) {
-        self.select_view(AppView::Forge, cx);
-        self.begin_feature(Some((text, Some(note))), None, cx);
+        self.go_in_project(project, going, cx);
     }
 
     /// "Open in Forge": the feature the note became.
@@ -1007,20 +1047,56 @@ impl AppModel {
         let Some(feature) = self.notes.snapshot.features.get(id) else {
             return;
         };
-        let (project, feature) = (note.project_id.clone(), feature.feature_id.clone());
-        self.notes.open = None;
+        let going = Going::OpenFeature(feature.feature_id.clone());
+        self.go_in_project(note.project_id.clone(), going, cx);
+    }
+
+    /// "View in Logs" and "View in Pipelines": of the project the note is in.
+    pub(crate) fn see_note_run(&mut self, id: &str, run: Option<String>, cx: &mut Context<Self>) {
+        let Some(note) = self.notes.note(id) else {
+            return;
+        };
+        let going = run.map_or(Going::Pipeline, Going::Logs);
+        self.go_in_project(note.project_id.clone(), going, cx);
+    }
+
+    /// Goes there now, or once the project is open.
+    fn go_in_project(&mut self, project: String, going: Going, cx: &mut Context<Self>) {
         self.notes.zoom = None;
+        if !matches!(going, Going::Logs(_) | Going::Pipeline) {
+            self.notes.open = None;
+        }
         if self.open_project_id(cx).as_deref() == Some(project.as_str()) {
-            self.show_in_forge(&feature, cx);
+            self.arrive_from_notes(going, cx);
             return;
         }
         let Some(path) = self.project_path(&project) else {
+            self.push_header_notice(
+                HeaderNoticeKind::Warning,
+                "This project is not in the list any more.",
+                cx,
+            );
             return;
         };
-        self.notes.pending_open_feature = Some((project.clone(), feature));
+        self.notes.pending = Some((project.clone(), going));
         self.switch_project_preserving_place(&project, path, cx);
         if self.workspace_backend.is_none() {
             self.notes_project_opened(&project, cx);
+        }
+    }
+
+    fn arrive_from_notes(&mut self, going: Going, cx: &mut Context<Self>) {
+        match going {
+            Going::Feature { text, note } => {
+                self.select_view(AppView::Forge, cx);
+                self.begin_feature(Some((text, Some(note))), None, cx);
+            }
+            Going::OpenFeature(feature) => self.show_in_forge(&feature, cx),
+            Going::Logs(run) => self.see_run_in_logs(&run, cx),
+            Going::Pipeline => {
+                self.select_view(AppView::Agents, cx);
+                self.open_pipeline_in_v4(NOTES_PIPELINE.to_owned(), None, cx);
+            }
         }
     }
 
@@ -1032,17 +1108,12 @@ impl AppModel {
             .map(|entry| entry.project.workspace_path.clone())
     }
 
-    /// Called once a project is open: a trip to the Forge that needed it goes on.
+    /// Called once a project is open: a way that needed it goes on.
     pub(crate) fn notes_project_opened(&mut self, project: &str, cx: &mut Context<Self>) {
-        if let Some((wanted, text, note)) = self.notes.pending_feature.take()
+        if let Some((wanted, going)) = self.notes.pending.take()
             && wanted == project
         {
-            self.begin_note_feature(text, note, cx);
-        }
-        if let Some((wanted, feature)) = self.notes.pending_open_feature.take()
-            && wanted == project
-        {
-            self.show_in_forge(&feature, cx);
+            self.arrive_from_notes(going, cx);
         }
     }
 
@@ -1053,6 +1124,7 @@ impl AppModel {
         self.notes.zoom = None;
         self.notes.search_open = false;
         self.notes.wants_focus = true;
+        self.notes.capture_project.clone_from(&self.notes.filter);
         self.refresh_notes(cx);
     }
 
@@ -1115,7 +1187,7 @@ impl AppModel {
         };
         let (archived, project) = (note.archived, note.project_id.clone());
         self.clear_note_search(cx);
-        self.notes.review = None;
+        self.drop_review(cx);
         self.notes.tag = None;
         self.notes.source = None;
         if archived {
@@ -1144,6 +1216,11 @@ impl AppModel {
             return;
         }
         if !background && self.notes.busy {
+            // Marks, decisions and Undo wait; a capture or an adjustment keeps its text in the
+            // box, to be sent again.
+            if !matches!(op, Op::Capture { .. } | Op::Refine { .. }) {
+                self.notes.queued.push_back(op);
+            }
             return;
         }
         self.notes.busy = !background;
@@ -1301,7 +1378,9 @@ impl AppModel {
                     }
                     Err(error) => model.notes.error = Some(error),
                 }
-                if std::mem::take(&mut model.notes.read_again) {
+                if let Some(next) = model.notes.queued.pop_front() {
+                    model.run_notes(next, cx);
+                } else if std::mem::take(&mut model.notes.read_again) {
                     model.refresh_notes(cx);
                 }
                 cx.notify();
@@ -1331,6 +1410,23 @@ impl AppModel {
             && self.notes.note(&id).is_none()
         {
             self.notes.open = None;
+        }
+        // A spoken note organized before the reading that first shows it.
+        if let Some(Spoken::Organizing(id)) = self.notes.spoken.clone()
+            && !self.notes.snapshot.running.contains_key(&id)
+            && let Some(status) = self.notes.note(&id).map(|note| note.status)
+        {
+            self.note_saved(status == NoteStatus::Ready, cx);
+        }
+        // The note under review was deleted elsewhere: the next one comes.
+        let gone = self.notes.review.as_ref().is_some_and(|review| {
+            review.leaving.is_none()
+                && review
+                    .current()
+                    .is_some_and(|id| self.notes.note(id).is_none())
+        });
+        if gone {
+            self.advance_review(cx);
         }
         self.derive_home();
     }
@@ -1459,21 +1555,6 @@ impl AppModel {
             .ok();
         })
         .detach();
-    }
-
-    /// Notes opens with the app's sidebar closed: the wall already says the project of each note.
-    pub(crate) fn sidebar_for_notes(&mut self, to: AppView, from: AppView) {
-        if to == AppView::Notes && from != AppView::Notes {
-            if !self.projects_sidebar.user_toggled {
-                self.notes.sidebar_before = Some(self.projects_sidebar.open);
-                self.projects_sidebar.open = false;
-            }
-        } else if to != AppView::Notes
-            && let Some(before) = self.notes.sidebar_before.take()
-            && !self.projects_sidebar.user_toggled
-        {
-            self.projects_sidebar.open = before;
-        }
     }
 }
 

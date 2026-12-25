@@ -266,6 +266,7 @@ impl AppModel {
         state.pending = None;
         state.trip = None;
         state.came = None;
+        self.notes.pending = None;
         cx.notify();
     }
 
@@ -313,7 +314,7 @@ impl AppModel {
             }
             Go::Ideas => {
                 self.select_view(AppView::Notes, cx);
-                self.notes.filter = None;
+                self.notes.filter.clone_from(&self.home_v4.filter);
                 self.notes.tag = None;
                 self.notes.source = None;
                 self.start_review(cx);
@@ -369,7 +370,7 @@ impl AppModel {
         self.shell_motion.start_home_zoom_out();
         // Leaving keeps what was decided, and the others stay new.
         if self.active_view() == AppView::Notes {
-            self.notes.review = None;
+            self.drop_review(cx);
         }
         self.fold_into(came, cx);
         self.select_view(AppView::Home, cx);

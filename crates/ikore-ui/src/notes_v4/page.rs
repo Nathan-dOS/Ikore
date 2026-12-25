@@ -181,7 +181,7 @@ fn body(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -> V
             lit.and_then(|(c, s)| c.summary.then_some(s)),
         ));
         blocks.extend(bullets(note, lit));
-        blocks.extend(notices(model));
+        blocks.extend(notices(model, &note.id));
     }
     blocks.push(raw_words_section(model, note, !ready, cx));
     blocks.push(actions(model, note, cx));
@@ -495,13 +495,17 @@ fn coded(line: &str) -> StyledText {
 }
 
 /// What the host accepted the latest structuring with a reservation about.
-fn notices(model: &AppModel) -> Vec<AnyElement> {
+fn notices(model: &AppModel, note: &str) -> Vec<AnyElement> {
     model
         .notes
         .history
         .iter()
         .rev()
-        .find(|turn| turn.kind == NoteTurnKind::Structure && turn.status == "completed")
+        .find(|turn| {
+            turn.note_id == note
+                && turn.kind == NoteTurnKind::Structure
+                && turn.status == "completed"
+        })
         .map(|turn| {
             turn.notices
                 .iter()
@@ -832,11 +836,12 @@ fn conversation(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppMode
         .iter()
         .filter(|turn| turn.note_id == note.id && turn.kind == NoteTurnKind::Refine)
         .collect();
-    let last = turns.len().saturating_sub(1);
+    // Undo sits on the last adjustment that answered; a failed one after it changes nothing.
+    let last = turns.iter().rposition(|turn| turn.status == "completed");
     let exchanges: Vec<Div> = turns
         .iter()
         .enumerate()
-        .map(|(at, turn)| exchange(model, note, turn, at == last, cx))
+        .map(|(at, turn)| exchange(model, note, turn, Some(at) == last, cx))
         .collect();
     let running = model.notes.running_turn(&note.id).is_some();
     let written = !model.notes.refine.read(cx).value().trim().is_empty();

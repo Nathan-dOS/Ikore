@@ -1540,20 +1540,21 @@ impl AppModel {
                 self.leave_home(cx);
             }
         }
-        // The Workspace begins with the app's sidebar closed, the tree being inside it (`N210`);
-        // leaving gives it back as it was, unless the developer moved it.
-        if view == AppView::Workspace && self.active_view != AppView::Workspace {
+        // The Workspace begins with the app's sidebar closed, the tree being inside it (`N210`),
+        // and Notes because the wall says the project of each note (`R117`). Leaving them for any
+        // other screen gives it back as it was, unless the developer moved it.
+        let quiet = |view| matches!(view, AppView::Workspace | AppView::Notes);
+        if quiet(view) && !quiet(self.active_view) {
             if !self.projects_sidebar.user_toggled {
                 self.workspace_v4.sidebar_before = Some(self.projects_sidebar.open);
                 self.projects_sidebar.open = false;
             }
-        } else if view != AppView::Workspace
+        } else if !quiet(view)
             && let Some(before) = self.workspace_v4.sidebar_before.take()
             && !self.projects_sidebar.user_toggled
         {
             self.projects_sidebar.open = before;
         }
-        self.sidebar_for_notes(view, self.active_view);
         let entering_notes = view == AppView::Notes && self.active_view != AppView::Notes;
         self.active_view = view;
         self.navigation.update(cx, |navigation, _| {

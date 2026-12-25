@@ -345,6 +345,7 @@ fn note_tab(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) 
     .child(
         buttons()
             .children(logs.map(|run| {
+                let of_logs = note.id.clone();
                 button(
                     "notes-view-logs",
                     Some(Icon::ScrollText),
@@ -352,10 +353,14 @@ fn note_tab(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) 
                     ButtonVariant::Secondary,
                     true,
                     cx,
-                    move |model, _, cx| model.see_run_in_logs(&run, cx),
+                    move |model, _, cx| model.see_note_run(&of_logs, Some(run.clone()), cx),
                 )
             }))
-            .child(pipeline_button("notes-view-pipeline", cx)),
+            .child(pipeline_button(
+                "notes-view-pipeline",
+                Some(note.id.clone()),
+                cx,
+            )),
     );
     let busy = running;
     let (pin, archive, feature, delete) = (
@@ -419,7 +424,11 @@ fn note_tab(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) 
     vec![data, own, organization, doing]
 }
 
-fn pipeline_button(id: &'static str, cx: &mut Context<AppModel>) -> gpui::Stateful<Div> {
+fn pipeline_button(
+    id: &'static str,
+    note: Option<String>,
+    cx: &mut Context<AppModel>,
+) -> gpui::Stateful<Div> {
     button(
         id,
         Some(Icon::Workflow),
@@ -427,9 +436,12 @@ fn pipeline_button(id: &'static str, cx: &mut Context<AppModel>) -> gpui::Statef
         ButtonVariant::Secondary,
         true,
         cx,
-        |model, _, cx| {
-            model.select_view(AppView::Agents, cx);
-            model.open_pipeline_in_v4(NOTES_PIPELINE.to_owned(), None, cx);
+        move |model, _, cx| match &note {
+            Some(note) => model.see_note_run(note, None, cx),
+            None => {
+                model.select_view(AppView::Agents, cx);
+                model.open_pipeline_in_v4(NOTES_PIPELINE.to_owned(), None, cx);
+            }
         },
     )
 }
@@ -452,7 +464,7 @@ fn scribe_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<Div> {
     ))
     .child(
         buttons()
-            .child(pipeline_button("notes-scribe-pipeline", cx))
+            .child(pipeline_button("notes-scribe-pipeline", None, cx))
             .child(button(
                 "notes-scribe-logs",
                 Some(Icon::ScrollText),

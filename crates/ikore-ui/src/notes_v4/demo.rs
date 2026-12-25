@@ -894,7 +894,7 @@ fn undo(model: &mut AppModel, id: &str, cx: &mut Context<AppModel>) {
             turns
                 .iter_mut()
                 .rev()
-                .find(|t| t.kind == NoteTurnKind::Refine)
+                .find(|t| t.kind == NoteTurnKind::Refine && t.status == "completed")
         })
         .filter(|t| !t.undone)
     else {

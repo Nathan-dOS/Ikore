@@ -733,3 +733,164 @@ fn every_capture_of_notes_draws(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn notes_and_the_workspace_share_one_rule_for_the_sidebar(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |m, cx| {
+        m.select_view(AppView::Home, cx);
+        m.projects_sidebar.open = true;
+        m.projects_sidebar.user_toggled = false;
+    });
+    for view in [AppView::Notes, AppView::Workspace, AppView::Notes] {
+        model.update(visual, |m, cx| m.select_view(view, cx));
+        assert!(
+            !read(&model, visual, |m| m.projects_sidebar.open),
+            "{view:?}"
+        );
+    }
+    model.update(visual, |m, cx| m.select_view(AppView::Home, cx));
+    assert!(
+        read(&model, visual, |m| m.projects_sidebar.open),
+        "as it was"
+    );
+}
+
+#[gpui::test]
+fn a_spoken_note_organized_before_the_reading_does_not_stay_organizing(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |m, cx| {
+        m.notes.spoken = Some(Spoken::Organizing("n2".into()));
+        let snapshot = m.notes.snapshot.clone();
+        m.take_notes(snapshot, cx);
+    });
+    assert!(matches!(
+        read(&model, visual, |m| m.notes.spoken.clone()),
+        Some(Spoken::Saved(_))
+    ));
+}
+
+#[gpui::test]
+fn deleting_from_the_panel_during_a_review_counts_it_and_goes_on(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click(&model, visual, "notes-review");
+    click(&model, visual, "notes-panel-delete");
+    model.update(visual, |m, cx| {
+        m.notes_action(NotesAction::ConfirmDelete, cx)
+    });
+    settle(&model, visual);
+    let (at, deleted, gone) = read(&model, visual, |m| {
+        let review = m.notes.review.as_ref().unwrap();
+        (
+            review.at,
+            review.tally.deleted,
+            m.notes.note("n1").is_none(),
+        )
+    });
+    assert_eq!((at, deleted, gone), (1, 1, true));
+    assert!(there(visual, "notes-review-at:2-of-5"));
+}
+
+#[gpui::test]
+fn each_note_keeps_its_unsent_adjustment_and_the_box_follows_the_project(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    let written = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, cx| m.notes.refine.read(cx).value().to_owned())
+    };
+    model.update(visual, |m, cx| {
+        m.open_note("n1", cx);
+        m.notes
+            .refine
+            .clone()
+            .update(cx, |input, cx| input.set_value("only for this one", cx));
+        m.close_note(cx);
+        m.open_note("n2", cx);
+    });
+    assert_eq!(written(visual), "");
+    model.update(visual, |m, cx| {
+        m.close_note(cx);
+        m.open_note("n1", cx);
+    });
+    assert_eq!(written(visual), "only for this one");
+
+    model.update(visual, |m, cx| {
+        m.close_note(cx);
+        m.filter_notes(Some("proj-store".into()), cx);
+        m.filter_notes(None, cx);
+    });
+    let open = model.read_with(visual, |m, cx| m.open_project_id(cx));
+    assert_eq!(
+        model.read_with(visual, |m, cx| m.capture_project(cx)),
+        open,
+        "without a filter the box goes to the open project"
+    );
+}
+
+#[gpui::test]
+fn undo_stays_on_the_last_answered_adjustment_after_one_that_failed(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click_title(&model, visual, "note-card:n1");
+    click(&model, visual, "note-suggestion:0");
+    wait(&model, visual);
+    model.update(visual, |m, cx| {
+        let turns = m.notes.demo_history.get_mut("n1").unwrap();
+        let mut failed = turns.last().unwrap().clone();
+        failed.id = "n1:turn:failed".into();
+        failed.status = "failed".into();
+        failed.assistant_message = None;
+        failed.previous = None;
+        turns.push(failed);
+        m.refresh_notes(cx);
+    });
+    settle(&model, visual);
+    click(&model, visual, "note-undo");
+    assert!(read(&model, visual, |m| m
+        .notes
+        .history
+        .iter()
+        .any(|turn| turn.undone)));
+}
+
+#[gpui::test]
+fn a_home_of_one_project_reviews_the_new_notes_of_that_project(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    cx.update(crate::shell::register_navigation_keybindings);
+    let (model, visual) = cx.add_window_view(|_, cx| {
+        let mut model = AppModel::new_for_test(cx);
+        crate::visual_qa::seed_offline_shell_fixture(&mut model, cx);
+        model.open_notes_shot(Shot::FromHome, cx);
+        model.home_v4.filter = Some("proj-cerebro".into());
+        model
+    });
+    // The line is under the queue: the window is tall enough to reach it.
+    visual.simulate_resize(size(px(1440.0), px(1600.0)));
+    model.update(visual, |m, cx| {
+        m.derive_home();
+        cx.notify();
+    });
+    settle(&model, visual);
+    let line = read(&model, visual, |m| {
+        m.home_v4
+            .lines
+            .iter()
+            .find(|line| line.id.starts_with("ideas:"))
+            .cloned()
+            .expect("the ideas line")
+    });
+    assert_eq!(line.words, "1 new idea waits for your review");
+    click(&model, visual, format!("home-line:{}", line.id));
+    click(&model, visual, format!("home-go:{}", line.id));
+    assert_eq!(
+        read(&model, visual, |m| m
+            .notes
+            .review
+            .as_ref()
+            .map(|r| r.ids.clone())),
+        Some(vec!["n3".to_owned()])
+    );
+}

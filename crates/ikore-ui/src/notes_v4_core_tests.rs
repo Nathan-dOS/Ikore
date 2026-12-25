@@ -151,15 +151,21 @@ fn a_typed_capture_is_kept_first_and_the_wall_is_of_every_project(cx: &mut TestA
         "the box is ready for the next idea"
     );
 
-    // A mark reaches the database.
+    // A mark reaches the database, and one asked while it is on its way is not dropped.
     model.update(visual, |model, cx| {
         model.notes_action(NotesAction::Pin("from-shop".into()), cx);
+        model.notes_action(NotesAction::Archive(captured.id.clone()), cx);
     });
-    wait(&model, visual, "the pin is kept", |model, _| {
+    let archived = captured.id.clone();
+    wait(&model, visual, "both marks are kept", move |model, _| {
         model
             .notes
             .note("from-shop")
             .is_some_and(|note| note.pinned)
+            && model
+                .notes
+                .note(&archived)
+                .is_some_and(|note| note.archived)
     });
     assert!(
         CompanionNotesService::new(persistence.clone())
