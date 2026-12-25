@@ -70,6 +70,13 @@ pub(crate) fn context_rail(
         ));
     }
 
+    if model.active_view() == AppView::Workspace {
+        return Some(frame(
+            model,
+            crate::workspace_v4::panel::panel(model, toggle, cx),
+        ));
+    }
+
     if model.active_view() == AppView::Home {
         return Some(frame(
             model,

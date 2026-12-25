@@ -267,27 +267,6 @@ impl WorkspaceTabModel {
         }
     }
 
-    /// What the tab strip, the conflict banner and the context drawer paint — everything but the
-    /// document text, which is never cloned per frame.
-    pub(crate) fn summary(&self) -> TabSummary {
-        TabSummary {
-            relative_path: self.relative_path.clone(),
-            file_name: self.file_name().to_owned(),
-            revision: self.revision.clone(),
-            dirty: self.dirty,
-            saving: self.saving,
-            conflict: self.conflict.clone(),
-            save_error: self.save_error.clone(),
-        }
-    }
-
-    pub(crate) fn file_name(&self) -> &str {
-        self.relative_path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(self.relative_path.as_ref())
-    }
-
     pub(crate) fn editor_snapshot(&self) -> EditorSnapshot {
         EditorSnapshot {
             text: self.content.clone(),
@@ -320,17 +299,6 @@ impl WorkspaceTabModel {
 /// used tab that has nothing unsaved.
 pub(crate) const MAX_OPEN_TABS: usize = 12;
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TabSummary {
-    pub relative_path: SharedString,
-    pub file_name: String,
-    pub revision: String,
-    pub dirty: bool,
-    pub saving: bool,
-    pub conflict: Option<String>,
-    pub save_error: Option<String>,
-}
-
 pub struct WorkspaceEditorModel {
     pub project_id: Option<SharedString>,
     pub root_path: Option<SharedString>,
@@ -343,7 +311,6 @@ pub struct WorkspaceEditorModel {
     activation_order: Vec<SharedString>,
     pub context_drawer_open: bool,
     /// Shows the rendered Markdown instead of the editor; one or the other, never both.
-    pub(crate) preview_mode: bool,
     pub(crate) folders: crate::file_tree::FolderState,
     pub(crate) brownfield: BrownfieldOnboardingModel,
 }
@@ -359,7 +326,6 @@ impl WorkspaceEditorModel {
             tabs: Vec::new(),
             activation_order: Vec::new(),
             context_drawer_open: true,
-            preview_mode: false,
             folders: crate::file_tree::FolderState::default(),
             brownfield: BrownfieldOnboardingModel::default(),
         }

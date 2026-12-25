@@ -958,8 +958,30 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_view() == AppView::Home {
-            self.select_view(AppView::Workspace, cx);
+        if matches!(self.active_view(), AppView::Home | AppView::Workspace) {
+            // The Workspace finds in every file with `#` on its top line, and its tree is the
+            // files; the run and its history live with the pipelines.
+            match tab {
+                WorkPanelTab::Search => {
+                    self.select_view(AppView::Workspace, cx);
+                    self.work_panel.tab = tab;
+                    let input = self.ws_search_input(cx);
+                    input.update(cx, |input, cx| input.set_value("#", cx));
+                    gpui::Focusable::focus_handle(input.read(cx), cx).focus(window);
+                    cx.notify();
+                    return;
+                }
+                WorkPanelTab::Files => {
+                    self.select_view(AppView::Workspace, cx);
+                    self.work_panel.tab = tab;
+                    if let Some(key) = self.workspace_v4.current.clone() {
+                        self.ws_reveal(&key, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => self.select_view(AppView::Agents, cx),
+            }
         }
         if !self.make_room_for_work_panel(window, cx) {
             self.push_header_notice(

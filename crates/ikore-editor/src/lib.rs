@@ -1,7 +1,15 @@
+pub mod archive;
 mod buffer;
+pub mod data;
 mod diff;
+pub mod highlight;
 mod markdown;
+pub mod merge;
+pub mod mermaid;
+pub mod outline;
+pub mod rich;
 mod syntax;
+pub mod tables;
 
 pub use buffer::{EditorBuffer, EditorError, EditorSelection, EditorSnapshot, TextPosition};
 pub use diff::{

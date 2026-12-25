@@ -1609,6 +1609,52 @@ mod tests {
                 "observatory_v4 view",
                 include_str!("../observatory_v4/view.rs"),
             ),
+            (
+                "performance_workspace",
+                include_str!("../performance_workspace.rs"),
+            ),
+            ("workspace_v4 mod", include_str!("../workspace_v4/mod.rs")),
+            (
+                "workspace_v4 backend",
+                include_str!("../workspace_v4/backend.rs"),
+            ),
+            ("workspace_v4 demo", include_str!("../workspace_v4/demo.rs")),
+            ("workspace_v4 edit", include_str!("../workspace_v4/edit.rs")),
+            (
+                "workspace_v4 files",
+                include_str!("../workspace_v4/files.rs"),
+            ),
+            ("workspace_v4 nav", include_str!("../workspace_v4/nav.rs")),
+            (
+                "workspace_v4 panel",
+                include_str!("../workspace_v4/panel.rs"),
+            ),
+            (
+                "workspace_v4 read_code",
+                include_str!("../workspace_v4/read_code.rs"),
+            ),
+            (
+                "workspace_v4 read_other",
+                include_str!("../workspace_v4/read_other.rs"),
+            ),
+            (
+                "workspace_v4 read_page",
+                include_str!("../workspace_v4/read_page.rs"),
+            ),
+            (
+                "workspace_v4 search",
+                include_str!("../workspace_v4/search.rs"),
+            ),
+            (
+                "workspace_v4 shots",
+                include_str!("../workspace_v4/shots.rs"),
+            ),
+            ("workspace_v4 tree", include_str!("../workspace_v4/tree.rs")),
+            ("workspace_v4 view", include_str!("../workspace_v4/view.rs")),
+            (
+                "workspace_v4 view_bars",
+                include_str!("../workspace_v4/view_bars.rs"),
+            ),
         ];
         // Spelled apart, so this test does not find itself.
         let words = [

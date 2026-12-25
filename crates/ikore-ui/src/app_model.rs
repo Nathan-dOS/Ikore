@@ -338,8 +338,6 @@ pub struct AppModel {
     pub workspace: Entity<WorkspaceEditorModel>,
     pub pulsations: Entity<PulsationsModel>,
     pub(crate) agents_split: Entity<crate::split_pane::SplitPaneState>,
-    pub(crate) workspace_tree_split: Entity<crate::split_pane::SplitPaneState>,
-    pub(crate) workspace_context_split: Entity<crate::split_pane::SplitPaneState>,
     /// Feature list against the section body, shared by every Forge section.
     pub(crate) forge_feature_split: Entity<crate::split_pane::SplitPaneState>,
     /// Incubation only: conversation against the proposed specification.
@@ -607,6 +605,8 @@ pub struct AppModel {
     /// The `Pulsations` screen (`4D2`): what ran, on its lanes and in its replay.
     pub(crate) pulsations_v4: crate::pulsations_v4::PulsationsV4,
     pub(crate) logs_v4: crate::logs_v4::LogsV4,
+    /// The `Workspace` screen (`4D4`): the reading room of the project.
+    pub(crate) workspace_v4: crate::workspace_v4::WorkspaceV4,
     /// The `Observatory` screen (`4D1`): the Sky of the repository.
     pub(crate) observatory_v4: crate::observatory_v4::ObservatoryV4,
     /// What waits for the developer in every project, and the card that answers it (`N163`).
@@ -654,6 +654,10 @@ impl AppModel {
             cx,
         );
         model.observatory_v4.backend = Some(observatory_backend);
+        model.workspace_v4.backend = model.core.clone().map(|core| {
+            Arc::new(crate::workspace_v4::backend::CoreReadingBackend::new(core))
+                as Arc<dyn crate::workspace_v4::backend::ReadingBackend>
+        });
         model.pulsations_backend = Some(pulsations_backend);
         model.vault_backend = Some(vault_backend);
         model.settings_backend = Some(settings_backend);
@@ -884,10 +888,6 @@ impl AppModel {
                 crate::agents_canvas::SYNTHESIS_MIN_WIDTH,
             )
         });
-        let workspace_tree_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::new(220.0, 160.0, 400.0, 480.0));
-        let workspace_context_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.78, 480.0, 180.0));
         let forge_feature_split =
             cx.new(|_| crate::split_pane::SplitPaneState::new(245.0, 180.0, 420.0, 460.0));
         let forge_incubation_split =
@@ -909,8 +909,6 @@ impl AppModel {
                 cx.notify();
             }),
             cx.observe(&agents_split, |_, _, cx| cx.notify()),
-            cx.observe(&workspace_tree_split, |_, _, cx| cx.notify()),
-            cx.observe(&workspace_context_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_feature_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_incubation_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_triage_split, |_, _, cx| cx.notify()),
@@ -1019,8 +1017,6 @@ impl AppModel {
             workspace,
             pulsations: cx.new(|_| PulsationsModel::default()),
             agents_split,
-            workspace_tree_split,
-            workspace_context_split,
             forge_feature_split,
             forge_incubation_split,
             forge_triage_split,
@@ -1215,6 +1211,7 @@ impl AppModel {
             pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
             pulsations_v4: crate::pulsations_v4::PulsationsV4::default(),
             logs_v4: crate::logs_v4::LogsV4::default(),
+            workspace_v4: crate::workspace_v4::WorkspaceV4::default(),
             observatory_v4: crate::observatory_v4::ObservatoryV4::default(),
             needs_you: crate::needs_you::NeedsYouState::new(cx),
             checkpoint_review: None,
@@ -1398,7 +1395,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_observatory);
-            let updates = if observatory {
+            let workspace = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_workspace);
+            let updates = if workspace {
+                crate::performance_workspace::apply(self, frame, cx)
+            } else if observatory {
                 crate::performance_observatory::apply(self, frame, cx)
             } else if logs {
                 crate::performance_logs::apply(self, frame, cx)
@@ -1527,6 +1530,19 @@ impl AppModel {
             } else if self.active_view == AppView::Home {
                 self.leave_home(cx);
             }
+        }
+        // The Workspace begins with the app's sidebar closed, the tree being inside it (`N210`);
+        // leaving gives it back as it was, unless the developer moved it.
+        if view == AppView::Workspace && self.active_view != AppView::Workspace {
+            if !self.projects_sidebar.user_toggled {
+                self.workspace_v4.sidebar_before = Some(self.projects_sidebar.open);
+                self.projects_sidebar.open = false;
+            }
+        } else if view != AppView::Workspace
+            && let Some(before) = self.workspace_v4.sidebar_before.take()
+            && !self.projects_sidebar.user_toggled
+        {
+            self.projects_sidebar.open = before;
         }
         self.active_view = view;
         self.navigation.update(cx, |navigation, _| {
@@ -1790,6 +1806,9 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.ws_may_close(cx) {
+            return false;
+        }
         if self.canvas_can_leave(cx) {
             self.canvas_close_requested = false;
             self.canvas_close_window = None;
@@ -1989,12 +2008,28 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let relative_path = relative_path.into();
+        self.ws_arrive_from(
+            self.active_view(),
+            self.active_view().short_label().to_owned(),
+        );
+        let line = cursor.map(|cursor| cursor.line + 1);
+        let text_tab = {
+            let lower = relative_path.to_ascii_lowercase();
+            lower.ends_with(".md") || lower.ends_with(".txt")
+        };
+        if self.workspace.read(cx).tab(&relative_path).is_none() && !text_tab {
+            // The reading room opens it; the old editor never held it.
+            self.select_view(AppView::Workspace, cx);
+            self.ws_show(relative_path, line, cx);
+            return;
+        }
         if self.workspace.read(cx).tab(&relative_path).is_some() {
             self.select_workspace_tab(&relative_path, cx);
             if let Some(cursor) = cursor {
                 self.apply_workspace_cursor(cursor, cx);
             }
             self.select_view(AppView::Workspace, cx);
+            self.ws_show(relative_path, line, cx);
             return;
         }
         // Refuse before reading: at the tab cap with every tab holding unsaved work, the file
@@ -2038,6 +2073,7 @@ impl AppModel {
                         model.apply_workspace_cursor(cursor, cx);
                     }
                     model.select_view(AppView::Workspace, cx);
+                    model.ws_show(requested_path.clone(), line, cx);
                     model.status = match evicted {
                         Some(closed) => format!(
                             "File opened: {requested_path} · closed {closed} (tab limit {})",
@@ -2086,6 +2122,13 @@ impl AppModel {
             .update(cx, |workspace, _| workspace.select_tab(relative_path));
         if selected {
             self.restore_editor_for_active(cx);
+            if self.workspace_v4.listed.is_some() {
+                self.ws_open(
+                    crate::workspace_v4::FileKey::project(relative_path),
+                    Default::default(),
+                    cx,
+                );
+            }
             self.status = format!("Active tab: {relative_path}").into();
             self.schedule_session_persistence(cx);
             cx.notify();
@@ -3883,18 +3926,6 @@ impl AppModel {
             vault.camera.adjusted = None;
             vault.camera.drag = None;
         });
-        cx.notify();
-    }
-
-    /// Switches the Workspace between the editor and the rendered Markdown. The editor keeps its
-    /// buffer, caret and scroll while the preview shows.
-    pub(crate) fn set_workspace_preview(&mut self, preview: bool, cx: &mut Context<Self>) {
-        if preview {
-            // The preview renders the tab's copy of the text; bring it up to date first.
-            self.sync_active_editor(cx);
-        }
-        self.workspace
-            .update(cx, |workspace, _| workspace.preview_mode = preview);
         cx.notify();
     }
 
@@ -8922,6 +8953,7 @@ impl AppModel {
         // Workspace changes may also have been lost; refresh its index without
         // replacing open buffers, the current project, or navigation state.
         self.mark_vault_stale(cx);
+        self.ws_changed(cx);
         self.refresh_canvas_authoring(cx);
     }
 
@@ -9801,6 +9833,7 @@ impl AppModel {
             workspace.mark_external_change(&event.relative_path, &event.kind)
         });
         self.mark_vault_stale(cx);
+        self.ws_changed(cx);
         if !should_reload {
             return;
         }

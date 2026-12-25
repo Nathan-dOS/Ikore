@@ -461,6 +461,28 @@ out from inside the edge to a little past it, so the picture of the light is
 larger than the Sky (`AROUND`). What is about the edge has dice of its own, and
 never changes the middle.
 
+## The Workspace reading room
+
+`Workspace` reads the files of a project; it writes only when the developer saves
+an edit. The core reads in
+[workspace_reading](../crates/ikore-core/src/workspace_reading.rs): the list of
+files from Git, with the ignored ones marked, or from a walk that leaves the heavy
+folders closed; the standing of Git; a file of another branch straight from Git,
+without touching the checkout; the history of a file and who wrote each line. A
+save compares the revision the developer read, asks the lock of running
+executions and checks an Observatory note before writing; otherwise nothing is
+written.
+
+Readers are pure functions of
+[ikore-editor](../crates/ikore-editor/src/lib.rs) (pages, Mermaid, code colors and
+symbols, data, tables, diffs, archives), and the screen
+([workspace_v4](../crates/ikore-ui/src/workspace_v4/mod.rs)) paints them: the tree
+is a virtual list, a long source draws only its lines in view, and nothing is
+fetched from the network. A Nebula or a Wiki beside the project is read only.
+Environment files are masked, never searched and never shown in a diff. The screen
+looks again every 1.5 s while it is in view, and the rows under the pointer stay
+where they are (see below). No model is called from this screen.
+
 ## Columns that hold still
 
 A panel shows work that goes on, and a line that comes in above what the

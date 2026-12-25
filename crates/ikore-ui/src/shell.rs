@@ -26,7 +26,6 @@ use crate::shell_commands::{PageTransitionKind, UiCommand};
 use crate::sizing::{HEADER_HEIGHT, NAV_RAIL_WIDTH, STATUS_BAR_HEIGHT};
 use crate::text_input::register_text_input_keybindings;
 use crate::theme;
-use crate::workspace_view::workspace_content_panel;
 
 actions!(
     navigation,
@@ -340,6 +339,10 @@ impl AppModel {
         }
         // 2f. Out of the search, a Star, a note and then what an agent read (`R13`–`R20`).
         if self.active_view() == AppView::Vault && self.observatory_escape(window, cx) {
+            return true;
+        }
+        // 2g. Out of a menu, a diff or the file come from, in the Workspace.
+        if self.active_view() == AppView::Workspace && self.ws_escape(window, cx) {
             return true;
         }
         // 3. Home reverse zoom (`N238`)
@@ -908,6 +911,7 @@ fn top_breadcrumb_line(
     let has_sub_item = sub_item.is_some() || !crumbs.is_empty();
     let forge = active == AppView::Forge;
     let logs = active == AppView::Logs;
+    let workspace = active == AppView::Workspace;
     // The journey a break belongs to, on the way back from its page.
     let outer_forge = forge
         .then(|| crate::forge_v4::view::place_words(model))
@@ -1058,10 +1062,14 @@ fn top_breadcrumb_line(
                     row.child(separator())
                         .child(crate::logs_v4::view::branch_filter(model, cx))
                 })
+                .when(workspace && branch_info.is_some(), |row| {
+                    row.child(separator())
+                        .child(crate::workspace_v4::view_bars::branch_filter(model, cx))
+                })
                 .when_some(
                     branch_info
                         .clone()
-                        .filter(|_| !companion && !pulsations && !home && !logs),
+                        .filter(|_| !companion && !pulsations && !home && !logs && !workspace),
                     |row, (branch_name, readonly)| {
                         let branch_ink = if readonly {
                             theme::accent()
@@ -1289,8 +1297,17 @@ fn top_breadcrumb_line(
                 .when(observatory, |right| {
                     right.child(crate::observatory_v4::view::search(model, cx))
                 })
+                .when(workspace, |right| {
+                    right.child(crate::workspace_v4::search::field(model, cx))
+                })
                 .when(
-                    !companion && !pulsations && !home && !forge && !logs && !observatory,
+                    !companion
+                        && !pulsations
+                        && !home
+                        && !forge
+                        && !logs
+                        && !observatory
+                        && !workspace,
                     |right| {
                         right.child(crate::widgets::small_icon_button(
                             "topline-search",
@@ -1526,11 +1543,10 @@ pub(crate) fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App)
             }
         }
         AppView::Workspace => model
-            .workspace
-            .read(cx)
-            .active_relative_path
+            .workspace_v4
+            .current
             .as_ref()
-            .map(ToString::to_string),
+            .map(|key| key.name().to_owned()),
         _ => None,
     }
 }
@@ -2204,7 +2220,7 @@ fn content_panel(
     match active {
         AppView::Home | AppView::Settings => crate::home_v4::view::home_panel(model, window, cx),
         AppView::Forge => crate::forge_v4::view::forge_panel(model, window, cx),
-        AppView::Workspace => workspace_content_panel(model, cx).into_any_element(),
+        AppView::Workspace => crate::workspace_v4::view::workspace_screen(model, window, cx),
         AppView::Pulsations => pulsations_screen(model, window, cx),
         AppView::Vault => crate::observatory_v4::view::observatory_screen(model, window, cx),
         AppView::Chat => chat_panel(model, cx),
@@ -2369,6 +2385,9 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                         cx,
                     ))
                 })
+                .when(model.active_view() == AppView::Workspace, |seg| {
+                    seg.children(crate::workspace_v4::view::status_left(model))
+                })
                 .when(cli_active > 0, |seg| {
                     seg.child(status_readout(
                         "status-clis",
@@ -2409,6 +2428,9 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                     FlowTarget::View(AppView::Logs),
                     cx,
                 ))
+                .when(model.active_view() == AppView::Workspace, |right| {
+                    right.children(crate::workspace_v4::view::status_right(model, cx))
+                })
                 .child(status_readout(
                     "status-version",
                     None,

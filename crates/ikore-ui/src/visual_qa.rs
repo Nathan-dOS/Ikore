@@ -119,6 +119,8 @@ pub(crate) enum VisualQaScenario {
     Logs(crate::logs_v4::shots::Shot),
     // 4D1: the Observatory, from the whole Sky to a Star and the load of a project.
     Observatory(crate::observatory_v4::shots::Shot),
+    // 4D4: the Workspace, from the tree to every type it reads.
+    Workspace(crate::workspace_v4::shots::Shot),
 }
 
 impl VisualQaScenario {
@@ -215,7 +217,8 @@ impl VisualQaScenario {
             raw => crate::logs_v4::shots::Shot::parse(raw)
                 .map(Self::Logs)
                 .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge))
-                .or_else(|| crate::observatory_v4::shots::Shot::parse(raw).map(Self::Observatory)),
+                .or_else(|| crate::observatory_v4::shots::Shot::parse(raw).map(Self::Observatory))
+                .or_else(|| crate::workspace_v4::shots::Shot::parse(raw).map(Self::Workspace)),
         }
     }
 
@@ -305,6 +308,7 @@ impl VisualQaScenario {
             Self::Forge(shot) => shot.id(),
             Self::Logs(shot) => shot.id(),
             Self::Observatory(shot) => shot.id(),
+            Self::Workspace(shot) => shot.id(),
         })
     }
 }
@@ -318,6 +322,8 @@ pub(crate) struct VisualQaSession {
     applied: bool,
     settled_frames: u32,
     ready_written: bool,
+    /// The Workspace shot set what needed the file read.
+    pub(crate) placed: bool,
     started_at: Instant,
     /// The core the app started with, put aside: a scenario reads and writes nothing.
     pub(crate) core: Option<std::sync::Arc<ikore_core::AppCore>>,
@@ -354,6 +360,7 @@ impl VisualQaSession {
             applied: false,
             settled_frames: 0,
             ready_written: false,
+            placed: false,
             started_at: Instant::now(),
             core: None,
         })
@@ -478,6 +485,7 @@ impl AppModel {
                     | VisualQaScenario::SettingsProject(_)
                     | VisualQaScenario::Forge(crate::forge_v4::shots::Shot::Project)
                     | VisualQaScenario::Observatory(crate::observatory_v4::shots::Shot::Project)
+                    | VisualQaScenario::Workspace(crate::workspace_v4::shots::Shot::Project)
             );
             if !real {
                 let core = self.detach_core();
@@ -505,6 +513,7 @@ impl AppModel {
                         VisualQaScenario::HomeProject => AppView::Home,
                         VisualQaScenario::Forge(_) => AppView::Forge,
                         VisualQaScenario::Observatory(_) => AppView::Vault,
+                        VisualQaScenario::Workspace(_) => AppView::Workspace,
                         _ => AppView::Agents,
                     },
                     cx,
@@ -577,6 +586,18 @@ impl AppModel {
                 window.request_animation_frame();
                 return;
             }
+        } else if let VisualQaScenario::Workspace(shot) = scenario {
+            let placed = self.visual_qa.as_ref().is_some_and(|qa| qa.placed);
+            if !placed {
+                if !self.place_workspace_shot(shot, window, cx) {
+                    window.request_animation_frame();
+                    return;
+                }
+                if let Some(qa) = self.visual_qa.as_mut() {
+                    qa.placed = true;
+                }
+            }
+            self.set_status_message("Session saved");
         } else if let VisualQaScenario::SettingsProject(page) = scenario {
             if self.open_project_id(cx).is_none() {
                 window.request_animation_frame();
@@ -1050,6 +1071,7 @@ impl AppModel {
             VisualQaScenario::Forge(shot) => self.open_forge_shot(shot, cx),
             VisualQaScenario::Logs(shot) => self.open_logs_shot(shot, cx),
             VisualQaScenario::Observatory(shot) => self.open_observatory_shot(shot, cx),
+            VisualQaScenario::Workspace(shot) => self.open_workspace_shot(shot, cx),
             VisualQaScenario::HomeQueue
             | VisualQaScenario::HomeQuestion
             | VisualQaScenario::HomeLoop

@@ -261,22 +261,21 @@ fn complete_review_and_workspace_readers_fit_small_and_large_windows(cx: &mut Te
         assert_eq!(visual.debug_bounds("review-decision-bar").unwrap(), actions);
         click(visual, "review-source-toggle");
         select(&model, visual, AppView::Workspace);
-        // Edit and Preview share one surface; the toggle swaps them.
-        model.update(visual, |model, cx| model.set_workspace_preview(false, cx));
-        visual.run_until_parked();
-        let editor = visual.debug_bounds("workspace-editor-viewport").unwrap();
+        // Reading and editing share one surface (`N210`): the page first, the editor on request.
+        let reading = visual.debug_bounds("ws-page").unwrap();
+        assert!(reading.size.height > px(100.0));
+        assert!(
+            reading.right() <= px(width) && reading.bottom() <= px(height),
+            "window={width}x{height}; reading={reading:?}"
+        );
+        click(visual, "ws-edit");
+        let editor = visual.debug_bounds("ws-editor").unwrap();
         assert!(editor.size.height > px(100.0));
         assert!(editor.right() <= px(width) && editor.bottom() <= px(height));
-        click(visual, "workspace-mode-preview");
-        let preview = visual.debug_bounds("workspace-markdown-preview").unwrap();
-        assert!(preview.size.height > px(100.0));
-        assert!(
-            preview.right() <= px(width) && preview.bottom() <= px(height),
-            "window={width}x{height}; editor={editor:?}; preview={preview:?}"
-        );
-        // Same place, not side by side: the preview starts where the editor was, not after it.
-        assert!(preview.left() < editor.right());
-        model.update(visual, |model, cx| model.set_workspace_preview(false, cx));
+        // Same place, not side by side.
+        assert!(editor.left() < reading.right());
+        click(visual, "ws-discard");
+        assert!(visual.debug_bounds("ws-page").is_some());
     }
     select(&model, visual, AppView::Pulsations);
     model.update(visual, |model, cx| {
@@ -3065,7 +3064,7 @@ fn context_rail_is_a_card_beside_every_screen(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     // `Pulsations` has a panel of its own (`N204`), measured in `pulsations_v4_tests.rs`.
-    for view in [AppView::Workspace, AppView::Agents, AppView::Chat] {
+    for view in [AppView::Canvas, AppView::Agents, AppView::Chat] {
         select(&model, visual, view);
         let rail = visual.debug_bounds("context-rail").unwrap();
         let center = visual.debug_bounds("shell-center").unwrap();
@@ -3098,6 +3097,19 @@ fn context_rail_is_a_card_beside_every_screen(cx: &mut TestAppContext) {
             .unwrap();
         let code = visual.debug_bounds("rail-pipeline-stage-code").unwrap();
         assert!(code.top() > spec.bottom(), "{view:?}");
+    }
+    // The Workspace has its own panel, the file and what surrounds it (`N210`).
+    select(&model, visual, AppView::Workspace);
+    let rail = visual.debug_bounds("context-rail").unwrap();
+    assert_eq!(rail.right(), px(1432.0));
+    let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
+    assert!(
+        toggle.left() >= rail.left() && toggle.right() <= rail.right(),
+        "{toggle:?} escaped {rail:?}"
+    );
+    for tab in ["ws-panel:file", "ws-panel:star"] {
+        let bounds = visual.debug_bounds(tab).unwrap();
+        assert!(bounds.right() <= toggle.left(), "{tab} {bounds:?}");
     }
     // The Home has a panel of its own in the same place (`N181`, `R77`).
     select(&model, visual, AppView::Home);
@@ -3828,7 +3840,7 @@ fn ctrl_backtick_and_the_status_item_toggle_the_dock_without_moving_the_focus(
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Workspace);
+    select(&model, visual, AppView::Canvas);
     click(visual, "work-tab:search");
     let input = model.read_with(visual, |m, _| m.work_panel.search_input().unwrap());
     let focused = |visual: &mut VisualTestContext| {
@@ -4845,7 +4857,7 @@ fn work_panel_v4_accumulates_agent_tabs_and_removes_run_tab(cx: &mut TestAppCont
 
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Workspace);
+    select(&model, visual, AppView::Canvas);
 
     // `N181`: Run tab no longer exists; Execution and History do.
     assert!(visual.debug_bounds("work-tab:run").is_none());
@@ -7798,6 +7810,8 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         (AppView::Workspace, Some("src/beta.rs".to_string()))
     );
 
+    // The panel checks go on beside the pipelines: the Workspace has its own panel (`N210`).
+    select(&model, visual, AppView::Agents);
     // Hidden (`N211`), the top breadcrumb line exposes `"Show panel"`, and focus stays in the shell.
     visual.simulate_keystrokes("ctrl-b");
     visual.run_until_parked();
@@ -7818,7 +7832,8 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
     visual.simulate_keystrokes("ctrl-b");
     visual.run_until_parked();
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
-    // The search shortcut opens the Search tab, from Home too, with the field focused.
+    // The search shortcut finds in every file from Home too: the Workspace's `#` on its top
+    // line, focused (`N210`, `R57`).
     click(visual, "rail-nav-home");
     visual.simulate_keystrokes("ctrl-shift-f");
     visual.run_until_parked();
@@ -7826,7 +7841,12 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         model.read_with(visual, |m, _| (m.active_view(), m.work_panel.tab)),
         (AppView::Workspace, crate::work_panel::WorkPanelTab::Search)
     );
-    assert!(visual.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window)));
+    let top = model.read_with(visual, |m, _| m.workspace_v4.search.clone().unwrap());
+    assert_eq!(
+        top.read_with(visual, |input, _| input.value().to_owned()),
+        "#"
+    );
+    assert!(visual.update(|window, cx| top.read(cx).focus_handle(cx).is_focused(window)));
     // The projects and the panel do not fit a small window together: the one asked for stays.
     visual.simulate_resize(size(px(1280.0), px(800.0)));
     model.update(visual, |m, cx| {
@@ -7846,6 +7866,8 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
     // A window too narrow for the panel says so instead of opening it.
     visual.simulate_resize(size(px(960.0), px(640.0)));
     visual.run_until_parked();
+    // Where the panel still holds the search: beside the pipelines.
+    select(&model, visual, AppView::Agents);
     model.update(visual, |m, cx| {
         m.work_panel.tab = crate::work_panel::WorkPanelTab::Execution;
         cx.notify();

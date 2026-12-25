@@ -93,6 +93,7 @@ mod performance_pipelines_v4;
 mod performance_pulsations;
 mod performance_review;
 mod performance_shell;
+mod performance_workspace;
 mod pipeline_status;
 mod pipelines_v4;
 #[cfg(test)]
@@ -151,6 +152,9 @@ mod voice_ui;
 mod widgets;
 mod work_panel;
 mod workspace;
+mod workspace_v4;
+#[cfg(test)]
+mod workspace_v4_tests;
 mod workspace_view;
 
 pub use app_model::{AppModel, AppTab, AppView};

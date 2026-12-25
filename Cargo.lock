@@ -2991,10 +2991,13 @@ dependencies = [
 name = "ikore-editor"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "pulldown-cmark",
  "ropey",
  "serde",
+ "serde_yaml",
  "thiserror 2.0.21",
+ "toml_edit 0.22.27",
  "tree-sitter",
  "tree-sitter-md",
 ]

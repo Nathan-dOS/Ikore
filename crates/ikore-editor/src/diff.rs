@@ -195,7 +195,7 @@ fn pair(
 
 /// One step of a line edit script, by line index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Edit {
+pub(crate) enum Edit {
     Keep(usize, usize),
     Delete(usize),
     Insert(usize),
@@ -207,7 +207,7 @@ const MAX_EDIT_DISTANCE: usize = 1_000;
 
 /// A shortest line edit script from `left` to `right` (Myers), after the
 /// common prefix and suffix, where most changes leave the bulk of a file.
-fn line_edits(left: &[&str], right: &[&str]) -> Vec<Edit> {
+pub(crate) fn line_edits(left: &[&str], right: &[&str]) -> Vec<Edit> {
     let prefix = left
         .iter()
         .zip(right)
@@ -309,7 +309,7 @@ fn myers(left: &[&str], right: &[&str]) -> Option<Vec<Edit>> {
 
 /// The lines of `content`. A final newline ends the last line instead of
 /// starting an empty one.
-fn split_lines(content: &str) -> Vec<&str> {
+pub(crate) fn split_lines(content: &str) -> Vec<&str> {
     let content = content.strip_suffix('\n').unwrap_or(content);
     if content.is_empty() {
         Vec::new()

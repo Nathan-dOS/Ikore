@@ -198,11 +198,31 @@ pub(crate) enum Icon {
     StepForward,
     /// The trace of a pulsation: rows further in, one under the other.
     Trace,
+    /// A file of code, `< >`.
+    CodeFile,
+    /// A file of data.
+    Braces,
+    /// A table of values.
+    TableView,
+    /// Environment values.
+    Key,
+    /// An image or a drawing.
+    Picture,
+    /// An archive.
+    Package,
+    /// Opens outside the app.
+    ExternalLink,
+    /// A Nebula, a repository of documentation.
+    Cloud,
+    /// Who wrote each line.
+    Users,
+    /// A Star of the Sky, or a note.
+    Star,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 94] = [
+    pub(crate) const ALL: [Self; 104] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -297,6 +317,16 @@ impl Icon {
         Self::StepBack,
         Self::StepForward,
         Self::Trace,
+        Self::CodeFile,
+        Self::Braces,
+        Self::TableView,
+        Self::Key,
+        Self::Picture,
+        Self::Package,
+        Self::ExternalLink,
+        Self::Cloud,
+        Self::Users,
+        Self::Star,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -396,6 +426,16 @@ impl Icon {
             Self::StepBack => "icons/step-back.svg",
             Self::StepForward => "icons/step-forward.svg",
             Self::Trace => "icons/trace.svg",
+            Self::CodeFile => "icons/code.svg",
+            Self::Braces => "icons/braces.svg",
+            Self::TableView => "icons/table.svg",
+            Self::Key => "icons/key.svg",
+            Self::Picture => "icons/image.svg",
+            Self::Package => "icons/package.svg",
+            Self::ExternalLink => "icons/external-link.svg",
+            Self::Cloud => "icons/cloud.svg",
+            Self::Users => "icons/users.svg",
+            Self::Star => "icons/star.svg",
         }
     }
 }

@@ -1521,6 +1521,17 @@ Run `cargo nextest run --locked --workspace -E 'test(observatory_v4) or test(sky
 - **Visual QA (`4D1`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D1` takes the scenarios of `observatory_v4/shots.rs` (`4d1-whole` to `4d1-files`). `4d1-project` with `-Workspace` opens a folder with the real core. `demo-4d1` is the one to open by hand: its agent goes from note to note, and its load answers the buttons without a model.
 - Evidence record: [Feature 28 Sublayer 4D1 validation](../quality/f28-4d1-validation-2026-12-24.md).
 
+## Feature 28 Layer 4D4 `Workspace`
+
+Run `cargo nextest run --locked --workspace -E 'test(workspace_v4) or test(workspace_reading) or package(ikore-editor)' --retries 0` for focused 4D4 regressions.
+
+- **Readers (`ikore-editor`)**: Pages with callouts, tasks, tables, badges and Mermaid; code colors and symbols; JSON, YAML and TOML trees; CSV; diffs and merges; ZIP listings.
+- **Reading and saving (`workspace_reading`, `ikore-test-support/tests/workspace_reading.rs`)**: Over a real Git repository: ignored files, another branch without touching the checkout, history, and a save refused when the file changed on disk or an execution holds it.
+- **The screen (`workspace_v4_tests`)**: Every state opens; tabs, links, Coordinates and the way back; the search of files, symbols, words and lines; a note in another language refused; the caret while writing; an unreadable project; and rows that stay under the pointer when a file appears above them.
+- **`ADR-039` 4D4 benchmark (`workspace-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario workspace-scale -EnforceThresholds -Samples 720` on a release build: 12,000 files and a source of 20,000 lines in acts of 45 frames (the tree under the wheel, the long source with authorship, the search, tabs and back, a page, an agent writing, another branch with the panel, and the changes).
+- **Visual QA (`4D4`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D4` takes the scenarios of `workspace_v4/shots.rs` (`demo-4d4`, then `4d4-*`). `4d4-project` with `-Workspace` opens a folder with the real core. `scripts/open-visual-demo.ps1 -Scenario demo-4d4` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D4 validation](../quality/f28-4d4-validation-2026-12-25.md).
+
 ## Feature 28 Layer 4 finishing pass 1 (`Companion`, `Settings`, `Logs`)
 
 Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(companion) or test(settings) or test(selectable_message) or test(the_keys_still_answer)' --retries 0` for focused regressions of the first finishing pass.
