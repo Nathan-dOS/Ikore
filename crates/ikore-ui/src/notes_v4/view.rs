@@ -190,7 +190,9 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .and_then(|id| model.note_project_name(id));
     let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
     let (measured, keyed) = (bounds.clone(), bounds.clone());
-    let ink = if only.is_some() {
+    // Every project is the lit choice, as the prototype has it.
+    let all = only.is_none();
+    let ink = if all {
         theme::accent()
     } else {
         theme::text_muted()
@@ -205,8 +207,8 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .px(px(9.0))
         .rounded(px(12.0))
         .border_1()
-        .border_color(if only.is_some() {
-            theme::accent()
+        .border_color(if all {
+            theme::mix(theme::accent(), theme::border_strong(), 0.55)
         } else {
             theme::border_strong()
         })
@@ -214,11 +216,7 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .items_center()
         .gap(px(5.0))
         .text_size(px(12.5))
-        .text_color(if only.is_some() {
-            theme::accent()
-        } else {
-            theme::text()
-        })
+        .text_color(if all { theme::accent() } else { theme::text() })
         .cursor_pointer()
         .hover(|chip| chip.bg(theme::surface_hover()))
         .focus_visible(|chip| chip.border_color(theme::accent()))
@@ -228,11 +226,7 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                 .size_full(),
         )
         .child(icon(
-            if only.is_some() {
-                Icon::Folder
-            } else {
-                Icon::Network
-            },
+            if all { Icon::Network } else { Icon::Folder },
             px(12.0),
             ink,
         ))

@@ -30,6 +30,14 @@ use crate::widgets::{ButtonVariant, StateMark, icon, info_tip, state_mark};
 /// The widest the page of a note reads.
 const PAGE_WIDTH: f32 = 760.0;
 
+/// Text the developer can select and copy, without the margin a message leaves under it.
+fn selectable(id: impl Into<SharedString>, text: impl Into<String>) -> Div {
+    div()
+        .min_w_0()
+        .mb(px(-12.0))
+        .child(SelectableMessage::new(id, text))
+}
+
 /// How visible the page is, or `None` when there is none on screen.
 fn shown(model: &AppModel, at: Instant) -> Option<(String, f32)> {
     if let Some(zoom) = &model.notes.zoom {
@@ -156,15 +164,15 @@ fn body(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -> V
         super::card::raw_words(note)
     };
     blocks.push(
-        title
-            .debug_selector(|| "note-title".into())
-            .child(SelectableMessage::new(
-                format!("note-title:{}", note.id),
-                words,
-            ))
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pb(px(2.0))
+            .child(title.debug_selector(|| "note-title".into()).child(words))
+            .child(meta(model, note, lit.is_some_and(|(c, _)| c.tags)))
             .into_any_element(),
     );
-    blocks.push(meta(model, note, lit.is_some_and(|(c, _)| c.tags)));
     blocks.extend(feature_box(model, note, cx));
     blocks.extend(state_box(model, note, cx));
     if ready {
@@ -381,10 +389,7 @@ fn state_box(
                         div()
                             .text_size(px(11.0))
                             .text_color(theme::text_subtle())
-                            .child(SelectableMessage::new(
-                                format!("note-technical:{}", note.id),
-                                detail,
-                            ))
+                            .child(selectable(format!("note-technical:{}", note.id), detail))
                     }),
             )
             .into_any_element(),
@@ -431,12 +436,7 @@ pub(crate) fn summary_block(note: &CompanionNote, strength: Option<f32>) -> Opti
             .border_color(theme::accent())
             .rounded_r(px(9.0))
             .bg(strength.map_or_else(|| theme::surface().into(), glow_of))
-            .text_size(px(14.2))
-            .line_height(px(23.0))
-            .child(SelectableMessage::new(
-                format!("note-summary:{}", note.id),
-                summary,
-            ))
+            .child(selectable(format!("note-summary:{}", note.id), summary))
             .into_any_element(),
     )
 }
@@ -567,9 +567,8 @@ pub(crate) fn raw_words_section(
                     .border_1()
                     .border_color(theme::border())
                     .bg(theme::surface_raised())
-                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
-                    .child(SelectableMessage::new(
+                    .child(selectable(
                         format!("note-raw:{}", note.id),
                         note.raw_input.clone(),
                     )),
@@ -723,11 +722,7 @@ fn exchange(
                     .border_1()
                     .border_color(theme::mix(theme::accent(), theme::border(), 0.3))
                     .bg(theme::accent_soft())
-                    .text_size(px(13.0))
-                    .child(SelectableMessage::new(
-                        format!("note-you:{}", turn.id),
-                        message.clone(),
-                    )),
+                    .child(selectable(format!("note-you:{}", turn.id), message.clone())),
             ),
         );
     }
@@ -755,10 +750,10 @@ fn exchange(
                 .gap(px(8.0))
                 .text_size(px(13.0))
                 .child(scribe_name())
-                .child(div().min_w_0().child(SelectableMessage::new(
+                .child(selectable(
                     format!("note-scribe:{}", turn.id),
                     reply.clone(),
-                )))
+                ))
                 .when(can_undo, |line| {
                     line.child(button(
                         "note-undo",
@@ -861,7 +856,6 @@ fn conversation(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppMode
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(theme::text()))
         .tooltip(crate::widgets::text_tooltip("Send"))
-        .opacity(if ready { 1.0 } else { 0.45 })
         .when(ready, |button| {
             button
                 .cursor_pointer()

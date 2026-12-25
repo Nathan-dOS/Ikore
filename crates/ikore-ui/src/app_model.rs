@@ -1394,7 +1394,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_workspace);
-            let updates = if workspace {
+            let notes = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_notes);
+            let updates = if notes {
+                crate::performance_notes::apply(self, frame, cx)
+            } else if workspace {
                 crate::performance_workspace::apply(self, frame, cx)
             } else if observatory {
                 crate::performance_observatory::apply(self, frame, cx)

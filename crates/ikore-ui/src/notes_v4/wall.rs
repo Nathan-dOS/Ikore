@@ -231,7 +231,6 @@ fn capture(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> Any
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(theme::text()))
         .tooltip(crate::widgets::text_tooltip("Save the note"))
-        .opacity(if written { 1.0 } else { 0.45 })
         .when(written, |button| {
             button
                 .cursor_pointer()

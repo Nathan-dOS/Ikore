@@ -1490,5 +1490,8 @@ pub(crate) fn clear_if_unchanged(
 }
 
 #[cfg(test)]
+#[path = "../notes_v4_core_tests.rs"]
+mod core_tests;
+#[cfg(test)]
 #[path = "../notes_v4_tests.rs"]
 mod tests;

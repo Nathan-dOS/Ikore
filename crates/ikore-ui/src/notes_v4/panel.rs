@@ -491,6 +491,7 @@ fn scribe_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<Div> {
             .clone()
             .unwrap_or_else(|| "the configured route".into()),
     ))
+    .child(fact("Route", "the Feature Agent's, until you choose one"))
     .child(fact(
         "Language",
         "yours: the note comes out as you wrote it",

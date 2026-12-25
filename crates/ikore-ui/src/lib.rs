@@ -87,6 +87,7 @@ mod performance_companion;
 mod performance_forge;
 mod performance_home;
 mod performance_logs;
+mod performance_notes;
 mod performance_observatory;
 mod performance_pipelines_v4;
 mod performance_pulsations;

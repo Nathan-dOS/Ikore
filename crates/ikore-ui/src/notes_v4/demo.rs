@@ -829,7 +829,13 @@ fn rewrite(
     let mut lines = content_lines(&before.content_markdown);
     let mut after = before.clone();
     let lower = message.to_lowercase();
-    let reply = if lower.contains("shorter") || lower.contains("curt") {
+    let reply = if id == "n1" && lower.contains("scroll") {
+        after.summary = "Ao soltar o Ctrl no meio do zoom ou do scroll, o canvas salta para o \
+                         nível seguinte em vez de parar onde estava."
+            .into();
+        lines.push("O scroll com o Ctrl apertado também salta, pelo mesmo motivo.".into());
+        "Juntei o scroll ao problema do zoom: o resumo cita os dois, e um tópico novo explica."
+    } else if lower.contains("shorter") || lower.contains("curt") {
         after.summary = after
             .summary
             .split([',', ';'])
