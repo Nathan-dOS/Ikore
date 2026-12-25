@@ -28,7 +28,12 @@ pub(crate) fn workspace_screen(
     model.ws_ensure(cx);
     model.ws_rows(cx);
     model.ws_edit_broken_note(window, cx);
+    // Told again by the picture drawn in this frame.
+    model.workspace_v4.looking.replace(None);
+    model.ws_weigh_pictures(window, cx);
+    model.ws_seek_refresh();
     track_highlight_order(&mut model.workspace_v4);
+    fit_highlight(&mut model.workspace_v4);
     let body = div()
         .id("ws-screen")
         .debug_selector(|| "ws-screen".into())
@@ -37,6 +42,8 @@ pub(crate) fn workspace_screen(
         .min_h_0()
         .flex()
         .bg(theme::surface())
+        // The line between `Highlighted` and the tree was let go.
+        .on_drop(cx.listener(|model, _: &Split, _, _| model.ws_write_preferences()))
         .child(explorer(model, cx))
         .child(center(model, window, cx));
     // Arriving from another screen, the page rises a little as the rail comes down (`N200`).
@@ -57,10 +64,73 @@ fn track_highlight_order(state: &mut WorkspaceV4) {
     if order != state.highlight_order {
         if !state.highlight_order.is_empty() {
             state.highlight_changed = Some(std::time::Instant::now());
+            state.highlight_moved = order
+                .iter()
+                .enumerate()
+                .filter(|(at, id)| state.highlight_order.get(*at) != Some(*id))
+                .map(|(_, id)| id.clone())
+                .collect();
         }
         state.highlight_order = order;
     }
 }
+
+/// The line between `Highlighted` and the tree, dragged by the developer.
+struct Split;
+
+/// The most of the explorer `Highlighted` takes before the developer says otherwise.
+const HIGHLIGHT_MOST: f32 = 0.46;
+
+/// How tall `Highlighted` is while the developer has not dragged it. It is measured from its
+/// rows, never from the screen, and only again when the developer changes what it shows.
+fn fit_highlight(state: &mut WorkspaceV4) {
+    use std::hash::BuildHasher;
+    let mut closed: Vec<String> = state
+        .closed_groups
+        .iter()
+        .map(|group| format!("{group:?}"))
+        .collect();
+    closed.sort_unstable();
+    let made_of = (
+        closed,
+        &state.listed,
+        &state.view_branch,
+        state.branch_files.is_some(),
+        // What each source brings the first time it answers. What it brings later, such as the
+        // first file changed, comes in without the line moving.
+        state.answered,
+    );
+    let stamp =
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+            .hash_one(made_of);
+    if state.highlight_fit.0 == stamp || (state.tree_hovered && state.highlight_fit.1 > 0.0) {
+        return;
+    }
+    let rows: f32 = marks(state)
+        .iter()
+        .map(|mark| match mark {
+            Mark::File { .. } => HIGHLIGHT_ROW,
+            Mark::Group { .. } | Mark::Empty { .. } => HIGHLIGHT_GROUP,
+        })
+        .sum();
+    // The first files opened in a project have their room from the start, or they would come in
+    // out of sight: the line does not move to show them.
+    let used = state.visits.len();
+    let kept = if state.closed_groups.contains(&Group::MostUsed) || used >= HIGHLIGHT_KEPT {
+        0.0
+    } else {
+        let empty = if used == 0 { HIGHLIGHT_GROUP } else { 0.0 };
+        (HIGHLIGHT_KEPT - used) as f32 * HIGHLIGHT_ROW - empty
+    };
+    // The title, the room under the last row and the border.
+    state.highlight_fit = (stamp, HIGHLIGHT_TITLE + rows + kept + 5.0);
+}
+
+const HIGHLIGHT_TITLE: f32 = 28.0;
+const HIGHLIGHT_GROUP: f32 = 22.0;
+const HIGHLIGHT_ROW: f32 = 36.0;
+/// Rows of the most used files that always have their room.
+const HIGHLIGHT_KEPT: usize = 4;
 
 fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
@@ -112,11 +182,27 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex_col()
         .border_r_1()
         .border_color(theme::border())
-        .child(header)
+        .child(header);
+    let mut area = div()
+        .id("ws-explorer-area")
+        .debug_selector(|| "ws-explorer-area".into())
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .on_drag_move::<Split>(
+            cx.listener(|model, event: &gpui::DragMoveEvent<Split>, _, cx| {
+                let height = f32::from(event.bounds.size.height).max(1.0);
+                let y = f32::from(event.event.position.y - event.bounds.origin.y);
+                model.workspace_v4.highlight_share = Some((y / height).clamp(0.1, 0.85));
+                cx.notify();
+            }),
+        )
         .child(highlight_box(model, cx));
     let count = state.rows.len();
     let failed = state.error.is_some() && state.listing.entries.is_empty();
-    if count == 0 || failed {
+    let waiting = state.loading && state.listing.entries.is_empty();
+    if count == 0 || failed || waiting {
         let words = if state.loading {
             "Reading the project…".to_owned()
         } else if let Some(error) = &state.error {
@@ -126,7 +212,7 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         } else {
             "This project has no files yet.".to_owned()
         };
-        column = column.child(
+        area = area.child(
             div()
                 .px(px(14.0))
                 .py(px(10.0))
@@ -135,9 +221,10 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(words),
         );
     } else {
-        column = column.child(
+        area = area.child(
             div()
                 .id("ws-tree-box")
+                .debug_selector(|| "ws-tree-box".into())
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -176,6 +263,7 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 ),
         );
     }
+    column = column.child(area);
     if state.listing.truncated {
         column = column.child(
             div()
@@ -328,7 +416,7 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             }
             Mark::Empty { words } => div()
                 .flex_shrink_0()
-                .h(px(22.0))
+                .h(px(HIGHLIGHT_GROUP))
                 .pl(px(28.0))
                 .flex()
                 .items_center()
@@ -346,9 +434,6 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             } => highlight_row(model, at, *group, key, who.as_deref(), what, age, *dot, cx),
         });
     }
-    // While the pointer is in the tree, the box keeps its height and scrolls inside.
-    let kept = state.highlight_height.get();
-    let height = std::rc::Rc::clone(&state.highlight_height);
     let list = div()
         .id("ws-highlight-scroll")
         .debug_selector(|| "ws-highlight-scroll".into())
@@ -359,24 +444,21 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex_col()
         .children(rows);
     div()
+        .debug_selector(|| "ws-highlight-box".into())
         .relative()
         .flex_shrink_0()
-        .max_h(gpui::relative(0.46))
-        .when(state.tree_hovered && kept > 0.0, |column| {
-            column.h(px(kept))
+        // The line is where the developer left it, or where the rows ended when they last
+        // changed what the box shows; it never moves by itself.
+        .map(|column| match state.highlight_share {
+            Some(share) => column.h(gpui::relative(share)),
+            None => column
+                .h(px(state.highlight_fit.1))
+                .max_h(gpui::relative(HIGHLIGHT_MOST)),
         })
         .flex()
         .flex_col()
         .border_b_1()
         .border_color(theme::border())
-        .child(
-            gpui::canvas(
-                move |bounds, _, _| height.set(f32::from(bounds.size.height)),
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
-        )
         .child(title)
         // Rows that come by themselves do not move the one looked at; the developer's own
         // click, a file opened or a branch read, is not compared with what was there before.
@@ -391,6 +473,37 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             ),
             list,
         ))
+        .child(
+            div()
+                .id("ws-split")
+                .debug_selector(|| "ws-split".into())
+                .group("ws-split")
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(6.0))
+                .cursor_row_resize()
+                .tooltip(text_tooltip("Drag to divide · double click to fit"))
+                .on_drag(Split, |_, _, _, cx| cx.new(|_| gpui::Empty))
+                .on_click(cx.listener(|model, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() > 1 {
+                        model.workspace_v4.highlight_share = None;
+                        model.workspace_v4.highlight_fit = Default::default();
+                        model.ws_write_preferences();
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.0))
+                        .group_hover("ws-split", |line| line.bg(theme::accent())),
+                ),
+        )
         .into_any_element()
 }
 
@@ -422,7 +535,11 @@ fn group_header(
         .id(id)
         .debug_selector(move || selector.to_string())
         .flex_shrink_0()
-        .h(px(if top { 28.0 } else { 22.0 }))
+        .h(px(if top {
+            HIGHLIGHT_TITLE
+        } else {
+            HIGHLIGHT_GROUP
+        }))
         .pl(px(if top { 8.0 } else { 14.0 }))
         .flex()
         .items_center()
@@ -468,7 +585,13 @@ pub(crate) fn file_icon(key: &FileKey) -> (Icon, Rgba) {
         files::Kind::Code(_) | files::Kind::Html => theme::warning(),
         files::Kind::Markdown | files::Kind::Wiki => theme::running(),
         files::Kind::Image | files::Kind::Drawing => theme::purple(),
-        files::Kind::Csv | files::Kind::Zip => theme::success(),
+        files::Kind::Audio | files::Kind::Video => theme::accent(),
+        files::Kind::Pdf => theme::danger(),
+        files::Kind::Csv | files::Kind::Workbook | files::Kind::Database | files::Kind::Zip => {
+            theme::success()
+        }
+        files::Kind::Document => theme::running(),
+        files::Kind::Slides => theme::warning(),
         _ => theme::text_subtle(),
     };
     (kind.icon(), ink)
@@ -513,7 +636,7 @@ fn highlight_row(
     let row = div()
         .id(id)
         .debug_selector(move || selector.to_string())
-        .h(px(36.0))
+        .h(px(HIGHLIGHT_ROW))
         .flex_shrink_0()
         .relative()
         .pl(px(14.0))
@@ -612,13 +735,20 @@ fn highlight_row(
         );
     // The box slides when what it says changes places (`5.3`).
     let row = match state.highlight_changed {
-        Some(changed) if !reduced_motion() && changed.elapsed() < HIGHLIGHT_ENTERS => row
-            .with_animation(
+        Some(changed)
+            if !reduced_motion()
+                && changed.elapsed() < HIGHLIGHT_ENTERS
+                && state
+                    .highlight_moved
+                    .contains(&format!("{group:?}:{}", key.id())) =>
+        {
+            row.with_animation(
                 ("ws-hl-slide", at),
                 Animation::new(HIGHLIGHT_SLIDES).with_easing(ease_out_cubic),
                 |row, part| row.opacity(0.35 + 0.65 * part).top(px(-4.0 * (1.0 - part))),
             )
-            .into_any_element(),
+            .into_any_element()
+        }
         _ => row.into_any_element(),
     };
     // The mark is on a frame that does not slide, or the column would chase the slide.
@@ -947,17 +1077,63 @@ fn file_tree_row(
 // ------------------------------------------------------------------ center
 
 /// A project with code asks once how its Sky begins (`I96`, `N262`); after the answer it lives
-/// in the panel.
+/// in the panel. Over a file that is open it is one line, and the reading keeps its room.
 fn mapping_question(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     use crate::workspace::BrownfieldOnboardingState;
-    let onboarding = model.workspace.read(cx).brownfield.clone();
-    (onboarding.state == BrownfieldOnboardingState::Pending).then(|| {
+    if model.workspace.read(cx).brownfield.state != BrownfieldOnboardingState::Pending {
+        return None;
+    }
+    let card = |cx: &mut Context<AppModel>| {
         div()
             .flex_shrink_0()
             .p(px(8.0))
             .child(mapping_card(model, cx))
-            .into_any_element()
-    })
+    };
+    if model.workspace_v4.current.is_none() {
+        return Some(card(cx).into_any_element());
+    }
+    let open = model.workspace_v4.mapping_open;
+    let line = div()
+        .debug_selector(|| "ws-mapping-line".into())
+        .flex_shrink_0()
+        .h(px(32.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .border_b_1()
+        .border_color(theme::border())
+        .text_size(px(12.0))
+        .text_color(theme::text_muted())
+        .child(icon(Icon::Star, px(13.0), theme::accent()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child("This project already has code, and the app can make its Sky from it."),
+        )
+        .child(
+            super::view_bars::action(
+                "ws-mapping-choose",
+                None,
+                if open { "Close" } else { "Choose how" },
+                false,
+            )
+            .on_click(cx.listener(move |model, _, _, cx| {
+                model.workspace_v4.mapping_open = !open;
+                cx.notify();
+            })),
+        );
+    Some(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child(line)
+            .children(open.then(|| card(cx)))
+            .into_any_element(),
+    )
 }
 
 pub(crate) fn mapping_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
@@ -1018,6 +1194,7 @@ fn center(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>)
         .child(tabs(model, cx))
         .child(super::view_bars::path_bar(model, &key, cx))
         .children(super::view_bars::banners(model, &key, cx))
+        .children(super::pick::seek_line(model, cx))
         .child(entering(model, body))
         .children(flying_chip(model, &key))
         .into_any_element()
@@ -1147,106 +1324,182 @@ fn entering(model: &AppModel, body: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+/// The name of a tab in two: what may be cut, and the type, which always shows.
+pub(crate) fn tab_name(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(at) if at > 0 && name.len() - at <= 9 => name.split_at(at),
+        _ => (name, ""),
+    }
+}
+
+/// The name of a tab in `room` pixels: cut in its middle when it is long, so the type is always
+/// there, right after the cut. Measured once for each name.
+fn tab_words(name: &str, room: f32, cx: &gpui::App) -> SharedString {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CUT: RefCell<HashMap<(String, u32), SharedString>> = RefCell::default();
+    }
+    let asked = (name.to_owned(), room as u32);
+    if let Some(cut) = CUT.with_borrow(|cut| cut.get(&asked).cloned()) {
+        return cut;
+    }
+    let system = cx.text_system();
+    let font = system.resolve_font(&gpui::font(theme::FONT_UI));
+    let wide = |c: char| {
+        system
+            .advance(font, px(12.5), c)
+            .map_or(7.0, |advance| f32::from(advance.width))
+    };
+    let cut = SharedString::from(cut_name(name, room, wide));
+    CUT.with_borrow_mut(|kept| {
+        if kept.len() > 500 {
+            kept.clear();
+        }
+        kept.insert(asked, cut.clone());
+    });
+    cut
+}
+
+pub(crate) fn cut_name(name: &str, room: f32, wide: impl Fn(char) -> f32) -> String {
+    let measure = |text: &str| text.chars().map(&wide).sum::<f32>();
+    if measure(name) <= room {
+        return name.to_owned();
+    }
+    let (stem, kind) = tab_name(name);
+    // A hair of room, or the cut and the dot of the type read as four dots.
+    let mut left = room - measure(kind) - wide('…') - 1.5;
+    let kept: String = stem
+        .chars()
+        .take_while(|&c| {
+            left -= wide(c);
+            left >= 0.0
+        })
+        .collect();
+    format!("{}…\u{200a}{kind}", kept.trim_end())
+}
+
 fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
-    let tabs = state.tabs.iter().enumerate().map(|(at, tab)| {
-        let key = tab.key.clone();
-        let selected = state.current.as_ref() == Some(&tab.key);
-        let (glyph, ink) = if tab.key.is_changes() {
-            (Icon::GitCompare, theme::warning())
-        } else {
-            file_icon(&tab.key)
-        };
-        let held = state.holder(&tab.key).is_some();
-        let dirty = state.editing.as_ref().is_some_and(|editing| {
-            editing.key == tab.key && editing.editor.read(cx).buffer.text() != editing.original
-        });
-        let id = SharedString::from(format!("ws-tab:{}", tab.key.id()));
-        let selector = id.clone();
-        let close_key = tab.key.clone();
-        let pin_key = tab.key.clone();
-        let element = div()
-            .id(id.clone())
-            .group(id)
-            .debug_selector(move || selector.to_string())
-            .relative()
-            .flex_shrink_0()
-            .h_full()
-            .max_w(px(220.0))
-            .pl(px(12.0))
-            .pr(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .border_r_1()
-            .border_color(theme::border())
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .when(tab.preview, |t| t.italic())
-            .text_color(if selected {
-                theme::text()
+    let tabs: Vec<AnyElement> = state
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(at, tab)| {
+            let key = tab.key.clone();
+            let selected = state.current.as_ref() == Some(&tab.key);
+            let (glyph, ink) = if tab.key.is_changes() {
+                (Icon::GitCompare, theme::warning())
             } else {
-                theme::text_muted()
-            })
-            .when(selected, |t| {
-                t.bg(theme::surface_raised()).child(
+                file_icon(&tab.key)
+            };
+            let held = state.holder(&tab.key).is_some();
+            let dirty = state.editing.as_ref().is_some_and(|editing| {
+                editing.key == tab.key && editing.editor.read(cx).buffer.text() != editing.original
+            });
+            let sound = super::media::tab_mark(model, &tab.key, cx);
+            // What is left between the icon and the close button.
+            let room = super::TAB_WIDTH
+                - 62.0
+                - if held { 16.0 } else { 0.0 }
+                - if dirty { 12.0 } else { 0.0 }
+                - if sound.is_some() { 18.0 } else { 0.0 };
+            let id = SharedString::from(format!("ws-tab:{}", tab.key.id()));
+            let selector = id.clone();
+            let close_key = tab.key.clone();
+            let pin_key = tab.key.clone();
+            let element = div()
+                .id(id.clone())
+                .group(id)
+                .debug_selector(move || selector.to_string())
+                .relative()
+                .flex_shrink_0()
+                .h_full()
+                .w(px(super::TAB_WIDTH))
+                .pl(px(12.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .border_r_1()
+                .border_color(theme::border())
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .when(tab.preview, |t| t.italic())
+                .text_color(if selected {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .when(selected, |t| {
+                    t.bg(theme::surface_raised()).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top_0()
+                            .h(px(2.0))
+                            .bg(theme::accent()),
+                    )
+                })
+                .when(!selected, |t| t.hover(|s| s.bg(theme::surface_hover())))
+                .on_click(cx.listener(move |model, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() > 1 {
+                        model.ws_pin(&pin_key, cx);
+                    }
+                    model.ws_select_tab(key.clone(), cx);
+                }))
+                .on_mouse_down(gpui::MouseButton::Middle, {
+                    let key = close_key.clone();
+                    cx.listener(move |model, _, _, cx| model.ws_close_tab(&key, cx))
+                })
+                .tooltip(text_tooltip(tab.key.path.clone()))
+                .child(icon(glyph, px(12.0), ink))
+                .child(
                     div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top_0()
-                        .h(px(2.0))
-                        .bg(theme::accent()),
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(tab_words(tab.key.name(), room, cx)),
                 )
-            })
-            .when(!selected, |t| t.hover(|s| s.bg(theme::surface_hover())))
-            .on_click(cx.listener(move |model, event: &gpui::ClickEvent, _, cx| {
-                if event.click_count() > 1 {
-                    model.ws_pin(&pin_key, cx);
-                }
-                model.ws_select_tab(key.clone(), cx);
-            }))
-            .on_mouse_down(gpui::MouseButton::Middle, {
-                let key = close_key.clone();
-                cx.listener(move |model, _, _, cx| model.ws_close_tab(&key, cx))
-            })
-            .child(icon(glyph, px(12.0), ink))
-            .child(div().min_w_0().truncate().child(tab.key.name().to_owned()))
-            .when(held, |t| {
-                t.child(icon(Icon::Lock, px(10.0), theme::success()))
-            })
-            .when(dirty, |t| {
-                t.child(div().size(px(6.0)).rounded_full().bg(theme::warning()))
-            })
-            .child(
-                div()
-                    .id(("ws-tab-close", at))
-                    .debug_selector(move || format!("ws-tab-close:{at}"))
-                    .size(px(16.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .hover(|s| s.bg(theme::surface_hover()))
-                    .when(!selected, |b| b.opacity(0.0))
-                    .on_click(cx.listener(move |model, _, _, cx| {
-                        cx.stop_propagation();
-                        model.ws_close_tab(&close_key, cx);
-                    }))
-                    .child(icon(Icon::X, px(10.0), theme::text_subtle())),
-            );
-        if reduced_motion() || tab.entered.elapsed() >= TAB_ENTERS {
-            element.into_any_element()
-        } else {
-            element
-                .with_animation(
-                    ("ws-tab-enter", at),
-                    Animation::new(TAB_ENTERS).with_easing(ease_out_cubic),
-                    |tab, part| tab.opacity(part).top(px(6.0 * (1.0 - part))),
-                )
-                .into_any_element()
-        }
-    });
+                .children(sound)
+                .when(held, |t| {
+                    t.child(icon(Icon::Lock, px(10.0), theme::success()))
+                })
+                .when(dirty, |t| {
+                    t.child(div().size(px(6.0)).rounded_full().bg(theme::warning()))
+                })
+                .child(
+                    div()
+                        .id(("ws-tab-close", at))
+                        .debug_selector(move || format!("ws-tab-close:{at}"))
+                        .size(px(18.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(theme::border_strong()))
+                        .on_click(cx.listener(move |model, _, _, cx| {
+                            cx.stop_propagation();
+                            model.ws_close_tab(&close_key, cx);
+                        }))
+                        .child(icon(Icon::X, px(10.0), theme::text_muted())),
+                );
+            if reduced_motion() || tab.entered.elapsed() >= TAB_ENTERS {
+                element.into_any_element()
+            } else {
+                element
+                    .with_animation(
+                        ("ws-tab-enter", at),
+                        Animation::new(TAB_ENTERS).with_easing(ease_out_cubic),
+                        |tab, part| tab.opacity(part).top(px(6.0 * (1.0 - part))),
+                    )
+                    .into_any_element()
+            }
+        })
+        .collect();
     div()
         .id("ws-tabs")
         .debug_selector(|| "ws-tabs".into())
@@ -1254,9 +1507,20 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .h(px(36.0))
         .flex()
         .overflow_x_scroll()
+        .track_scroll(&state.tab_strip)
+        .on_hover(cx.listener(|model, hovered, _, cx| {
+            model.workspace_v4.tabs_hovered = *hovered;
+            if !*hovered && model.workspace_v4.tab_tail > 0.0 {
+                model.workspace_v4.tab_tail = 0.0;
+                cx.notify();
+            }
+        }))
         .border_b_1()
         .border_color(theme::border())
         .children(tabs)
+        .when(state.tab_tail > 0.0, |strip| {
+            strip.child(div().flex_shrink_0().w(px(state.tab_tail)))
+        })
         .into_any_element()
 }
 
@@ -1289,6 +1553,12 @@ fn body(
             .child(words)
             .into_any_element();
     };
+    if let Some(stage) = state.stage.clone().filter(|stage| stage.of() == key)
+        && let Some(large) = super::lens::stage(model, &doc, &stage, cx)
+    {
+        return large;
+    }
+    let state = &model.workspace_v4;
     let mode = state.mode_of(&doc);
     if mode == Mode::Source && !matches!(doc.kind, files::Kind::Image) {
         return super::read_code::source(model, &doc, cx);
@@ -1313,8 +1583,28 @@ fn body(
         files::Kind::Html => super::read_other::html(model, &doc, cx),
         files::Kind::Svg => super::read_other::svg(model, &doc, cx),
         files::Kind::Image => super::read_other::image(model, &doc, cx),
+        files::Kind::Audio | files::Kind::Video => super::media::player(model, &doc, window, cx),
+        files::Kind::Pdf => super::pdf::pages(model, &doc, window, cx),
+        files::Kind::Document | files::Kind::Slides if !doc.blocks.is_empty() => {
+            super::read_page::page(model, &doc, cx)
+        }
+        files::Kind::Workbook if !doc.sheets.is_empty() => {
+            let sheets = std::sync::Arc::clone(&doc.sheets);
+            super::read_binary::sheets(model, &doc, &sheets, false, window, cx)
+        }
+        files::Kind::Document | files::Kind::Slides | files::Kind::Workbook => {
+            let why = if doc.truncated {
+                "it is too large"
+            } else {
+                "it is closed by a password or damaged"
+            };
+            super::read_other::card_because(model, &doc, Some(why.into()), cx)
+        }
+        files::Kind::Database => super::read_binary::database(model, &doc, window, cx),
+        files::Kind::Font => super::read_binary::font(model, &doc, cx),
         files::Kind::Zip => super::read_other::zip(model, &doc, cx),
-        files::Kind::Card(_) | files::Kind::Binary => super::read_other::card(model, &doc, cx),
+        files::Kind::Binary => super::read_binary::bytes(model, &doc, cx),
+        files::Kind::Card(_) => super::read_other::card(model, &doc, cx),
         _ => super::read_code::source(model, &doc, cx),
     }
 }
@@ -1419,7 +1709,7 @@ pub(crate) fn status_right(model: &AppModel, cx: &gpui::App) -> Vec<AnyElement> 
     caret
         .into_iter()
         .chain([
-            readout("status-ws-encoding", "UTF-8".into()),
+            readout("status-ws-encoding", doc.encoding.label().into()),
             readout("status-ws-endings", endings.into()),
             readout("status-ws-type", doc.kind.label().to_owned()),
         ])

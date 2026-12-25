@@ -77,6 +77,49 @@ impl DataFormat {
     }
 }
 
+/// One value for each line, as logs and datasets are kept: `.jsonl` and `.ndjson`. A line that
+/// is not JSON is kept as its text.
+pub fn parse_json_lines(text: &str) -> Value {
+    Value::List(
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(JSON_LINES)
+            .map(|line| {
+                parse_data(DataFormat::Json, line).unwrap_or_else(|_| Value::Text(line.to_owned()))
+            })
+            .collect(),
+    )
+}
+
+/// The bytes of a base64 text, spaces and line breaks aside.
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut held, mut bits) = (0_u32, 0);
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            byte if byte.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        held = (held << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+            held &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Lines of a dataset read at most.
+const JSON_LINES: usize = 20_000;
+
 /// Where a file stops being its format, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataError {
@@ -514,6 +557,15 @@ mod tests {
 
     fn keys(rows: &[TreeRow]) -> Vec<&str> {
         rows.iter().map(|row| row.path.as_str()).collect()
+    }
+
+    #[test]
+    fn base64_and_json_lines_are_read() {
+        assert_eq!(from_base64("SWtv\ncmU=").as_deref(), Some(&b"Ikore"[..]));
+        assert_eq!(from_base64("no!"), None);
+        let lines = parse_json_lines("{\"a\":1}\n\nnot json\n");
+        assert_eq!(lines.items().len(), 2);
+        assert_eq!(lines.items()[1].text(), Some("not json"));
     }
 
     #[test]

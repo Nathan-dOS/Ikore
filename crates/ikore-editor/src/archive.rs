@@ -84,6 +84,46 @@ pub fn read(bytes: &[u8], entry: &Entry, limit: u64) -> Option<Vec<u8>> {
     }
 }
 
+/// An archive of these files, not compressed: for tests and the demonstration.
+pub fn pack(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut index = Vec::new();
+    for (name, content) in files {
+        let offset = out.len() as u32;
+        let mut crc = flate2::Crc::new();
+        crc.update(content);
+        let size = content.len() as u32;
+        let mut about = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        about.extend(crc.sum().to_le_bytes());
+        about.extend(size.to_le_bytes());
+        about.extend(size.to_le_bytes());
+        about.extend((name.len() as u16).to_le_bytes());
+        about.extend([0, 0]);
+        out.extend(b"PK\x03\x04");
+        out.extend(&about);
+        out.extend(name.as_bytes());
+        out.extend(*content);
+        index.extend(b"PK\x01\x02\x14\0");
+        index.extend(&about);
+        index.extend([0; 10]);
+        index.extend(offset.to_le_bytes());
+        index.extend(name.as_bytes());
+    }
+    let (at, size, count) = (
+        out.len() as u32,
+        index.len() as u32,
+        (files.len() as u16).to_le_bytes(),
+    );
+    out.extend(index);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend(count);
+    out.extend(count);
+    out.extend(size.to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

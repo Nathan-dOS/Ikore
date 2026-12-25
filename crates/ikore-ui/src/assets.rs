@@ -30,6 +30,12 @@ macro_rules! icon_asset {
 /// Every embedded asset, keyed by the path the UI requests it with.
 pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("activity"),
+    icon_asset!("film"),
+    icon_asset!("music"),
+    icon_asset!("repeat"),
+    icon_asset!("type"),
+    icon_asset!("volume-2"),
+    icon_asset!("volume-x"),
     icon_asset!("archive"),
     icon_asset!("arrow-right"),
     icon_asset!("ban"),

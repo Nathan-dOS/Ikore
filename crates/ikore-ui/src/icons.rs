@@ -218,11 +218,21 @@ pub(crate) enum Icon {
     Users,
     /// A Star of the Sky, or a note.
     Star,
+    Volume,
+    VolumeOff,
+    /// Plays again from the start.
+    Repeat,
+    /// A recording.
+    Music,
+    /// A video.
+    Film,
+    /// A font.
+    Letters,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 104] = [
+    pub(crate) const ALL: [Self; 110] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -327,6 +337,12 @@ impl Icon {
         Self::Cloud,
         Self::Users,
         Self::Star,
+        Self::Volume,
+        Self::VolumeOff,
+        Self::Repeat,
+        Self::Music,
+        Self::Film,
+        Self::Letters,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -436,6 +452,12 @@ impl Icon {
             Self::Cloud => "icons/cloud.svg",
             Self::Users => "icons/users.svg",
             Self::Star => "icons/star.svg",
+            Self::Volume => "icons/volume-2.svg",
+            Self::VolumeOff => "icons/volume-x.svg",
+            Self::Repeat => "icons/repeat.svg",
+            Self::Music => "icons/music.svg",
+            Self::Film => "icons/film.svg",
+            Self::Letters => "icons/type.svg",
         }
     }
 }

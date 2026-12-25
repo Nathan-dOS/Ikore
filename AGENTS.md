@@ -15,7 +15,7 @@ is pinned by `rust-toolchain.toml`. The workspace is in `crates/`:
 | `ikore-text-policy` | Shared English policy and secret redaction | contracts |
 | `ikore-sky` | Sky Observatory format, search, and human edits | text-policy |
 | `ikore-terminal` | Native terminal, CLI runtime, process-tree control | contracts |
-| `ikore-voice`, `ikore-editor`, `ikore-mcp` | Leaf subsystems | none |
+| `ikore-voice`, `ikore-media`, `ikore-editor`, `ikore-mcp` | Leaf subsystems | none |
 | `ikore-core` | Host: SQLite persistence, orchestration, LLM | contracts, text-policy, terminal, voice, sky |
 | `ikore-test-support` | Test harnesses, fixtures, large integration tests | core, sky |
 | `ikore-ui` | GPUI interface | core, editor (dev: test-support) |

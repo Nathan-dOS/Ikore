@@ -1,11 +1,14 @@
 pub mod archive;
 mod buffer;
 pub mod data;
+pub mod decode;
 mod diff;
+pub mod font;
 pub mod highlight;
 mod markdown;
 pub mod merge;
 pub mod mermaid;
+pub mod office;
 pub mod outline;
 pub mod rich;
 mod syntax;

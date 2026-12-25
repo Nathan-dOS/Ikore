@@ -81,7 +81,14 @@ pub(crate) fn edit_block(model: &AppModel, key: &FileKey, doc: &files::Doc) -> O
     }
     if std::str::from_utf8(&doc.bytes).is_err() {
         // Saving would write the text read, not the bytes on disk.
-        return Some("Not UTF-8 text: saving here would change its characters".into());
+        return Some(format!(
+            "{}, not UTF-8: saving here would change how it is written",
+            if doc.encoding == ikore_editor::decode::Encoding::Utf8 {
+                "Mixed text"
+            } else {
+                doc.encoding.label()
+            }
+        ));
     }
     if doc.truncated {
         return Some("Too large to edit here".into());

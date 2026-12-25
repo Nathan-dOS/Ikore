@@ -18,7 +18,25 @@ use crate::theme;
 use crate::widgets::{icon, text_tooltip};
 
 impl AppModel {
+    /// Opens the editor on what is in sight.
     pub(crate) fn ws_start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.workspace_v4.doc().cloned() else {
+            return;
+        };
+        let lines = super::nav::reads_by_line(&doc, self.workspace_v4.mode_of(&doc));
+        let top = self.ws_top_row(&doc, lines);
+        let line = if lines {
+            top
+        } else {
+            doc.blocks
+                .get(top)
+                .map_or(0, |block| block.line().saturating_sub(1))
+        };
+        self.ws_edit_at(line, window, cx);
+    }
+
+    /// Opens the editor with line `line`, from 0, at its top.
+    pub(crate) fn ws_edit_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.workspace_v4.doc().cloned() else {
             return;
         };
@@ -59,10 +77,14 @@ impl AppModel {
         let editor = cx.new(crate::NativeEditor::new);
         let path = key.path.clone();
         let snapshot = ikore_editor::EditorSnapshot {
+            selection: ikore_editor::EditorSelection::caret(ikore_editor::TextPosition {
+                line: line.min(text.split('\n').count().saturating_sub(1)),
+                column: 0,
+            }),
             text,
             revision: doc.revision.clone(),
-            selection: ikore_editor::EditorSelection::default(),
-            scroll_top: 0.0,
+            // A line of what comes before stays in sight.
+            scroll_top: line.saturating_sub(1) as f32 * super::CODE_LINE,
             dirty: false,
         };
         let errors = self

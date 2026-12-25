@@ -39,11 +39,21 @@ pub(crate) fn token_ink(token: Token) -> Rgba {
         Token::Function => theme::accent(),
         Token::Property => theme::running(),
         Token::Attribute => theme::warning(),
+        Token::Removed => theme::danger(),
     }
 }
 
 /// A line with its colours. Tabs take four spaces, and the colours move with them.
 pub(crate) fn colored(line: &str, colors: &[(Range<usize>, Token)]) -> StyledText {
+    marked(line, colors, &[]).0
+}
+
+/// A line with its colours and its marks, and where its tabs are.
+pub(crate) fn marked(
+    line: &str,
+    colors: &[(Range<usize>, Token)],
+    marks: &[(Range<usize>, Rgba)],
+) -> (StyledText, Vec<usize>) {
     let mut text = String::with_capacity(line.len());
     let mut shifts: Vec<usize> = Vec::new();
     for (at, character) in line.char_indices() {
@@ -76,7 +86,13 @@ pub(crate) fn colored(line: &str, colors: &[(Range<usize>, Token)]) -> StyledTex
     if text.is_empty() {
         text.push(' ');
     }
-    StyledText::new(text).with_highlights(highlights)
+    let marks: Vec<(Range<usize>, Rgba)> = marks
+        .iter()
+        .filter(|(range, _)| line.is_char_boundary(range.start) && line.is_char_boundary(range.end))
+        .map(|(range, ground)| (moved(range.start)..moved(range.end), *ground))
+        .collect();
+    let highlights = super::pick::dressed(highlights, &marks);
+    (StyledText::new(text).with_highlights(highlights), shifts)
 }
 
 fn number(value: Option<usize>, width: f32) -> Div {
@@ -95,8 +111,11 @@ struct Gutter {
     authors: Option<Arc<Vec<LineWriter>>>,
     /// The text of each Star by the line it points at, and whether it is stale.
     stars: HashMap<usize, Vec<(String, String, bool)>>,
-    arrived: Option<(Arc<HashSet<usize>>, bool, std::time::Instant)>,
+    arrived: Option<(Arc<HashSet<usize>>, std::time::Instant)>,
     writer: Option<String>,
+    marks: super::pick::Marks,
+    /// The line the holder wrote last, and when: where its caret rests.
+    caret: Option<(usize, std::time::Instant)>,
     target: Option<(usize, std::time::Instant)>,
     band: Option<(usize, usize, gpui::Rgba)>,
     /// The Star just fixed, whose mark pulses.
@@ -106,6 +125,7 @@ struct Gutter {
 }
 
 fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
+    let marks = model.ws_marks(&doc.key);
     let state = &mut model.workspace_v4;
     let key = doc.key.clone();
     let elsewhere = state.view_branch.is_some() && state.differs(&key.path);
@@ -157,13 +177,12 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         .arrived
         .as_ref()
         .filter(|arrived| arrived.key == key && arrived.at.elapsed() < LINE_GLOWS)
-        .map(|arrived| {
-            (
-                Arc::new(arrived.lines.clone()),
-                arrived.at.elapsed() < LINE_ENTERS,
-                arrived.at,
-            )
-        });
+        .map(|arrived| (Arc::new(arrived.lines.clone()), arrived.at));
+    let caret = state
+        .arrived
+        .as_ref()
+        .filter(|arrived| arrived.key == key && holder.is_some())
+        .and_then(|arrived| Some((*arrived.lines.iter().max()?, arrived.at)));
     let target = state
         .target
         .as_ref()
@@ -180,6 +199,8 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         stars,
         arrived,
         writer: holder,
+        marks,
+        caret,
         target,
         band,
         flashed: state
@@ -339,18 +360,40 @@ fn code_row(
     } else {
         mark.into_any_element()
     };
-    let mut code = div().pr(px(24.0)).child(colored(line, colors));
+    // Both moves are told by the clock and not by an animation of the element: this row is
+    // made again as the list scrolls and as the glow ends, and each time it would start over.
+    let still = reduced_motion();
+    let moved = |since: &std::time::Instant, lasts: std::time::Duration| {
+        if still {
+            1.0
+        } else {
+            ease_out_cubic((since.elapsed().as_secs_f32() / lasts.as_secs_f32()).min(1.0))
+        }
+    };
+    let (styled, tabs) = marked(line, colors, &gutter.marks.over(at, 0, line.len()));
+    let layout = styled.layout().clone();
+    let mut code = div().pr(px(24.0)).child(styled);
     let arrived = gutter
         .arrived
         .as_ref()
-        .filter(|(lines, _, _)| lines.contains(&at));
-    let code = match arrived {
-        Some((lines, entering, since)) if !reduced_motion() => {
-            let is_last = lines.iter().max() == Some(&at);
-            if is_last && let Some(writer) = &gutter.writer {
-                let caret = div()
+        .filter(|(lines, _)| lines.contains(&at));
+    if let Some((_, since)) = arrived {
+        let part = moved(since, LINE_ENTERS);
+        code = code.opacity(part).ml(px(-14.0 * (1.0 - part)));
+    }
+    if let (Some((line_at, since)), Some(writer)) = (&gutter.caret, &gutter.writer)
+        && *line_at == at
+    {
+        // The name comes down with the line, once, and rests there until the next one.
+        row = row.debug_selector(|| "ws-writer-row".into());
+        let part = moved(since, CURSOR_SLIDES);
+        code = code.flex().items_center().child(
+            div().relative().h(px(CODE_LINE)).w_0().child(
+                div()
+                    .debug_selector(|| "ws-writer-caret".into())
                     .absolute()
                     .left(px(2.0))
+                    .top(px(-CODE_LINE * (1.0 - part)))
                     .h(px(CODE_LINE))
                     .flex()
                     .items_center()
@@ -364,35 +407,15 @@ fn code_row(
                             .text_size(px(10.0))
                             .text_color(theme::surface())
                             .child(writer.clone()),
-                    )
-                    .with_animation(
-                        ("ws-cursor", at),
-                        Animation::new(CURSOR_SLIDES).with_easing(ease_out_cubic),
-                        |caret, part| caret.top(px(-CODE_LINE * (1.0 - part))),
-                    );
-                code = code
-                    .flex()
-                    .items_center()
-                    .child(div().relative().h(px(CODE_LINE)).w_0().child(caret));
-            }
-            if *entering {
-                code.with_animation(
-                    ("ws-line-in", at),
-                    Animation::new(LINE_ENTERS).with_easing(ease_out_cubic),
-                    |code, part| code.opacity(part).ml(px(-14.0 * (1.0 - part))),
-                )
-                .into_any_element()
-            } else {
-                code.into_any_element()
-            }
-        }
-        _ => code.into_any_element(),
-    };
+                    ),
+            ),
+        );
+    }
     row = row
         .child(mark)
         .child(number(Some(at + 1), 44.0))
         .child(code);
-    if let Some((_, _, since)) = arrived {
+    if let Some((_, since)) = arrived {
         let left = 1.0 - (since.elapsed().as_secs_f32() / LINE_GLOWS.as_secs_f32()).min(1.0);
         row = row.bg(theme::mix(theme::success(), theme::surface(), 0.16 * left));
     }
@@ -406,7 +429,7 @@ fn code_row(
             0.08 + 0.2 * left,
         ));
     }
-    row.into_any_element()
+    super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx).into_any_element()
 }
 
 /// Code, plain text, and the raw text of everything else.
@@ -424,7 +447,7 @@ pub(crate) fn source(
     let glowing = gutter
         .arrived
         .as_ref()
-        .map(|(_, _, at)| (*at, LINE_GLOWS))
+        .map(|(_, at)| (*at, LINE_GLOWS))
         .or_else(|| gutter.target.map(|(_, at)| (at, TARGET_GLOWS)))
         .filter(|_| !reduced_motion());
     let drawn = Arc::clone(doc);
@@ -458,17 +481,16 @@ pub(crate) fn source(
         .text_size(px(12.5))
         .text_color(theme::text())
         .child(list)
-        .map(|view| match glowing {
-            Some((since, lasts)) => view
-                .with_animation(
-                    // Each glow is its own animation, so a later one repaints too.
-                    SharedString::from(format!("ws-glow:{since:?}")),
-                    Animation::new(lasts),
-                    |view, _| view,
-                )
-                .into_any_element(),
-            None => view.into_any_element(),
-        })
+        // Beside the list and not around it: what is in the list keeps its state as it ends.
+        .children(glowing.map(|(since, lasts)| {
+            div().absolute().size_0().with_animation(
+                // Each glow is its own animation, so a later one repaints too.
+                SharedString::from(format!("ws-glow:{since:?}")),
+                Animation::new(lasts),
+                |glow, _| glow,
+            )
+        }))
+        .into_any_element()
 }
 
 pub(crate) fn empty(words: &'static str) -> AnyElement {
@@ -1125,18 +1147,37 @@ pub(crate) fn table(
     let Some(table) = doc.table.clone() else {
         return source(model, doc, cx);
     };
+    table_view(model, doc, "", &table, false, window, cx)
+}
+
+/// A table that is filtered, and sorted by the column that is clicked. `name` tells the sheets
+/// of one file apart; `more` says there are rows that were not read.
+pub(crate) fn table_view(
+    model: &mut AppModel,
+    doc: &Arc<files::Doc>,
+    name: &str,
+    table: &Arc<ikore_editor::tables::Table>,
+    more: bool,
+    window: &mut Window,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let input = model.ws_filter_input(&doc.key, window, cx);
     let filter = input.read(cx).value().trim().to_lowercase();
-    let made_of = (&doc.key, &doc.revision, &filter);
+    let sort = model.workspace_v4.table_sort;
+    let made_of = (&doc.key, &doc.revision, &filter, name, sort);
     let shown: Rc<Vec<usize>> = model.workspace_v4.memo.get("table", made_of, || {
-        (0..table.rows.len())
+        let mut rows: Vec<usize> = (0..table.rows.len())
             .filter(|&at| {
                 filter.is_empty()
                     || table.rows[at]
                         .iter()
                         .any(|cell| cell.to_lowercase().contains(&filter))
             })
-            .collect()
+            .collect();
+        if let Some((column, down)) = sort {
+            ikore_editor::tables::sorted(table, &mut rows, column, down);
+        }
+        rows
     });
     let columns = table.head.len();
     let widths: Rc<Vec<f32>> = Rc::new(
@@ -1169,17 +1210,44 @@ pub(crate) fn table(
         .child(number(None, 56.0))
         .children(table.head.iter().enumerate().map(|(column, name)| {
             let numeric = table.numbers.get(column) == Some(&true);
+            let by = sort.filter(|(by, _)| *by == column).map(|(_, down)| down);
             div()
+                .id(("ws-column", column))
+                .debug_selector(move || format!("ws-column:{column}"))
                 .w(px(widths[column]))
                 .flex_shrink_0()
                 .px(px(10.0))
-                .truncate()
-                .when(numeric, |cell| cell.text_right())
-                .child(name.clone())
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(|cell| cell.text_color(theme::text()))
+                .when(numeric, |cell| cell.justify_end())
+                // Up, down, and back to the order of the file.
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    model.workspace_v4.table_sort = match model.workspace_v4.table_sort {
+                        Some((by, false)) if by == column => Some((column, true)),
+                        Some((by, true)) if by == column => None,
+                        _ => Some((column, false)),
+                    };
+                    cx.notify();
+                }))
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .children(by.map(|down| {
+                    icon(
+                        if down {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronUp
+                        },
+                        px(10.0),
+                        theme::accent(),
+                    )
+                }))
         }));
     let count = shown.len();
     let all = table.rows.len();
-    let drawn = Arc::clone(&table);
+    let drawn = Arc::clone(table);
     let column_widths = Rc::clone(&widths);
     let rows = uniform_list(
         "ws-table-rows",
@@ -1253,7 +1321,8 @@ pub(crate) fn table(
                 .child(div().flex_1())
                 .child(if count == all {
                     format!(
-                        "{all} {} · {columns} {}",
+                        "{}{all} {} · {columns} {}",
+                        if more { "First " } else { "" },
                         if all == 1 { "row" } else { "rows" },
                         if columns == 1 { "column" } else { "columns" },
                     )
@@ -1301,17 +1370,20 @@ pub(crate) fn log(
     });
     let count = lines.len();
     let drawn = Arc::clone(doc);
+    let marks = model.ws_marks(&doc.key);
     let list = uniform_list(
         "ws-log-rows",
         count,
-        cx.processor(move |_, range: Range<usize>, _, _| {
+        cx.processor(move |_, range: Range<usize>, _, cx| {
             range
                 .map(|row| {
                     let at = lines[row];
                     let line = drawn.line(at);
                     let level = log_level(line);
                     let colors = drawn.colors.get(at).map_or(&[][..], Vec::as_slice);
-                    div()
+                    let (styled, tabs) = marked(line, colors, &marks.over(at, 0, line.len()));
+                    let layout = styled.layout().clone();
+                    let row = div()
                         .h(px(CODE_LINE))
                         .min_w_full()
                         .flex()
@@ -1322,7 +1394,8 @@ pub(crate) fn log(
                             row.bg(theme::mix(theme::danger(), theme::surface(), 0.10))
                         })
                         .child(number(Some(at + 1), 52.0))
-                        .child(div().pr(px(24.0)).child(colored(line, colors)))
+                        .child(div().pr(px(24.0)).child(styled));
+                    super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx)
                         .into_any_element()
                 })
                 .collect::<Vec<_>>()

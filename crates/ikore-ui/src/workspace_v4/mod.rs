@@ -28,15 +28,24 @@ use crate::text_input::NativeTextInput;
 
 pub(crate) mod backend;
 pub(crate) mod demo;
+pub(crate) mod demo_files;
 pub(crate) mod edit;
 pub(crate) mod files;
+pub(crate) mod keys;
+pub(crate) mod lens;
+pub(crate) mod media;
 pub(crate) mod nav;
 pub(crate) mod panel;
+pub(crate) mod pdf;
+pub(crate) mod pick;
+pub(crate) mod pictures;
+pub(crate) mod read_binary;
 pub(crate) mod read_code;
 pub(crate) mod read_other;
 pub(crate) mod read_page;
 pub(crate) mod search;
 pub(crate) mod shots;
+pub(crate) mod tasks;
 pub(crate) mod tree;
 pub(crate) mod view;
 pub(crate) mod view_bars;
@@ -63,6 +72,8 @@ pub(crate) const CHIP_FLIES: Duration = Duration::from_millis(820);
 
 pub(crate) const ROW_HEIGHT: f32 = 24.0;
 pub(crate) const CODE_LINE: f32 = 20.0;
+/// Every tab is as wide as the others: closing one brings the next close button to the pointer.
+pub(crate) const TAB_WIDTH: f32 = 172.0;
 /// The tree inside the screen.
 pub(crate) const TREE_WIDTH: f32 = 264.0;
 /// Rows of one data tree at most; past it the filter narrows.
@@ -181,14 +192,6 @@ pub(crate) enum Comparison {
     Overlay,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ImageZoom {
-    #[default]
-    Fit,
-    Full,
-    Double,
-}
-
 /// The groups of the `Highlighted` box (`R45`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Group {
@@ -199,6 +202,18 @@ pub(crate) enum Group {
     ByAgent,
     Changed,
     Attention,
+}
+
+impl Group {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Highlighted,
+        Self::Differs,
+        Self::Now,
+        Self::MostUsed,
+        Self::ByAgent,
+        Self::Changed,
+        Self::Attention,
+    ];
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +321,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) listed: Option<PathBuf>,
     pub(crate) listing: Listing,
     pub(crate) loading: bool,
+    /// How the Sky of a project with code begins is asked in full over the file that is open.
+    pub(crate) mapping_open: bool,
     pub(crate) error: Option<String>,
     /// What an ignored folder holds, once opened.
     pub(crate) folders: HashMap<String, Vec<ProjectEntry>>,
@@ -316,6 +333,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) attention: Vec<(String, u32, u32, u32)>,
     /// The share of the code the Sky charts.
     pub(crate) coverage: Option<f64>,
+    /// The pictures drawn lately, given back when they weigh too much.
+    pub(crate) pictures: pictures::Pictures,
     /// The width of the reading column, for the pictures of a page.
     pub(crate) page_width: Rc<std::cell::Cell<f32>>,
     pub(crate) rows: Rc<Vec<tree::Row>>,
@@ -336,13 +355,26 @@ pub(crate) struct WorkspaceV4 {
     /// leaves it where it is.
     pub(crate) tree_eye: Option<tree::Row>,
     pub(crate) tree_hovered: bool,
-    /// The height of `Highlighted`, held while the pointer is in the tree below it.
-    pub(crate) highlight_height: Rc<std::cell::Cell<f32>>,
+    /// The share of the explorer the developer gave to `Highlighted`; none is as tall as it
+    /// needs, up to a limit.
+    pub(crate) highlight_share: Option<f32>,
+    /// The height it needed when the developer last changed what it shows, with what it was
+    /// made of: work that goes on by itself never moves the tree under it.
+    pub(crate) highlight_fit: (u64, f32),
+    /// Which sources of `Highlighted` answered since the project opened: files, agents and Sky.
+    pub(crate) answered: [bool; 3],
     /// When the rows of `Highlighted` last changed, so they slide.
     pub(crate) highlight_order: Vec<String>,
+    /// The rows that are new or in another place, the only ones that slide.
+    pub(crate) highlight_moved: HashSet<String>,
     pub(crate) highlight_changed: Option<Instant>,
 
     pub(crate) tabs: Vec<Tab>,
+    pub(crate) tab_strip: ScrollHandle,
+    pub(crate) tabs_hovered: bool,
+    /// Room kept after the last tab while the pointer closes one after another, so the next
+    /// close button comes under it.
+    pub(crate) tab_tail: f32,
     pub(crate) current: Option<FileKey>,
     pub(crate) back: Vec<FileKey>,
     pub(crate) entrance: Entrance,
@@ -375,7 +407,27 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) revealed: HashSet<usize>,
     pub(crate) open_cells: HashSet<usize>,
     pub(crate) comparison: Comparison,
-    pub(crate) zoom: ImageZoom,
+    /// Where each drawing and picture looked at closely stands.
+    pub(crate) lenses: HashMap<SharedString, lens::Lens>,
+    /// What is open over the whole reading.
+    pub(crate) stage: Option<lens::Stage>,
+    /// The picture that takes the whole reading, which the zoom keys are for.
+    pub(crate) looking: std::cell::RefCell<Option<(SharedString, (f32, f32))>>,
+    pub(crate) media: Option<media::Playing>,
+    /// How loud recordings and videos play, once the developer chose.
+    pub(crate) volume: Option<f32>,
+    pub(crate) muted_from: Option<f32>,
+    pub(crate) pdf: Option<pdf::Pdf>,
+    pub(crate) database: Option<read_binary::Database>,
+    /// Words picked with the pointer, and words looked for.
+    pub(crate) picked: Option<pick::Picked>,
+    pub(crate) seek: Option<pick::Seek>,
+    /// The sheet or table in view.
+    pub(crate) sheet: usize,
+    /// The column a table is sorted by, and whether it goes down.
+    pub(crate) table_sort: Option<(usize, bool)>,
+    /// Tasks ticked in a page and not saved yet.
+    pub(crate) ticking: HashMap<FileKey, tasks::Ticking>,
     /// Where the swipe of a comparison stands, from 0 to 1.
     pub(crate) swipe: f32,
     pub(crate) zip_selected: Option<usize>,

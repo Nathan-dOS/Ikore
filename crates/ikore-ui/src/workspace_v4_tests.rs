@@ -80,11 +80,18 @@ fn every_type_is_read_its_own_way(cx: &mut TestAppContext) {
             ".ikore/drawings/architecture.ikore-canvas.json",
             "ws-drawing",
         ),
-        ("assets/screens/canvas-zoom.png", "ws-picture"),
+        ("assets/screens/canvas-zoom.png", "ws-image"),
         ("assets/brand/logo.svg", "ws-svg"),
         ("captures/vidro-2026-12-03.zip", "ws-archive"),
-        ("docs/manual.pdf", "ws-card"),
+        ("assets/fonts/CascadiaCode.woff2", "ws-card"),
         ("target/debug/ikore.exe", "ws-card"),
+        ("assets/demo/camera-fly.mp4", "ws-video"),
+        ("assets/demo/release-notes.mp3", "ws-media"),
+        ("docs/onboarding.docx", "ws-page"),
+        ("docs/presentation-v4.pptx", "ws-page"),
+        ("bench/budget.xlsx", "ws-sheets"),
+        ("bench/runs.db", "ws-sheets"),
+        ("bench/events.jsonl", "ws-data-tree"),
         ("logs/ikore-2026-12-03.log", "ws-log"),
         ("docs/preview/index.html", "ws-source"),
     ] {
@@ -732,6 +739,654 @@ fn words_are_found_and_replaced_in_the_editor(cx: &mut TestAppContext) {
         let editing = m.workspace_v4.editing.as_ref().expect("still editing");
         assert!(editing.find.is_none());
     });
+}
+
+/// The line between `Highlighted` and the tree stays where it is while the pointer is in the
+/// tree, however many frames are drawn; only the developer moves it.
+#[gpui::test]
+fn the_tree_never_climbs_over_highlighted(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let height = |visual: &mut VisualTestContext| {
+        f32::from(
+            visual
+                .debug_bounds("ws-highlight-box")
+                .expect("the box")
+                .size
+                .height,
+        )
+    };
+    let before = height(visual);
+    let tree = visual.debug_bounds("ws-tree-box").expect("the tree");
+    visual.simulate_mouse_move(tree.center(), None, Modifiers::default());
+    for _ in 0..40 {
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        assert_eq!(height(visual), before);
+    }
+    // An agent takes one more file: the box scrolls inside and the tree stays.
+    visual.simulate_mouse_move(point(px(900.0), px(400.0)), None, Modifiers::default());
+    model.update(visual, |m, cx| {
+        m.workspace_v4
+            .reading
+            .push(("Cargo.toml".into(), "Lince".into(), "Run #9".into()));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(height(visual), before);
+    // Neither do the first changes of a project, nor the first files opened in it.
+    model.update(visual, |m, cx| {
+        m.workspace_v4.visits.clear();
+        m.workspace_v4.listing.git.changes.clear();
+        m.workspace_v4.highlight_fit = Default::default();
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let few = height(visual);
+    let changes = [(
+        "a.md".to_owned(),
+        ikore_core::workspace_reading::Change::Modified,
+    )];
+    model.update(visual, |m, cx| {
+        m.workspace_v4.listing.git.changes = changes.into_iter().collect();
+        m.ws_visit(&FileKey::project("README.md"));
+        m.ws_visit(&FileKey::project("Cargo.toml"));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(height(visual), few);
+    model.update(visual, |m, cx| {
+        m.workspace_v4.highlight_fit = Default::default();
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let before = height(visual);
+    // Dragged, it is where it was left; a double click fits it again.
+    let line = visual.debug_bounds("ws-split").expect("the line").center();
+    let to = point(line.x, line.y - px(140.0));
+    visual.simulate_mouse_down(line, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(
+        point(line.x, line.y - px(20.0)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    visual.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    assert!(
+        (height(visual) - (before - 140.0)).abs() < 8.0,
+        "{}",
+        height(visual)
+    );
+}
+
+/// The name of the agent rests on the line it wrote: it does not come down again when the line
+/// stops entering, or when the glow ends.
+#[gpui::test]
+fn the_name_of_the_writer_comes_down_once(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Live);
+    for passed in [360, 460, 1_700, 9_000] {
+        model.update(visual, |m, cx| {
+            let last = m.workspace_v4.doc().expect("lanes").line_count() - 1;
+            m.workspace_v4.arrived = Some(crate::workspace_v4::Arrived {
+                key: FileKey::project(LANES),
+                lines: [last].into_iter().collect(),
+                at: std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_millis(passed))
+                    .expect("the clock"),
+            });
+            m.workspace_v4
+                .line_scroll
+                .scroll_to_item(last, gpui::ScrollStrategy::Center);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        let caret = visual.debug_bounds("ws-writer-caret").expect("the caret");
+        let row = visual.debug_bounds("ws-writer-row").expect("its line");
+        assert_eq!(caret.top(), row.top(), "after {passed} ms");
+    }
+}
+
+/// Every tab is as wide as the others, shows its type and its close button, and closing one
+/// brings the next close button to the same place.
+#[gpui::test]
+fn tabs_are_alike_and_close_under_a_still_pointer(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    for path in [
+        "docs/canvas-guide.md",
+        "docs/api/github-checks.yaml",
+        "docs/schemas/test-plan.schema.json",
+        "bench/frame-times.csv",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "notebooks/frame-budget.ipynb",
+    ] {
+        open_path(&model, visual, path);
+    }
+    let tabs = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .tabs
+            .iter()
+            .map(|tab| tab.key.id())
+            .collect::<Vec<_>>()
+    });
+    for id in &tabs {
+        let tab = visual
+            .debug_bounds(leak(format!("ws-tab:{id}")))
+            .expect("a tab");
+        assert_eq!(f32::from(tab.size.width), crate::workspace_v4::TAB_WIDTH);
+    }
+    // From the first tab, the pointer never moves and every tab closes.
+    model.update(visual, |m, cx| {
+        let first = m.workspace_v4.tabs[0].key.clone();
+        m.ws_select_tab(first, cx);
+    });
+    visual.run_until_parked();
+    let place = visual
+        .debug_bounds("ws-tab-close:0")
+        .expect("a close button")
+        .center();
+    visual.simulate_mouse_move(place, None, Modifiers::default());
+    for left in (0..tabs.len()).rev() {
+        visual.simulate_click(place, Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(
+            model.read_with(visual, |m, _| m.workspace_v4.tabs.len()),
+            left
+        );
+    }
+    use crate::workspace_v4::view::tab_name;
+    assert_eq!(tab_name("canvas-zoom.md"), ("canvas-zoom", ".md"));
+    assert_eq!(tab_name(".env"), (".env", ""));
+    assert_eq!(tab_name("LICENSE"), ("LICENSE", ""));
+    let cut = |name: &str| crate::workspace_v4::view::cut_name(name, 100.0, |_| 10.0);
+    assert_eq!(cut("lanes.rs"), "lanes.rs");
+    assert_eq!(cut("presentation-v4.pptx"), "pre…\u{200a}.pptx");
+}
+
+/// The tasks of the read me, by where each `[ ]` is, and whether it is done.
+fn tasks_of(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> Vec<(usize, bool)> {
+    use ikore_editor::rich::Block;
+    model.read_with(visual, |m, _| {
+        let doc = m.workspace_v4.doc().expect("a page");
+        doc.blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::List { items, .. } => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| Some((item.at, item.task?)))
+            .collect()
+    })
+}
+
+/// A task is ticked where it is read: the page shows it at once, keeps its place, and the file
+/// is saved behind it, however fast the ticks come.
+#[gpui::test]
+fn a_task_is_ticked_in_the_reading(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let before = tasks_of(&model, visual);
+    assert_eq!(
+        before.iter().map(|task| task.1).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    // Down to the tasks, at the end of the page.
+    model.update(visual, |m, cx| {
+        let (_, items, list) = m.workspace_v4.page_list.as_ref().expect("the page");
+        list.scroll_to(gpui::ListOffset {
+            item_ix: items - 1,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let place = |visual: &mut VisualTestContext| {
+        visual
+            .debug_bounds(leak(format!("ws-task:{}", before[2].0)))
+            .expect("the last task")
+    };
+    let at = place(visual);
+    click(visual, format!("ws-task:{}", before[2].0));
+    assert_eq!(place(visual), at, "the page moved");
+    assert!(tasks_of(&model, visual)[2].1);
+    // Two more before the first of them is saved.
+    model.update(visual, |m, cx| {
+        let key = FileKey::project("README.md");
+        m.ws_tick_task(&key, before[0].0, cx);
+        m.ws_tick_task(&key, before[1].0, cx);
+    });
+    visual.run_until_parked();
+    // Read from the backend again, it is what was ticked.
+    model.update(visual, |m, cx| {
+        assert!(m.workspace_v4.ticking.is_empty());
+        let key = FileKey::project("README.md");
+        m.workspace_v4.docs.remove(&key);
+        m.ws_open(key, Default::default(), cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        tasks_of(&model, visual)
+            .iter()
+            .map(|task| task.1)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+}
+
+/// A file an agent holds is not ticked, and says why.
+#[gpui::test]
+fn a_task_of_a_held_file_is_left_alone(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let before = tasks_of(&model, visual);
+    model.update(visual, |m, cx| {
+        let mut holder = m.workspace_v4.agents.holders[0].clone();
+        holder.path = "README.md".into();
+        m.workspace_v4.agents.holders.push(holder);
+        m.ws_tick_task(&FileKey::project("README.md"), before[0].0, cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(tasks_of(&model, visual), before);
+}
+
+/// A diagram zooms where it is with `Ctrl` and the wheel, which alone scrolls the page; opened
+/// large, the wheel zooms, a drag moves it and `Esc` goes back.
+#[gpui::test]
+fn a_diagram_is_looked_at_closely(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    model.update(visual, |m, cx| {
+        let doc = m.workspace_v4.doc().cloned().expect("the page");
+        let at = doc
+            .blocks
+            .iter()
+            .position(|block| matches!(block, ikore_editor::rich::Block::Diagram { .. }))
+            .expect("a diagram");
+        let (_, _, list) = m.workspace_v4.page_list.as_ref().expect("the page");
+        list.scroll_to(gpui::ListOffset {
+            item_ix: at,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let line = model.read_with(visual, |m, _| {
+        *m.workspace_v4
+            .doc()
+            .expect("the page")
+            .diagrams
+            .keys()
+            .next()
+            .expect("a diagram")
+    });
+    let inline = format!("ws-diagram-lens:project:README.md:{line}");
+    let scale = |visual: &mut VisualTestContext, id: &str| {
+        let id = gpui::SharedString::from(id.to_owned());
+        model.read_with(visual, |m, _| {
+            m.workspace_v4
+                .lenses
+                .get(&id)
+                .and_then(|lens| lens.at)
+                .map(|at| at.0)
+        })
+    };
+    let id = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .lenses
+            .keys()
+            .find(|id| id.starts_with("ws-diagram-lens:"))
+            .map(ToString::to_string)
+            .unwrap_or(inline)
+    });
+    let place = visual
+        .debug_bounds(leak(id.clone()))
+        .expect("the diagram")
+        .center();
+    let wheel = |visual: &mut VisualTestContext, y: f32, control: bool| {
+        visual.simulate_event(ScrollWheelEvent {
+            position: place,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(y))),
+            modifiers: Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        visual.run_until_parked();
+    };
+    visual.simulate_mouse_move(place, None, Modifiers::default());
+    wheel(visual, 120.0, true);
+    assert!(scale(visual, &id).is_some_and(|scale| scale > 1.0));
+    let kept = scale(visual, &id);
+    wheel(visual, -30.0, false);
+    assert_eq!(
+        scale(visual, &id),
+        kept,
+        "the page scrolls, the diagram stays"
+    );
+    // The bar that comes with the pointer stays under it and answers: larger, then large.
+    let press = |visual: &mut VisualTestContext, name: &str| {
+        let button = visual
+            .debug_bounds(leak(format!("{name}:{id}")))
+            .expect("a button")
+            .center();
+        // From outside, as a hand comes: the bar shows because of where it is.
+        visual.simulate_mouse_move(point(px(2.0), px(2.0)), None, Modifiers::default());
+        visual.run_until_parked();
+        for _ in 0..3 {
+            visual.simulate_mouse_move(button, None, Modifiers::default());
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+        }
+        visual.simulate_click(button, Modifiers::default());
+        visual.run_until_parked();
+    };
+    press(visual, "ws-zoom-in");
+    assert!(scale(visual, &id) > kept, "the button zooms");
+    press(visual, "ws-enlarge");
+    assert!(there(visual, "ws-stage"));
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.stage.clone()),
+        Some(crate::workspace_v4::lens::Stage::Diagram(
+            FileKey::project("README.md"),
+            line
+        ))
+    );
+    let large = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .lenses
+            .keys()
+            .find(|id| id.starts_with("ws-stage:"))
+            .map(ToString::to_string)
+            .expect("the large one")
+    });
+    wheel(visual, 240.0, false);
+    let zoomed = scale(visual, &large).expect("zoomed");
+    assert!(zoomed > 1.5, "{zoomed}");
+    let at = |visual: &mut VisualTestContext| {
+        let id = gpui::SharedString::from(large.clone());
+        model.read_with(visual, |m, _| m.workspace_v4.lenses[&id].at.expect("moved"))
+    };
+    let from = at(visual);
+    visual.simulate_mouse_down(place, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    let to = point(place.x + px(40.0), place.y + px(25.0));
+    visual.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    let now = at(visual);
+    assert!((now.1 - from.1 - 40.0).abs() < 1.0 && (now.2 - from.2 - 25.0).abs() < 1.0);
+    model.update_in(visual, |m, window, cx| assert!(m.ws_escape(window, cx)));
+    model.read_with(visual, |m, _| assert_eq!(m.workspace_v4.stage, None));
+}
+
+/// Words are picked with the pointer in code and in a page, found with `Ctrl+F`, and copied.
+#[gpui::test]
+fn words_are_picked_found_and_copied(cx: &mut TestAppContext) {
+    use crate::workspace_v4::pick::{Picked, Spot};
+    let (model, visual) = open(cx, Shot::Code);
+    let key = FileKey::project(CAMERA);
+    let spot = |row, piece, at| Spot { row, piece, at };
+    model.update(visual, |m, _| {
+        m.workspace_v4.picked = Some(Picked {
+            key: key.clone(),
+            from: spot(5, 0, 4),
+            to: spot(3, 0, 4),
+            dragging: false,
+        });
+    });
+    assert_eq!(
+        model
+            .read_with(visual, |m, _| m.ws_picked_text())
+            .as_deref(),
+        Some("gpui::{point, Pixels, Point};\n\nuse ")
+    );
+    // By hand: a double click takes the word, and `Ctrl+C` copies it.
+    let row = visual.debug_bounds("ws-source").expect("the code");
+    let place = point(row.left() + px(90.0), row.top() + px(6.0 + 20.0 * 3.5));
+    for count in 1..=2 {
+        visual.simulate_event(gpui::MouseDownEvent {
+            position: place,
+            button: gpui::MouseButton::Left,
+            click_count: count,
+            modifiers: Modifiers::default(),
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            position: place,
+            button: gpui::MouseButton::Left,
+            click_count: count,
+            modifiers: Modifiers::default(),
+        });
+    }
+    visual.run_until_parked();
+    let word = model
+        .read_with(visual, |m, _| m.ws_picked_text())
+        .expect("a word");
+    assert!(["use", "gpui"].contains(&word.as_str()), "{word}");
+    model.update_in(visual, |m, _, cx| assert!(m.ws_copy_picked(cx)));
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|item| item.text()),
+        Some(word)
+    );
+    // Find, in the code and then in a page.
+    model.update_in(visual, |m, window, cx| {
+        m.workspace_v4.picked = None;
+        assert!(m.ws_seek_open(window, cx));
+    });
+    visual.run_until_parked();
+    assert!(there(visual, "ws-seek-line"));
+    let seek = |visual: &mut VisualTestContext, words: &str| {
+        let input = model.read_with(visual, |m, _| {
+            m.workspace_v4.seek.as_ref().expect("open").input.clone()
+        });
+        input.update(visual, |input, cx| input.set_value(words, cx));
+        visual.run_until_parked();
+        model.read_with(visual, |m, _| {
+            let seek = m.workspace_v4.seek.as_ref().expect("open");
+            (seek.found.len(), seek.at)
+        })
+    };
+    let (many, _) = seek(visual, "ZOOM");
+    assert!(many > 5, "{many}");
+    model.update(visual, |m, cx| {
+        let before = m.workspace_v4.seek.as_ref().expect("open").at;
+        m.ws_seek_step(false, cx);
+        m.ws_seek_step(true, cx);
+        assert_eq!(m.workspace_v4.seek.as_ref().expect("open").at, before);
+    });
+    open_path(&model, visual, "README.md");
+    assert!(seek(visual, "canvas").0 >= 3, "the words of the page");
+    // All of the page, as it was written: cells by tabs, blocks apart.
+    let all = model.update(visual, |m, cx| {
+        assert!(m.ws_pick_all(cx));
+        m.ws_picked_text().expect("the page")
+    });
+    assert!(all.starts_with("Ikore\n\nIkore is a native"), "{all}");
+    assert!(all.contains("Canvas\tthe canvas guide\n"), "{all}");
+    model.update_in(visual, |m, window, cx| {
+        assert!(m.ws_escape(window, cx));
+        assert!(m.workspace_v4.seek.is_none());
+    });
+    // A table has a filter of its own.
+    open_path(&model, visual, "bench/frame-times.csv");
+    model.update_in(visual, |m, window, cx| {
+        assert!(m.ws_seek_open(window, cx));
+        assert!(m.workspace_v4.seek.is_none());
+    });
+}
+
+/// The editor opens where it was being read.
+#[gpui::test]
+fn editing_begins_where_it_was_read(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let line = model.update_in(visual, |m, window, cx| {
+        let doc = m.workspace_v4.doc().cloned().expect("the page");
+        let line = doc.blocks[doc.blocks.len() - 1].line() - 1;
+        m.ws_edit_at(line, window, cx);
+        line
+    });
+    visual.run_until_parked();
+    let caret = model.read_with(visual, |m, cx| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        editing.editor.read(cx).buffer.selection().head
+    });
+    assert_eq!((caret.line, caret.column), (line, 0));
+}
+
+/// A table is sorted by the column that is clicked: up, down, and as it was written.
+#[gpui::test]
+fn a_table_is_sorted_by_its_columns(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Sheets);
+    let sort = |visual: &mut VisualTestContext| {
+        click(visual, "ws-column:2");
+        model.read_with(visual, |m, _| m.workspace_v4.table_sort)
+    };
+    assert_eq!(sort(visual), Some((2, false)));
+    assert_eq!(sort(visual), Some((2, true)));
+    assert_eq!(sort(visual), None);
+    click(visual, "ws-sheet:1");
+    assert_eq!(model.read_with(visual, |m, _| m.workspace_v4.sheet), 1);
+}
+
+/// The keys of the reading are not taken from a field that has the keyboard, and the pencil of a
+/// block opens the editor on its line.
+#[gpui::test]
+fn the_keys_and_the_pencil_answer_where_they_should(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    model.update_in(visual, |m, window, _| m.shell_focus.focus(window));
+    visual.run_until_parked();
+    let tabs =
+        |visual: &mut VisualTestContext| model.read_with(visual, |m, _| m.workspace_v4.tabs.len());
+    let before = tabs(visual);
+    visual.simulate_keystrokes("ctrl-tab");
+    assert_ne!(current(&model, visual).as_deref(), Some("README.md"));
+    visual.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(current(&model, visual).as_deref(), Some("README.md"));
+    // The field of something else, as a terminal or a chat would have.
+    for key in ["w", "a", "c", "f"] {
+        let taken = model.update_in(visual, |m, window, cx| {
+            let other = cx.focus_handle();
+            other.focus(window);
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(&format!("ctrl-{key}")).expect("a key"),
+                is_held: false,
+            };
+            m.ws_ctrl_key(&event, window, cx)
+        });
+        assert!(!taken, "ctrl-{key} was taken");
+    }
+    assert_eq!(tabs(visual), before);
+    model.update_in(visual, |m, window, _| m.shell_focus.focus(window));
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    assert!(there(visual, "ws-seek-line"));
+    model.update_in(visual, |m, window, cx| m.ws_seek_close(window, cx));
+    visual.run_until_parked();
+    // The pencil stays as the pointer comes to it from the block.
+    let block = visual.debug_bounds("ws-block:2").expect("a paragraph");
+    visual.simulate_mouse_move(block.center(), None, Modifiers::default());
+    visual.run_until_parked();
+    let pencil = visual
+        .debug_bounds("ws-edit-here:2")
+        .expect("a pencil")
+        .center();
+    for x in [60.0, 20.0, 0.0] {
+        let to = point(pencil.x + px(x), pencil.y);
+        visual.simulate_mouse_move(to, None, Modifiers::default());
+        visual.run_until_parked();
+    }
+    visual.simulate_click(pencil, Modifiers::default());
+    visual.run_until_parked();
+    let line = model.read_with(visual, |m, cx| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        editing.editor.read(cx).buffer.selection().head.line
+    });
+    assert_eq!(line, 5, "the paragraph under the note");
+    visual.simulate_keystrokes("ctrl-w");
+    assert_eq!(tabs(visual), before - 1, "the tab of what is open closes");
+}
+
+/// The question about the Sky of a project does not take the room of what is read.
+#[gpui::test]
+fn the_question_about_the_sky_is_one_line_over_a_file(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    assert!(!there(visual, "ws-mapping-line"));
+    model.update(visual, |m, cx| {
+        m.workspace.update(cx, |workspace, _| {
+            workspace.brownfield.state = crate::workspace::BrownfieldOnboardingState::Pending;
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let line = visual.debug_bounds("ws-mapping-line").expect("one line");
+    assert!(line.size.height <= px(33.0));
+    assert!(!there(visual, "onboarding:workspace:whole"));
+    let choose = visual.debug_bounds("ws-mapping-choose").expect("a choice");
+    visual.simulate_click(choose.center(), Modifiers::default());
+    visual.run_until_parked();
+    assert!(there(visual, "onboarding:workspace:whole"));
+}
+
+/// The check a PNG has at the end of each of its parts.
+fn crc(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
+/// Files of other programs are read as they are: a sheet parted by `;`, text of an old program
+/// or of PowerShell, and a page with the mark of its encoding, whose tasks are where they are.
+#[test]
+fn files_of_other_programs_are_read_as_they_are() {
+    use crate::workspace_v4::files::{Kind, read};
+    let read = |path: &str, bytes: &[u8]| {
+        read(
+            FileKey::project(path),
+            ikore_core::workspace_reading::ProjectFile {
+                size: bytes.len() as u64,
+                modified_ms: 0,
+                revision: "r".into(),
+                bytes: bytes.to_vec(),
+            },
+        )
+    };
+    let sheet = read("a.csv", b"nome;pre\xe7o\r\nP\xe3o;R$ 1.234,50\r\n");
+    let table = sheet.table.expect("a table");
+    assert_eq!(table.head, ["nome", "pre\u{e7}o"]);
+    assert_eq!(table.rows[0], ["P\u{e3}o", "R$ 1.234,50"]);
+    assert_eq!(table.numbers, [false, true]);
+    let wide: Vec<u8> = "\u{feff}a\u{e7}\u{e3}o\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let log = read("saida.txt", &wide);
+    assert_eq!(
+        (log.kind, log.text.as_str()),
+        (Kind::Text, "a\u{e7}\u{e3}o\r\n")
+    );
+    assert_eq!(log.encoding.label(), "UTF-16 LE");
+    // A picture of a few bytes that says it is of gigabytes is not opened.
+    let mut huge = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    huge.extend(40_000_u32.to_be_bytes());
+    huge.extend(40_000_u32.to_be_bytes());
+    huge.extend([8, 6, 0, 0, 0]);
+    huge.extend(crc(&huge[12..]).to_be_bytes());
+    huge.extend(b"\0\0\0\0IDAT");
+    huge.extend(crc(b"IDAT").to_be_bytes());
+    let huge = read("huge.png", &huge);
+    assert_eq!(huge.pixels, Some((40_000, 40_000)));
+    assert!(huge.image.is_none());
+    let page = read("a.md", "\u{feff}# Plano\n\n- [ ] Um\n".as_bytes());
+    assert!(matches!(
+        &page.blocks[0],
+        ikore_editor::rich::Block::Heading { text, .. } if text.text == "Plano"
+    ));
+    let ikore_editor::rich::Block::List { items, .. } = &page.blocks[1] else {
+        panic!("{:?}", page.blocks);
+    };
+    let ticked = ikore_editor::rich::toggle_task(&page.text, items[0].at);
+    assert_eq!(ticked.as_deref(), Some("\u{feff}# Plano\n\n- [x] Um\n"));
 }
 
 /// Every capture opens without a panic.

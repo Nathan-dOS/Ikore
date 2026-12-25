@@ -310,13 +310,33 @@ impl DemoBackend {
             "assets/fonts/CascadiaCode.woff2".into(),
             b"wOF2\0\x01\0\0\0\0\0\0".to_vec(),
         );
-        files.insert("assets/demo/camera-fly.mp4".into(), vec![0; 64 * 1024]);
         files.insert(
-            "docs/manual.pdf".into(),
-            b"%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Type /Page >> endobj\n\0"
-                .to_vec(),
+            "assets/demo/camera-fly.mp4".into(),
+            include_bytes!("../../assets/demo/camera-fly.mp4").to_vec(),
         );
-        files.insert("docs/presentation-v4.pptx".into(), vec![0; 4_096]);
+        files.insert(
+            "assets/demo/release-notes.mp3".into(),
+            include_bytes!("../../assets/demo/release-notes.mp3").to_vec(),
+        );
+        files.insert("docs/manual.pdf".into(), super::demo_files::document());
+        files.insert(
+            "docs/presentation-v4.pptx".into(),
+            super::demo_files::presentation(),
+        );
+        // The font Windows brings, when it does.
+        if let Ok(font) = std::fs::read("C:/Windows/Fonts/consola.ttf") {
+            files.insert("assets/fonts/consola.ttf".into(), font);
+        }
+        files.insert("docs/onboarding.docx".into(), super::demo_files::word());
+        files.insert("bench/budget.xlsx".into(), super::demo_files::workbook());
+        files.insert(
+            "bench/runs.db".into(),
+            b"SQLite format 3\0the demonstration".to_vec(),
+        );
+        files.insert(
+            "bench/events.jsonl".into(),
+            super::demo_files::EVENTS.as_bytes().to_vec(),
+        );
         files.insert(
             "captures/vidro-2026-12-03.zip".into(),
             archive(&[
@@ -755,6 +775,17 @@ impl ReadingBackend for DemoBackend {
             }),
             None => Err("This file is not in the demonstration.".into()),
         })
+    }
+
+    fn tables(
+        &self,
+        _root: PathBuf,
+        _key: FileKey,
+    ) -> Reply<ikore_core::workspace_reading::DatabaseFile> {
+        ready(Ok(ikore_core::workspace_reading::DatabaseFile {
+            tables: super::demo_files::tables(),
+            pending: false,
+        }))
     }
 
     fn at(&self, _root: PathBuf, revision: String, path: String) -> Reply<Option<Vec<u8>>> {

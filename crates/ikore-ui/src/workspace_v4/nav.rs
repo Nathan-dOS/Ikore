@@ -133,11 +133,18 @@ impl AppModel {
         self.ws_set_aside(cx);
         let state = &mut self.workspace_v4;
         state.epoch += 1;
+        state.answered = Default::default();
         state.listing_running = false;
         state.listing_dirty = false;
         state.stale = false;
         state.read_errors.clear();
         state.revealed.clear();
+        state.lenses.clear();
+        state.picked = None;
+        state.seek = None;
+        state.stage = None;
+        state.looking.replace(None);
+        state.ticking.clear();
         // A search of the project left does not answer in this one.
         state.search_task = None;
         state.search_hits.clear();
@@ -169,6 +176,9 @@ impl AppModel {
         state.history = None;
         state.read_tasks.clear();
         state.error = None;
+        self.workspace_v4.database = None;
+        self.ws_media_close(cx);
+        self.ws_pdf_close(cx);
         if root.is_some() {
             self.ws_list(cx);
         }
@@ -201,6 +211,7 @@ impl AppModel {
                 model.workspace_v4.loading = false;
                 match reply {
                     Ok(mut listing) => {
+                        model.workspace_v4.answered[0] = true;
                         let same = model.workspace_v4.listing == listing;
                         if model.workspace_v4.listing.entries == listing.entries {
                             listing.entries = Arc::clone(&model.workspace_v4.listing.entries);
@@ -333,6 +344,7 @@ impl AppModel {
             if let Ok(agents) = reply.await {
                 let _ = this.update(cx, |model, cx| {
                     if model.workspace_v4.epoch == epoch {
+                        model.workspace_v4.answered[1] = true;
                         model.ws_take_agents(agents, cx);
                     }
                 });
@@ -399,6 +411,7 @@ impl AppModel {
                     return;
                 }
                 use ikore_core::sky_ui::SkyStarState;
+                model.workspace_v4.answered[2] = true;
                 model.workspace_v4.coverage = survey.coverage;
                 model.workspace_v4.attention = survey
                     .notes
@@ -517,8 +530,12 @@ impl AppModel {
         {
             return input.clone();
         }
+        let words = match files::kind_of(key, b"") {
+            files::Kind::Csv | files::Kind::Workbook | files::Kind::Database => "Filter rows",
+            _ => "Filter keys and values",
+        };
         let input = gpui::AppContext::new(cx, |cx| {
-            crate::text_input::NativeTextInput::new("Filter keys and values", cx).compact()
+            crate::text_input::NativeTextInput::new(words, cx).compact()
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         self.workspace_v4.data_filter = Some((key.clone(), input.clone()));
@@ -556,6 +573,10 @@ impl AppModel {
             state.zip_selected = None;
             state.symbol_menu = false;
             state.selected_star = None;
+            state.stage = None;
+            state.picked = None;
+            state.sheet = 0;
+            state.table_sort = None;
             state.swipe = 0.5;
             if state.diff.as_ref().is_some_and(|diff| diff.key != key) {
                 state.diff = None;
@@ -603,6 +624,13 @@ impl AppModel {
             state.entrance_serial += 1;
         }
         state.current = Some(key.clone());
+        // Going back never means staying.
+        while state.back.last() == Some(&key) {
+            state.back.pop();
+        }
+        if changed && let Some(at) = state.tabs.iter().position(|tab| tab.key == key) {
+            state.tab_strip.scroll_to_item(at);
+        }
         state.follow = state.holder(&key).is_some();
         if let Some(star) = &how.star {
             state.selected_star = Some(star.clone());
@@ -727,9 +755,62 @@ impl AppModel {
         self.ws_take(doc, cx);
     }
 
+    /// Reads the file from the disk again, whatever is shown of it.
+    pub(crate) fn ws_read_again(&mut self, key: &FileKey, cx: &mut Context<Self>) {
+        self.ws_load(key.clone(), cx);
+    }
+
+    /// Shows a text of a file that is on its way to the disk.
+    pub(crate) fn ws_show_text(&mut self, doc: files::Doc, cx: &mut Context<Self>) {
+        self.ws_keep_doc(Arc::new(doc), cx);
+    }
+
+    pub(crate) fn ws_put_back(&mut self, doc: Arc<files::Doc>, cx: &mut Context<Self>) {
+        self.ws_keep_doc(doc, cx);
+    }
+
+    fn ws_keep_doc(&mut self, doc: Arc<files::Doc>, cx: &mut Context<Self>) {
+        let state = &mut self.workspace_v4;
+        let key = doc.key.clone();
+        // The page stays where it was read, whatever changed in it.
+        if let Some((of, count, list)) = &mut state.page_list
+            && *of == key
+            && let Some(before) = state.docs.get(&key)
+        {
+            let top = list.logical_scroll_top();
+            // A note has a head of its own above its blocks.
+            let head = count.saturating_sub(before.blocks.len());
+            let items = head + doc.blocks.len();
+            let same = head
+                + before
+                    .blocks
+                    .iter()
+                    .zip(doc.blocks.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+            let at = if top.item_ix <= same {
+                top.item_ix
+            } else {
+                (top.item_ix + items).saturating_sub(*count)
+            };
+            list.splice(same..*count, items - same);
+            list.scroll_to(gpui::ListOffset {
+                item_ix: at,
+                offset_in_item: top.offset_in_item,
+            });
+            *count = items;
+        }
+        state.docs.insert(key, doc);
+        cx.notify();
+    }
+
     /// Keeps a file that was read, and what lives beside it.
     pub(crate) fn ws_take(&mut self, doc: files::Doc, cx: &mut Context<Self>) {
         let key = doc.key.clone();
+        // Ticks not saved yet are over what the disk says.
+        if self.workspace_v4.ticking.contains_key(&key) {
+            return;
+        }
         let previous = self.workspace_v4.docs.get(&key).cloned();
         if previous
             .as_ref()
@@ -791,8 +872,7 @@ impl AppModel {
                 self.workspace_v4.docs.remove(&key);
             }
         }
-        self.workspace_v4.docs.insert(key.clone(), Arc::new(doc));
-        self.workspace_v4.page_list = None;
+        self.ws_keep_doc(Arc::new(doc), cx);
         self.ws_beside(&key, cx);
         cx.notify();
     }
@@ -837,10 +917,10 @@ impl AppModel {
                             }
                         } else {
                             let key = FileKey::project(path.clone());
-                            model.workspace_v4.heads.insert(
-                                path,
-                                Arc::new(String::from_utf8_lossy(&bytes).into_owned()),
-                            );
+                            model
+                                .workspace_v4
+                                .heads
+                                .insert(path, Arc::new(ikore_editor::decode::decode(&bytes).0));
                             model.ws_follow_writer(&key);
                         }
                         cx.notify();
@@ -965,9 +1045,10 @@ impl AppModel {
                 .iter()
                 .rposition(|block| block.line() <= line)
                 .unwrap_or(0);
-            if let Some((_, _, list)) = &self.workspace_v4.page_list {
+            if let Some((_, items, list)) = &self.workspace_v4.page_list {
                 list.scroll_to(gpui::ListOffset {
-                    item_ix: at,
+                    // Below the head of a note.
+                    item_ix: at + items.saturating_sub(doc.blocks.len()),
                     offset_in_item: gpui::px(0.0),
                 });
             }
@@ -1020,6 +1101,23 @@ impl AppModel {
         self.workspace_v4.tabs.remove(at);
         if self
             .workspace_v4
+            .media
+            .as_ref()
+            .is_some_and(|media| media.key == *key)
+        {
+            self.ws_media_close(cx);
+        }
+        if self
+            .workspace_v4
+            .pdf
+            .as_ref()
+            .is_some_and(|pdf| pdf.key == *key)
+        {
+            self.ws_pdf_close(cx);
+        }
+        self.ws_hold_tabs(at);
+        if self
+            .workspace_v4
             .editing
             .as_ref()
             .is_some_and(|editing| &editing.key == key)
@@ -1046,6 +1144,29 @@ impl AppModel {
             }
         }
         cx.notify();
+    }
+
+    /// After closing tab `at` with the pointer on the strip, the tabs stay lined up with it:
+    /// the next one to the right comes under it, or, past the last, the one to the left does
+    /// when there are tabs scrolled away on that side.
+    fn ws_hold_tabs(&mut self, at: usize) {
+        let state = &mut self.workspace_v4;
+        if !state.tabs_hovered {
+            return;
+        }
+        let room = f32::from(state.tab_strip.bounds().size.width);
+        let mut down = -f32::from(state.tab_strip.offset().x);
+        if at >= state.tabs.len() && down >= super::TAB_WIDTH {
+            down -= super::TAB_WIDTH;
+            state
+                .tab_strip
+                .set_offset(gpui::point(gpui::px(-down), gpui::px(0.0)));
+        }
+        let tabs = state.tabs.len() as f32 * super::TAB_WIDTH;
+        state.tab_tail = (down + room - tabs).max(0.0);
+        if down <= 0.0 {
+            state.tab_tail = 0.0;
+        }
     }
 
     pub(crate) fn ws_back(&mut self, cx: &mut Context<Self>) {
@@ -1386,6 +1507,7 @@ impl AppModel {
         if !self.workspace_v4.closed_groups.remove(&group) {
             self.workspace_v4.closed_groups.insert(group);
         }
+        self.ws_write_preferences();
         cx.notify();
     }
 
@@ -1446,7 +1568,7 @@ impl AppModel {
                         key,
                         left_label: current,
                         right_label: branch,
-                        left: Arc::new(String::from_utf8_lossy(&base).into_owned()),
+                        left: Arc::new(ikore_editor::decode::decode(&base).0),
                         right: Arc::clone(&doc.text),
                         open: HashSet::new(),
                     });
@@ -1497,8 +1619,8 @@ impl AppModel {
                     key,
                     left_label: format!("before {sha}"),
                     right_label: sha.clone(),
-                    left: Arc::new(String::from_utf8_lossy(&before).into_owned()),
-                    right: Arc::new(String::from_utf8_lossy(&after).into_owned()),
+                    left: Arc::new(ikore_editor::decode::decode(&before).0),
+                    right: Arc::new(ikore_editor::decode::decode(&after).0),
                     open: HashSet::new(),
                 });
                 cx.notify();
@@ -1549,7 +1671,7 @@ impl AppModel {
                     model
                         .workspace_v4
                         .heads
-                        .insert(path, Arc::new(String::from_utf8_lossy(&bytes).into_owned()));
+                        .insert(path, Arc::new(ikore_editor::decode::decode(&bytes).0));
                     cx.notify();
                 });
             })
@@ -1737,6 +1859,16 @@ impl AppModel {
                     self.workspace_v4.modes.insert(kind, mode);
                 }
             }
+            if let Some((share, closed)) = self
+                .read_ui_preference("workspace.v4.explorer")
+                .and_then(|text| serde_json::from_str::<(Option<f32>, Vec<String>)>(&text).ok())
+            {
+                self.workspace_v4.highlight_share = share.map(|share| share.clamp(0.1, 0.85));
+                self.workspace_v4.closed_groups = Group::ALL
+                    .into_iter()
+                    .filter(|group| closed.iter().any(|name| *name == format!("{group:?}")))
+                    .collect();
+            }
         }
         if self.ws_root(cx) != self.workspace_v4.listed
             && let Some(root) = self.ws_root(cx)
@@ -1748,7 +1880,7 @@ impl AppModel {
         }
     }
 
-    fn ws_write_preferences(&mut self) {
+    pub(crate) fn ws_write_preferences(&mut self) {
         if self.workspace_v4.fixed_now.is_some() {
             return;
         }
@@ -1768,6 +1900,15 @@ impl AppModel {
             .collect();
         if let Ok(text) = serde_json::to_string(&modes) {
             self.persist_ui_preference("workspace.v4.modes", &text);
+        }
+        let closed: Vec<String> = self
+            .workspace_v4
+            .closed_groups
+            .iter()
+            .map(|group| format!("{group:?}"))
+            .collect();
+        if let Ok(text) = serde_json::to_string(&(self.workspace_v4.highlight_share, closed)) {
+            self.persist_ui_preference("workspace.v4.explorer", &text);
         }
         if let Some(key) = self.visits_key()
             && let Ok(text) = serde_json::to_string(&self.workspace_v4.visits)
@@ -1883,6 +2024,16 @@ impl AppModel {
             state.symbol_menu = false;
         } else if state.search_open {
             self.ws_clear_search(cx);
+        } else if state.stage.is_some() {
+            state.stage = None;
+        } else if state.seek.is_some() {
+            state.seek = None;
+        } else if state
+            .picked
+            .as_ref()
+            .is_some_and(|picked| picked.from != picked.to)
+        {
+            state.picked = None;
         } else if state.diff.is_some() {
             state.diff = None;
         } else if state

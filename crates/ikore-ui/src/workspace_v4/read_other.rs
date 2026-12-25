@@ -4,15 +4,16 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, Empty, FontWeight, PathBuilder, Rgba, SharedString, canvas, div, img,
-    point, prelude::*, px, size,
+    AnyElement, Context, Div, Empty, FontWeight, PathBuilder, Rgba, SharedString, div, img, point,
+    prelude::*, px, size,
 };
 use ikore_editor::data::Value;
 use ikore_editor::rich::parse_rich;
 use ikore_editor::tables::EnvLine;
 
+use super::pictures::Pictures;
 use super::view_bars::action;
-use super::{Comparison, FileKey, ImageZoom, Mode, files};
+use super::{Comparison, FileKey, Mode, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::theme;
@@ -496,27 +497,21 @@ pub(crate) fn drawing(
         .map(|s| s.y.max(s.y + s.h))
         .fold(f32::MIN, f32::max);
     let (width, height) = ((right - left).max(1.0), (bottom - top).max(1.0));
-    // As wide as the column it sits in, once the column is measured.
-    let column = model.workspace_v4.page_width.get();
-    let room = if column > 0.0 {
-        (column - 26.0).clamp(120.0, 760.0)
-    } else {
-        690.0
-    };
-    let scale = (room / width).min(520.0 / height).min(1.0);
     let lines = shapes
         .iter()
         .filter(|s| matches!(s.kind.as_str(), "arrow" | "line" | "connector"))
         .count();
     let boxes = shapes.len() - lines;
     let drawn = shapes.clone();
-    let painted = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, cx| {
+    let painted: super::lens::Painter = std::rc::Rc::new(
+        move |origin: gpui::Point<gpui::Pixels>,
+              scale: f32,
+              window: &mut gpui::Window,
+              cx: &mut gpui::App| {
             let at = |x: f32, y: f32| {
                 point(
-                    bounds.origin.x + px((x - left) * scale + 12.0),
-                    bounds.origin.y + px((y - top) * scale + 12.0),
+                    origin.x + px((x - left + MARGIN) * scale),
+                    origin.y + px((y - top + MARGIN) * scale),
                 )
             };
             for shape in &drawn {
@@ -577,7 +572,7 @@ pub(crate) fn drawing(
                     )),
                 }
                 if !shape.label.is_empty() {
-                    let size_px = px((13.0 * scale).max(9.0));
+                    let size_px = px((13.0 * scale).max(4.0));
                     for (line_at, line) in shape.label.lines().enumerate() {
                         let shaped = window.text_system().shape_line(
                             SharedString::from(line.to_owned()),
@@ -600,56 +595,35 @@ pub(crate) fn drawing(
                 }
             }
         },
+    );
+    let open = action(
+        "ws-open-canvas",
+        Some(Icon::Workflow),
+        "Open in the canvas",
+        false,
     )
-    .w(px(width * scale + 24.0))
-    .h(px(height * scale + 24.0));
-    let head = div()
+    .on_click(cx.listener(|model, _, _, cx| model.ws_to_canvas(cx)));
+    div()
+        .id("ws-drawing")
+        .debug_selector(|| "ws-drawing".into())
+        .flex_1()
+        .min_h_0()
         .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(doc.key.name().to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme::text_subtle())
-                .child(format!(
-                    "drawing of the app · {boxes} shapes · {lines} arrows"
-                )),
-        )
-        .child(div().flex_1())
-        .child(
-            action(
-                "ws-open-canvas",
-                Some(Icon::Workflow),
-                "Open in the canvas",
-                false,
-            )
-            .on_click(cx.listener(|model, _, _, cx| model.ws_to_canvas(cx))),
-        );
-    scrolled(
-        "ws-drawing",
-        vec![
-            head.into_any_element(),
-            div()
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::bg())
-                .relative()
-                .flex()
-                .justify_center()
-                .child(super::read_page::measure_column(model))
-                .child(painted)
-                .into_any_element(),
-        ],
-        model,
-    )
+        .flex_col()
+        .child(super::lens::full(
+            model,
+            &SharedString::from(format!("ws-picture:{}", doc.key.id())),
+            (width + MARGIN * 2.0, height + MARGIN * 2.0),
+            &super::lens::Look::Painted(painted),
+            format!("drawing of the app · {boxes} shapes · {lines} arrows"),
+            vec![open.into_any_element()],
+            cx,
+        ))
+        .into_any_element()
 }
+
+/// The room around a drawing.
+const MARGIN: f32 = 24.0;
 
 // ------------------------------------------------------------------ environment values
 
@@ -785,35 +759,18 @@ pub(crate) fn notebook(
         let kind = cell.get("cell_type").and_then(Value::text).unwrap_or("raw");
         let source = joined(cell.get("source"));
         if kind == "markdown" {
-            for (part, block) in parsed(&source).iter().cloned().enumerate() {
-                use ikore_editor::rich::Block;
-                content.push(match block {
-                    Block::Heading { level, text, .. } => div()
-                        .pt(px(8.0))
-                        .text_size(px(if level == 1 { 20.0 } else { 15.0 }))
-                        .font_weight(FontWeight::BOLD)
-                        .child(super::read_page::rich_text(
-                            SharedString::from(format!("ws-nb:{at}:{part}")),
-                            &text,
-                            &doc.key,
-                            cx,
-                        ))
-                        .into_any_element(),
-                    Block::Paragraph { text, .. } => div()
-                        .text_size(px(14.0))
-                        .line_height(px(22.0))
-                        .child(super::read_page::rich_text(
-                            SharedString::from(format!("ws-nb:{at}:{part}")),
-                            &text,
-                            &doc.key,
-                            cx,
-                        ))
-                        .into_any_element(),
-                    Block::Code { language, code, .. } => {
-                        super::read_page::code_block(&language, &code)
-                    }
-                    _ => Empty.into_any_element(),
-                });
+            let page = super::read_page::Page {
+                doc,
+                model,
+                row: None,
+            };
+            for (part, block) in parsed(&source).iter().enumerate() {
+                content.push(super::read_page::block(
+                    &page,
+                    block,
+                    &format!("nb:{at}:{part}"),
+                    cx,
+                ));
             }
             continue;
         }
@@ -836,15 +793,49 @@ pub(crate) fn notebook(
                         .pt(px(10.0))
                         .child(format!("[{count}]")),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(super::read_page::code_block("python", &source)),
-                )
+                .child(div().flex_1().min_w_0().child(super::read_page::code_block(
+                    SharedString::from(format!("ws-nb-code:{at}")),
+                    "python",
+                    &source,
+                    None,
+                    cx,
+                )))
                 .into_any_element(),
         );
-        for output in cell.get("outputs").map(Value::items).unwrap_or_default() {
+        for (shown, output) in cell
+            .get("outputs")
+            .map(Value::items)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let drawn = output
+                .get("data")
+                .and_then(|data| data.get("image/png").or_else(|| data.get("image/jpeg")))
+                .map(|data| joined(Some(data)));
+            if let Some(drawn) = drawn {
+                let picture = super::read_page::kept(("notebook-image", &drawn), || {
+                    ikore_editor::data::from_base64(&drawn).map(|bytes| files::picture(&bytes))
+                });
+                if let Some((Some(picture), pixels)) = picture.as_ref() {
+                    let (w, _) = pixels.unwrap_or((640, 400));
+                    let scale = (640.0 / w.max(1) as f32).min(1.0);
+                    content.push(
+                        div()
+                            .debug_selector(move || format!("ws-cell-image:{at}:{shown}"))
+                            .ml(px(52.0))
+                            .mb(px(10.0))
+                            .child(picture_box(
+                                &model.workspace_v4.pictures,
+                                Arc::clone(picture),
+                                *pixels,
+                                scale,
+                            ))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+            }
             let text = joined(output.get("text"));
             let text = if text.is_empty() {
                 joined(output.get("data").and_then(|data| data.get("text/plain")))
@@ -955,31 +946,34 @@ pub(crate) fn svg(
             .child(super::read_code::source(model, doc, cx))
             .into_any_element();
     };
-    scrolled(
-        "ws-svg",
-        vec![
-            words(format!("SVG · vector · {}", files::size_words(doc.size))),
-            checkered(img(image).max_w_full().max_h(px(520.0)).into_any_element()),
-        ],
-        model,
-    )
-}
-
-fn checkered(child: AnyElement) -> AnyElement {
+    let (w, h) = doc.pixels.unwrap_or((640, 400));
     div()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::bg())
-        .p(px(16.0))
+        .id("ws-svg")
+        .debug_selector(|| "ws-svg".into())
+        .flex_1()
+        .min_h_0()
         .flex()
-        .justify_center()
-        .child(child)
+        .flex_col()
+        .child(super::lens::full(
+            model,
+            &SharedString::from(format!("ws-picture:{}", doc.key.id())),
+            (w as f32, h as f32),
+            &super::lens::Look::Picture(image),
+            format!("SVG · vector · {}", files::size_words(doc.size)),
+            Vec::new(),
+            cx,
+        ))
         .into_any_element()
 }
 
-fn picture_box(image: Arc<gpui::Image>, pixels: Option<(u32, u32)>, scale: f32) -> Div {
+fn picture_box(
+    seen: &Pictures,
+    image: Arc<gpui::Image>,
+    pixels: Option<(u32, u32)>,
+    scale: f32,
+) -> Div {
     let (w, h) = pixels.unwrap_or((640, 400));
+    seen.saw(&image, (w, h));
     let (w, h) = (w as f32 * scale, h as f32 * scale);
     div()
         .w(px(w))
@@ -996,11 +990,34 @@ pub(crate) fn image(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let Some(picture) = doc.image.clone() else {
-        return super::read_code::empty("This image could not be read.");
+        let why = match doc.pixels {
+            Some((w, h)) => format!("{w} × {h} is too large a picture"),
+            None => "it is damaged, or its format is not known".into(),
+        };
+        return card_because(model, doc, Some(why), cx);
     };
     let state = &model.workspace_v4;
     let (w, h) = doc.pixels.unwrap_or((640, 400));
     let mode = state.mode_of(doc);
+    if mode != Mode::Compare {
+        return div()
+            .id("ws-image")
+            .debug_selector(|| "ws-image".into())
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(super::lens::full(
+                model,
+                &SharedString::from(format!("ws-picture:{}", doc.key.id())),
+                (w as f32, h as f32),
+                &super::lens::Look::Picture(picture),
+                format!("{w} × {h} · {}", files::size_words(doc.size)),
+                Vec::new(),
+                cx,
+            ))
+            .into_any_element();
+    }
     let before = state.head_images.get(&doc.key.path).cloned();
     let chip = |id: &'static str, words: &'static str, on: bool| action(id, None, words, on);
     let mut bar = div()
@@ -1019,7 +1036,7 @@ pub(crate) fn image(
                 .text_color(theme::text_subtle())
                 .child(format!("{w} × {h} · {}", files::size_words(doc.size))),
         );
-    let body: AnyElement = if mode == Mode::Compare {
+    let body: AnyElement = {
         let comparison = state.comparison;
         for (id, words, each) in [
             ("ws-compare-side", "Side by side", Comparison::Side),
@@ -1051,7 +1068,12 @@ pub(crate) fn image(
                                     .flex_col()
                                     .gap(px(6.0))
                                     .child(words_small("Last commit", theme::danger()))
-                                    .child(picture_box(old, old_pixels, half)),
+                                    .child(picture_box(
+                                        &model.workspace_v4.pictures,
+                                        old,
+                                        old_pixels,
+                                        half,
+                                    )),
                             )
                             .child(
                                 div()
@@ -1059,7 +1081,12 @@ pub(crate) fn image(
                                     .flex_col()
                                     .gap(px(6.0))
                                     .child(words_small("Now", theme::success()))
-                                    .child(picture_box(picture, doc.pixels, half)),
+                                    .child(picture_box(
+                                        &model.workspace_v4.pictures,
+                                        picture,
+                                        doc.pixels,
+                                        half,
+                                    )),
                             )
                             .into_any_element()
                     }
@@ -1073,14 +1100,16 @@ pub(crate) fn image(
                             theme::text_muted(),
                         ))
                         .child(
-                            picture_box(old, old_pixels, fit).relative().child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .opacity(0.5)
-                                    .child(picture_box(picture, doc.pixels, fit)),
-                            ),
+                            picture_box(&model.workspace_v4.pictures, old, old_pixels, fit)
+                                .relative()
+                                .child(div().absolute().top_0().left_0().opacity(0.5).child(
+                                    picture_box(
+                                        &model.workspace_v4.pictures,
+                                        picture,
+                                        doc.pixels,
+                                        fit,
+                                    ),
+                                )),
                         )
                         .into_any_element(),
                     Comparison::Swipe => {
@@ -1096,7 +1125,12 @@ pub(crate) fn image(
                                     .relative()
                                     .w(px(width))
                                     .h(px(height))
-                                    .child(picture_box(old, old_pixels, fit))
+                                    .child(picture_box(
+                                        &model.workspace_v4.pictures,
+                                        old,
+                                        old_pixels,
+                                        fit,
+                                    ))
                                     .child(
                                         div()
                                             .absolute()
@@ -1110,7 +1144,12 @@ pub(crate) fn image(
                                                     .absolute()
                                                     .top_0()
                                                     .left(px(-width * swipe))
-                                                    .child(picture_box(picture, doc.pixels, fit)),
+                                                    .child(picture_box(
+                                                        &model.workspace_v4.pictures,
+                                                        picture,
+                                                        doc.pixels,
+                                                        fit,
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -1142,34 +1181,6 @@ pub(crate) fn image(
                 }
             }
         }
-    } else {
-        let zoom = state.zoom;
-        for (id, words, each) in [
-            ("ws-zoom-fit", "Fit", ImageZoom::Fit),
-            ("ws-zoom-100", "100%", ImageZoom::Full),
-            ("ws-zoom-200", "200%", ImageZoom::Double),
-        ] {
-            bar = bar.child(chip(id, words, zoom == each).on_click(cx.listener(
-                move |model, _, _, cx| {
-                    model.workspace_v4.zoom = each;
-                    cx.notify();
-                },
-            )));
-        }
-        let scale = match zoom {
-            ImageZoom::Fit => (760.0 / w.max(1) as f32)
-                .min(480.0 / h.max(1) as f32)
-                .min(1.0),
-            ImageZoom::Full => 1.0,
-            ImageZoom::Double => 2.0,
-        };
-        div()
-            .id("ws-picture")
-            .debug_selector(|| "ws-picture".into())
-            .flex()
-            .justify_center()
-            .child(picture_box(picture, doc.pixels, scale))
-            .into_any_element()
     };
     div()
         .id("ws-image")
@@ -1273,7 +1284,8 @@ pub(crate) fn zip(
                 Some(image) => {
                     let (w, h) = pixels.unwrap_or((320, 200));
                     let scale = (360.0 / w.max(1) as f32).min(1.0);
-                    picture_box(image, Some((w, h)), scale).into_any_element()
+                    picture_box(&model.workspace_v4.pictures, image, Some((w, h)), scale)
+                        .into_any_element()
                 }
                 None if !bytes.iter().take(4_000).any(|&b| b == 0) => div()
                     .font_family(theme::FONT_MONO)
@@ -1354,6 +1366,16 @@ pub(crate) fn zip(
 pub(crate) fn card(
     model: &mut AppModel,
     doc: &Arc<files::Doc>,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    card_because(model, doc, None, cx)
+}
+
+/// The card of a file, and why it is one when the app reads that type.
+pub(crate) fn card_because(
+    model: &AppModel,
+    doc: &Arc<files::Doc>,
+    why: Option<String>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let key: FileKey = doc.key.clone();
@@ -1448,47 +1470,14 @@ pub(crate) fn card(
                 ),
         );
     let mut content = vec![header.into_any_element()];
-    if doc.kind == files::Kind::Binary {
-        let rows = doc
-            .bytes
-            .chunks(16)
-            .take(16)
-            .enumerate()
-            .map(|(at, chunk)| {
-                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
-                let ascii: String = chunk
-                    .iter()
-                    .map(|&b| {
-                        if (32..127).contains(&b) {
-                            b as char
-                        } else {
-                            '·'
-                        }
-                    })
-                    .collect();
-                div()
-                    .flex()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .text_color(theme::text_subtle())
-                            .child(format!("{:06x}", at * 16)),
-                    )
-                    .child(div().w(px(380.0)).child(hex.join(" ")))
-                    .child(div().text_color(theme::text_muted()).child(ascii))
-            });
-        content.push(
-            div()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(12.0))
-                .p(px(14.0))
-                .rounded(px(10.0))
-                .bg(theme::bg())
-                .flex()
-                .flex_col()
-                .children(rows)
-                .into_any_element(),
-        );
-    }
+    content.extend(why.map(|why| {
+        div()
+            .debug_selector(|| "ws-card-why".into())
+            .px(px(4.0))
+            .text_size(px(12.5))
+            .text_color(theme::text_muted())
+            .child(format!("Not shown here: {why}"))
+            .into_any_element()
+    }));
     scrolled("ws-card", content, model)
 }

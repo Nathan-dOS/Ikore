@@ -410,6 +410,129 @@ pub fn read_project_file(root: &Path, relative: &str) -> Result<ProjectFile, Str
     })
 }
 
+/// A table of a database file: its columns and its first rows, as words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DatabaseTable {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    /// There are more rows than the ones read.
+    pub more: bool,
+}
+
+/// What a database file holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DatabaseFile {
+    pub tables: Vec<DatabaseTable>,
+    /// Changes wait in the journal beside the file, which is not read.
+    pub pending: bool,
+}
+
+/// Tables of a database read at most, and the letters of a cell.
+const MOST_TABLES: usize = 200;
+const MOST_CELL: usize = 400;
+
+/// The tables of a `SQLite` file of the project. The file is opened as one that cannot change:
+/// nothing is written, no journal is made beside it, and an app that has it open is not held.
+/// Views and virtual tables, which run code of the file, are left out.
+pub fn read_database(root: &Path, relative: &str, limit: usize) -> Result<DatabaseFile, String> {
+    use rusqlite::types::ValueRef;
+    use rusqlite::{Connection, OpenFlags};
+    let full = inside(root, relative)?;
+    let place = full.to_string_lossy().replace('\\', "/");
+    let place = place.trim_start_matches("//?/");
+    let escaped: String = place
+        .chars()
+        .map(|c| match c {
+            '%' => "%25".into(),
+            '?' => "%3f".into(),
+            '#' => "%23".into(),
+            other => other.to_string(),
+        })
+        .collect();
+    let told = |error: rusqlite::Error| error.to_string();
+    let db = Connection::open_with_flags(
+        format!("file:///{}?immutable=1", escaped.trim_start_matches('/')),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(told)?;
+    db.pragma_update(None, "trusted_schema", false)
+        .map_err(told)?;
+    let names: Vec<String> = db
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
+             AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name",
+        )
+        .and_then(|mut names| {
+            names
+                .query_map([], |row| row.get(0))?
+                .take(MOST_TABLES)
+                .collect()
+        })
+        .map_err(told)?;
+    let mut tables = Vec::with_capacity(names.len());
+    for name in names {
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let columns: Vec<String> = db
+            .prepare(&format!("SELECT * FROM {} LIMIT 0", quoted(&name)))
+            .map_err(told)?
+            .column_names()
+            .map(str::to_owned)
+            .collect();
+        // Only what is shown of a cell is read: a picture kept in a row is told by its size.
+        let cells: Vec<String> = columns
+            .iter()
+            .map(|column| {
+                let column = quoted(column);
+                format!(
+                    "CASE typeof({column}) WHEN 'blob' THEN length({column}) || ' bytes' \
+                     ELSE substr({column}, 1, {MOST_CELL}) END"
+                )
+            })
+            .collect();
+        let mut statement = db
+            .prepare(&format!(
+                "SELECT {} FROM {} LIMIT {}",
+                cells.join(", "),
+                quoted(&name),
+                limit + 1
+            ))
+            .map_err(told)?;
+        let count = columns.len();
+        let mut rows: Vec<Vec<String>> = statement
+            .query_map([], |row| {
+                (0..count)
+                    .map(|at| {
+                        Ok(match row.get_ref(at)? {
+                            ValueRef::Text(text) => String::from_utf8_lossy(text).into_owned(),
+                            _ => String::new(),
+                        })
+                    })
+                    .collect()
+            })
+            .and_then(Iterator::collect)
+            .map_err(told)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        tables.push(DatabaseTable {
+            name,
+            columns,
+            rows,
+            more,
+        });
+    }
+    let journal = full.with_file_name(format!(
+        "{}-wal",
+        full.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    Ok(DatabaseFile {
+        tables,
+        pending: fs::metadata(journal).is_ok_and(|about| about.len() > 0),
+    })
+}
+
 fn status_of(git: &dyn GitRunner, root: &Path) -> BTreeMap<String, Change> {
     let Some(output) = git_output(
         git,

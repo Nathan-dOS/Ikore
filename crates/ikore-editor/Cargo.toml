@@ -13,11 +13,14 @@ pulldown-cmark = "0.13"
 # The data trees of the Workspace (YAML and TOML); both already in the graph.
 serde_yaml = "0.9"
 toml_edit = { version = "=0.22.27", default-features = false, features = ["parse"] }
+# Office documents and fonts of the Workspace; both already in the graph through gpui.
+roxmltree = "0.20"
 ropey = "1.6"
 serde.workspace = true
 thiserror = "2"
 tree-sitter = "0.26"
 tree-sitter-md = { version = "0.5.3", features = ["parser"] }
+ttf-parser = "0.25"
 
 [lints]
 workspace = true

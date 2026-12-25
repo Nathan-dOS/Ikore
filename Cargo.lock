@@ -2994,17 +2994,26 @@ dependencies = [
  "flate2",
  "pulldown-cmark",
  "ropey",
+ "roxmltree",
  "serde",
  "serde_yaml",
  "thiserror 2.0.21",
  "toml_edit 0.22.27",
  "tree-sitter",
  "tree-sitter-md",
+ "ttf-parser 0.25.1",
 ]
 
 [[package]]
 name = "ikore-mcp"
 version = "0.1.0"
+
+[[package]]
+name = "ikore-media"
+version = "0.1.0"
+dependencies = [
+ "windows 0.61.3",
+]
 
 [[package]]
 name = "ikore-sky"
@@ -3097,6 +3106,7 @@ dependencies = [
  "ikore-contracts",
  "ikore-core",
  "ikore-editor",
+ "ikore-media",
  "ikore-test-support",
  "image",
  "raw-window-handle",

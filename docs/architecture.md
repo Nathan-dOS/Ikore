@@ -10,6 +10,7 @@ The terminal and shared-contract boundaries were separated in ADR-031 (2026-10-2
 | [ikore-contracts](../crates/ikore-contracts/src/lib.rs) | Shared execution, stage, timeout, usage and redaction values |
 | [ikore-terminal](../crates/ikore-terminal/src/lib.rs) | CLI services, repository, adapters, process isolation, discovery and subscription quota |
 | [ikore-voice](../crates/ikore-voice/src/lib.rs) | Pinned speech runtime install, microphone capture, global push-to-talk and earcons |
+| [ikore-media](../crates/ikore-media/src/lib.rs) | Audio, video and PDF by the player, decoders and renderer of Windows; other systems answer with an error the reader shows as a card |
 | [ikore-core](../crates/ikore-core/src/lib.rs) | Domain, migrations, workspace, provider routing, orchestration and terminal host integration |
 | [ikore-ui](../crates/ikore-ui/src/lib.rs) | Native views, review controls and design system |
 | [ikore-editor](../crates/ikore-editor/src/lib.rs) | Text model, selection, undo, diff and Markdown support |
@@ -464,22 +465,32 @@ never changes the middle.
 ## The Workspace reading room
 
 `Workspace` reads the files of a project; it writes only when the developer saves
-an edit. The core reads in
+an edit or ticks a task of a page. The core reads in
 [workspace_reading](../crates/ikore-core/src/workspace_reading.rs): the list of
 files from Git, with the ignored ones marked, or from a walk that leaves the heavy
 folders closed; the standing of Git; a file of another branch straight from Git,
 without touching the checkout; the history of a file and who wrote each line. A
 save compares the revision the developer read, asks the lock of running
 executions and checks an Observatory note before writing; otherwise nothing is
-written.
+written. A tick is the same save, of one letter.
 
 Readers are pure functions of
 [ikore-editor](../crates/ikore-editor/src/lib.rs) (pages, Mermaid, code colors and
-symbols, data, tables, diffs, archives), and the screen
+symbols, data, tables, diffs, archives, Office documents, fonts), and the screen
 ([workspace_v4](../crates/ikore-ui/src/workspace_v4/mod.rs)) paints them: the tree
 is a virtual list, a long source draws only its lines in view, and nothing is
 fetched from the network. A Nebula or a Wiki beside the project is read only.
-Environment files are masked, never searched and never shown in a diff. The screen
+Environment files are masked, never searched and never shown in a diff.
+
+Audio, video and PDF go through [ikore-media](../crates/ikore-media/src/lib.rs),
+which calls what Windows already has: the app ships no codec and no renderer, and
+a file Windows cannot open becomes a card that says why. Only one sound plays at a
+time, and frames are asked for only while a video is in view. Files of up to 64 MiB
+are read whole, so an agent or Git can write a file that is open here. A database is
+opened as one that cannot change, and its views and virtual tables, which run code
+of the file, are left out. Whatever comes from a file has a limit: rows, blocks,
+letters of a cell, and parts inside one another
+(`office::shallow`), since a parser that recurses would end the app. The screen
 looks again every 1.5 s while it is in view, and the rows under the pointer stay
 where they are (see below). No model is called from this screen.
 
