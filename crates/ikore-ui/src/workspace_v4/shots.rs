@@ -247,10 +247,12 @@ impl AppModel {
             ));
         }
         if let Some(file) = shot.file() {
+            // The first page of a project stays where the tree was; a file picked is shown in it.
+            let quiet = matches!(shot, Shot::Demo | Shot::Search | Shot::Many | Shot::Narrow);
             self.ws_open(
                 file,
                 Open {
-                    quiet: true,
+                    quiet,
                     ..Open::default()
                 },
                 cx,

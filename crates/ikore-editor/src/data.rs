@@ -391,6 +391,22 @@ pub enum RowKind {
 
 /// The rows of a value. `closed` are the paths folded by the developer and `opened` the ones
 /// unfolded past `depth`; a filter shows every row that matches, with the rows above it.
+/// The path of every row that folds, for `Open all` and `Close all`.
+pub fn branch_paths(value: &Value, limit: usize) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut open: Vec<(String, &Value)> = vec![(String::new(), value)];
+    while let Some((path, value)) = open.pop() {
+        for (key, child) in children(value) {
+            if matches!(child, Value::Map(_) | Value::List(_)) && paths.len() < limit {
+                let here = join(&path, &key);
+                paths.push(here.clone());
+                open.push((here, child));
+            }
+        }
+    }
+    paths
+}
+
 pub fn tree_rows(
     value: &Value,
     depth: usize,
@@ -498,6 +514,15 @@ mod tests {
 
     fn keys(rows: &[TreeRow]) -> Vec<&str> {
         rows.iter().map(|row| row.path.as_str()).collect()
+    }
+
+    #[test]
+    fn every_folding_row_has_its_path() {
+        let value =
+            parse_data(DataFormat::Json, "{\"a\":{\"b\":[1,{\"c\":2}]},\"d\":3}").expect("json");
+        let mut paths = branch_paths(&value, 10);
+        paths.sort();
+        assert_eq!(paths, ["a", "a.b", "a.b[1]"]);
     }
 
     #[test]

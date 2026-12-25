@@ -1107,7 +1107,7 @@ fn star_card(
         let (path, symbol) = files::split_coordinate(coordinate);
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
         let target = coordinate.clone();
-        div()
+        let chip = div()
             .id(SharedString::from(format!(
                 "ws-coordinate:{}:{at}",
                 star.id
@@ -1142,12 +1142,22 @@ fn star_card(
                 div()
                     .text_color(theme::text_muted())
                     .child(format!("› {symbol}"))
-            }))
+            }));
+        // The literal it must hold sits beside the chip, in the code's own words.
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .min_w_0()
+            .child(chip)
             .children(files::literal_of(coordinate).map(|literal| {
                 div()
-                    .text_color(theme::success())
-                    .max_w(px(280.0))
+                    .min_w_0()
+                    .max_w(px(360.0))
                     .truncate()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(theme::text_muted())
                     .child(literal.to_owned())
             }))
     });

@@ -895,6 +895,35 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
 
 // ------------------------------------------------------------------ data tree
 
+/// `Open all` and `Close all` of a data file.
+fn fold_all(
+    id: &'static str,
+    words: &'static str,
+    key: &FileKey,
+    value: &Arc<ikore_editor::data::Value>,
+    open: bool,
+    cx: &mut Context<AppModel>,
+) -> impl IntoElement {
+    let key = key.clone();
+    let value = Arc::clone(value);
+    super::view_bars::action(id, None, words, false).on_click(cx.listener(
+        move |model, _, _, cx| {
+            let every: HashSet<String> = ikore_editor::data::branch_paths(&value, DATA_ROWS)
+                .into_iter()
+                .collect();
+            let state = &mut model.workspace_v4;
+            let (opened, closed) = if open {
+                (every, HashSet::new())
+            } else {
+                (HashSet::new(), every)
+            };
+            state.data_opened.insert(key.clone(), opened);
+            state.data_closed.insert(key.clone(), closed);
+            cx.notify();
+        },
+    ))
+}
+
 pub(crate) fn data_tree(
     model: &mut AppModel,
     doc: &Arc<files::Doc>,
@@ -1034,7 +1063,23 @@ pub(crate) fn data_tree(
                     "{count} {}",
                     if count == 1 { "row" } else { "rows" }
                 )),
-        );
+        )
+        .child(fold_all(
+            "ws-data-open-all",
+            "Open all",
+            &key,
+            &value,
+            true,
+            cx,
+        ))
+        .child(fold_all(
+            "ws-data-close-all",
+            "Close all",
+            &key,
+            &value,
+            false,
+            cx,
+        ));
     let footer = div()
         .flex_shrink_0()
         .h(px(26.0))

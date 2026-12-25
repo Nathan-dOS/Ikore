@@ -593,7 +593,13 @@ fn highlight_row(
         }))
         .when(held, |row| {
             row.child(icon(Icon::Lock, px(11.0), theme::text_subtle()))
-        });
+        })
+        .children(
+            (group == Group::Differs)
+                .then(|| differs_letter(state, &key.path))
+                .flatten()
+                .map(branch_mark),
+        );
     // The box slides when what it says changes places (`5.3`).
     match state.highlight_changed {
         Some(changed) if !reduced_motion() && changed.elapsed() < HIGHLIGHT_ENTERS => row
@@ -605,6 +611,26 @@ fn highlight_row(
             .into_any_element(),
         _ => row.into_any_element(),
     }
+}
+
+/// How a file differs on the branch in view, as Git writes it.
+fn differs_letter(state: &super::WorkspaceV4, path: &str) -> Option<&'static str> {
+    let change = state.branch_files.as_ref()?.differs.get(path)?;
+    Some(match change {
+        Change::Modified => "M",
+        Change::Added => "A",
+        Change::Deleted => "D",
+        Change::Untracked => "U",
+    })
+}
+
+fn branch_mark(letter: &'static str) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .font_family(theme::FONT_MONO)
+        .text_size(px(10.5))
+        .text_color(theme::purple())
+        .child(letter)
 }
 
 fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) -> AnyElement {
@@ -892,15 +918,12 @@ fn file_tree_row(
                 .text_color(tint.unwrap_or_else(theme::text_subtle))
                 .child(letter)
         }))
-        .when(other && change.is_none(), |row| {
-            row.child(
-                div()
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(10.5))
-                    .text_color(theme::accent())
-                    .child("≠"),
-            )
-        })
+        .children(
+            (other && change.is_none())
+                .then(|| differs_letter(state, &key.path))
+                .flatten()
+                .map(branch_mark),
+        )
         .into_any_element()
 }
 

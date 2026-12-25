@@ -555,6 +555,25 @@ fn secrets_and_other_encodings_are_left_alone(cx: &mut TestAppContext) {
     assert!(why.1.is_some_and(|why| why.contains("UTF-8")));
 }
 
+/// `Close all` folds every branch of a data file and `Open all` brings them back.
+#[gpui::test]
+fn a_data_tree_folds_all_at_once(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Data);
+    let closed = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, _| {
+            m.workspace_v4
+                .data_closed
+                .values()
+                .map(std::collections::HashSet::len)
+                .sum::<usize>()
+        })
+    };
+    click(visual, "ws-data-close-all");
+    assert!(closed(visual) >= 4);
+    click(visual, "ws-data-open-all");
+    assert_eq!(closed(visual), 0);
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {
