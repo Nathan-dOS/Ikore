@@ -152,7 +152,6 @@ pub(crate) fn overlay(
         .debug_selector(|| "needs-list".into())
         .min_h_0()
         .overflow_y_scroll()
-        .track_scroll(&state.scroll)
         .flex()
         .flex_col()
         .children(
@@ -161,6 +160,7 @@ pub(crate) fn overlay(
                 .enumerate()
                 .map(|(index, item)| entry(model, item, index == last, f32::from(width), cx)),
         );
+    let list = crate::steady::steady("needs-steady", "needs", list).scroll(&state.scroll);
     let sheet = crate::sheet::look(div())
         .debug_selector(|| "needs-card".into())
         .key_context("NeedsYou")
@@ -361,6 +361,7 @@ fn entry(
     let (id, hovered) = (item.id.clone(), item.id.clone());
     let row = div()
         .id(SharedString::from(selector.clone()))
+        .child(crate::steady::mark(selector.clone()))
         .debug_selector(move || selector.clone())
         .relative()
         .flex_shrink_0()

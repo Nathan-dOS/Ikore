@@ -492,3 +492,25 @@ fn the_rows_of_the_list_keep_its_margin(cx: &mut TestAppContext) {
         "{row:?} in {list:?}"
     );
 }
+
+#[test]
+fn a_new_conversation_never_takes_the_list_back_to_its_top() {
+    let mut hub = CompanionHub {
+        conversations: (0..12)
+            .map(|index| summary(&format!("old-{index}"), "p1", days_ago(20 + index)))
+            .collect(),
+        ..Default::default()
+    };
+    hub.lay_out();
+    let seen = |hub: &CompanionHub| hub.rows[hub.list.logical_scroll_top().item_ix].clone();
+    hub.list.scroll_to(gpui::ListOffset {
+        item_ix: 7,
+        offset_in_item: gpui::px(4.0),
+    });
+    let before = seen(&hub);
+    hub.conversations
+        .insert(0, summary("new", "p1", days_ago(0)));
+    hub.lay_out();
+    assert_eq!(seen(&hub), before);
+    assert_eq!(hub.list.logical_scroll_top().offset_in_item, gpui::px(4.0));
+}

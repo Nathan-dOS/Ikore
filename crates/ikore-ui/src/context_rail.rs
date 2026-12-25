@@ -190,7 +190,7 @@ fn frame(model: &AppModel, content: AnyElement) -> AnyElement {
 
 /// What the panel says about the project when no run is on screen.
 fn overview(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    div()
+    let content = div()
         .id("context-rail-scroll")
         .flex_1()
         .min_h_0()
@@ -199,8 +199,8 @@ fn overview(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex_col()
         .child(actions_card(model, cx))
         .child(pipeline_card(model, cx))
-        .children(project_cards(model, cx))
-        .into_any_element()
+        .children(project_cards(model, cx));
+    crate::steady::steady("overview-steady", "overview", content).into_any_element()
 }
 
 /// The decisions that wait and the state of the runtime, under whatever the panel shows.

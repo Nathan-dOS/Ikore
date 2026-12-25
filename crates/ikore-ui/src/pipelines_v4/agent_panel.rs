@@ -72,7 +72,9 @@ pub(crate) fn agent_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElem
         .as_ref()
         .filter(|editor| editor.pipeline_id == tile.id && editor.agent_id == block.id.as_str());
     let editable = tile.is_editable() && model.inspected_branch.is_none();
-    page.child(identity(model, tile, block, editor, editable, cx))
+    let shown = format!("agent:{}:{}", tile.id, block.id.as_str());
+    let content = page
+        .child(identity(model, tile, block, editor, editable, cx))
         .child(section("Go to", None).child(agent_jumps(&tile.id, block.id.as_str(), cx)))
         .children(now(tile, block))
         .child(permissions(tile, block, editable, cx))
@@ -87,8 +89,8 @@ pub(crate) fn agent_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElem
             _ => method(tile, block, model.inspected_branch.is_some()),
         })
         // The Companion button floats over the end of the panel.
-        .child(div().flex_shrink_0().h(px(56.0)))
-        .into_any_element()
+        .child(div().flex_shrink_0().h(px(56.0)));
+    crate::steady::steady("agent-panel-steady", shown, content).into_any_element()
 }
 
 fn hint(text: impl Into<SharedString>) -> AnyElement {

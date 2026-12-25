@@ -354,6 +354,7 @@ impl AppModel {
                         .enumerate()
                         .map(|(i, n)| notification_line(n, i == 0, i == last, cx)),
                 );
+            let list = crate::steady::steady("notification-steady", "history", list);
             let sheet = crate::sheet::look(div())
                 .debug_selector(|| "notification-history".into())
                 .track_focus(&focus)
@@ -531,6 +532,7 @@ fn notification_line(
             "notification-{}",
             notice.id
         )))
+        .child(crate::steady::mark(format!("notification-{}", notice.id)))
         .relative()
         .flex_shrink_0()
         .pl(px(crate::sheet::TEXT_X))

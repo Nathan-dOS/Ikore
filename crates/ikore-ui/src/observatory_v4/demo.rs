@@ -902,7 +902,7 @@ const READS: [Read; 9] = [
         title: "Implementation",
         number: 43,
         pipeline: "implementation",
-        agent: ("Lince", "tests", 9),
+        agent: ("Lince", "tests", 60),
         status: LogRunStatus::Running,
         areas: &["quota", "agent_runtime", "orchestration"],
         ago: 1_200,
@@ -1186,7 +1186,8 @@ impl Demo {
 
     /// The agent at work goes to its next note. True when it did.
     pub(crate) fn go_on(&mut self, now: Ms) -> bool {
-        let reads = 4 + ((now - self.opened).max(0) / READS_EVERY + 5) as usize % 6;
+        // One more at a time, as a real one does: it never takes back what it read.
+        let reads = 9 + ((now - self.opened).max(0) / READS_EVERY) as usize;
         std::mem::replace(&mut self.reads, reads) != reads
     }
 

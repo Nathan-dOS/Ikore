@@ -343,7 +343,7 @@ impl CompanionHub {
             ),
         };
         if rows != self.rows {
-            self.list.reset(rows.len());
+            crate::logs_v4::nav::splice(&self.list, &self.rows, &rows);
             self.rows = rows;
         }
     }

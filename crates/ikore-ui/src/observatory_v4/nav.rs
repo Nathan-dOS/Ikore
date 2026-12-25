@@ -151,7 +151,7 @@ impl ObservatoryV4 {
         self.still = false;
     }
 
-    fn goal(&self) -> Camera {
+    pub(crate) fn goal(&self) -> Camera {
         self.pilot.goal()
     }
 
@@ -337,7 +337,7 @@ impl ObservatoryV4 {
     }
 
     /// A new reading of the same execution: what was lit stays, and what is new lights up.
-    fn read_again(&mut self) {
+    pub(crate) fn read_again(&mut self) {
         let (Some(reading), Some(galaxy)) = (&mut self.reading, &self.galaxy) else {
             return;
         };

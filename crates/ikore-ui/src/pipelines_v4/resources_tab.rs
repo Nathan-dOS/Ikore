@@ -212,19 +212,18 @@ pub(crate) fn resources_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
             format!("of {}", super::terminals_tab::gigabytes(total)),
         ));
     }
-    page.child(bar)
-        .child(
-            div()
-                .flex_shrink_0()
-                .rounded(px(theme::RADIUS_CARD))
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::surface())
-                .overflow_hidden()
-                .child(header())
-                .children(rows),
-        )
-        .into_any_element()
+    let page = page.child(bar).child(
+        div()
+            .flex_shrink_0()
+            .rounded(px(theme::RADIUS_CARD))
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::surface())
+            .overflow_hidden()
+            .child(header())
+            .children(rows),
+    );
+    crate::steady::steady("resources-steady", "resources", page).into_any_element()
 }
 
 fn header() -> AnyElement {
@@ -310,6 +309,7 @@ fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
     });
     div()
         .id(SharedString::from(selector.clone()))
+        .child(crate::steady::mark(selector.clone()))
         .debug_selector(move || selector.clone())
         .h(px(31.0))
         .px(px(12.0))

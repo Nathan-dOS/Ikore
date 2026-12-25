@@ -508,7 +508,7 @@ pub(crate) fn history_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
     }
     let shown = crate::pipelines_v4::run_panel::shown_run(model, cx)
         .and_then(|shown| shown.run.map(|run| run.execution_id.clone()));
-    list.children(
+    let list = list.children(
         runs.into_iter()
             .take(30)
             .map(|session| {
@@ -523,6 +523,7 @@ pub(crate) fn history_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     .unwrap_or_default();
                 div()
                     .id(SharedString::from(selector.clone()))
+                    .child(crate::steady::mark(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .tab_index(0)
                     .min_w_0()
@@ -567,8 +568,8 @@ pub(crate) fn history_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     }))
             })
             .collect::<Vec<_>>(),
-    )
-    .into_any_element()
+    );
+    crate::steady::steady("work-history-steady", "history", list).into_any_element()
 }
 
 /// The project's tree. It shares the folders' open state with the Workspace explorer: one tree.
