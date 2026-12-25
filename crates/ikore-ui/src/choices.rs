@@ -307,6 +307,46 @@ impl AppModel {
                 }))
                 .collect();
         }
+        if id == "notes-filter" {
+            let current = self.notes.filter.as_deref();
+            let count = |project: &str| {
+                let of: Vec<_> = self
+                    .notes
+                    .snapshot
+                    .notes
+                    .iter()
+                    .filter(|note| note.project_id == project && !note.archived)
+                    .collect();
+                let new = of.iter().filter(|note| note.is_new).count();
+                let mut words = crate::notes_v4::count(of.len(), "note", "notes");
+                if new > 0 {
+                    words.push_str(&format!(" · {new} new"));
+                }
+                words
+            };
+            return std::iter::once(Choice::new("", "All projects", current.is_none()))
+                .chain(self.projects_sidebar.projects.iter().map(|entry| {
+                    let id = entry.project.id.as_str();
+                    Choice::new(
+                        id,
+                        format!("{} · {}", entry.project.name, count(id)),
+                        current == Some(id),
+                    )
+                }))
+                .collect();
+        }
+        if id == "notes-capture-project" {
+            let current = self.capture_project(cx);
+            return self
+                .projects_sidebar
+                .projects
+                .iter()
+                .map(|entry| {
+                    let id = entry.project.id.as_str();
+                    Choice::new(id, &entry.project.name, current.as_deref() == Some(id))
+                })
+                .collect();
+        }
         if id == "home-filter" {
             let current = self.home_v4.filter.as_deref();
             return std::iter::once(Choice::new("", "All projects", current.is_none()))
@@ -873,6 +913,18 @@ impl AppModel {
         }
         if id == "home-filter" {
             self.filter_home((!value.is_empty()).then(|| value.to_owned()), cx);
+            return;
+        }
+        if id == "notes-filter" {
+            let project = (!value.is_empty()).then(|| value.to_owned());
+            self.notes_action(crate::notes_v4::NotesAction::SetProject(project), cx);
+            return;
+        }
+        if id == "notes-capture-project" {
+            self.notes_action(
+                crate::notes_v4::NotesAction::CaptureInto(value.to_owned()),
+                cx,
+            );
             return;
         }
         if id == "pulsations-branch" {

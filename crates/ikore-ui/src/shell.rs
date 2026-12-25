@@ -306,6 +306,10 @@ impl AppModel {
         if self.end_visit(cx) {
             return true;
         }
+        // Out of the search, a confirmation, the review, a note and the filters of Notes.
+        if self.active_view() == AppView::Notes && self.escape_notes(cx) {
+            return true;
+        }
         // Where the Home left the developer, one step goes back to it (`N238`).
         if self.is_where_home_led() {
             self.dispatch_ui_command(UiCommand::BackToHome, "shell-escape", window, cx);
@@ -926,10 +930,15 @@ fn top_breadcrumb_line(
     } else {
         Vec::new()
     };
-    let has_sub_item = sub_item.is_some() || !crumbs.is_empty();
+    let note_crumb = (active == AppView::Notes)
+        .then(|| crate::notes_v4::crumbs(model))
+        .flatten();
+    let has_sub_item = sub_item.is_some() || !crumbs.is_empty() || note_crumb.is_some();
     let forge = active == AppView::Forge;
     let logs = active == AppView::Logs;
     let workspace = active == AppView::Workspace;
+    // Notes looks at every project too, and is not of a branch.
+    let notes = active == AppView::Notes;
     // The journey a break belongs to, on the way back from its page.
     let outer_forge = forge
         .then(|| crate::forge_v4::view::place_words(model))
@@ -1049,7 +1058,10 @@ fn top_breadcrumb_line(
                 .when(home, |row| {
                     row.child(crate::home_v4::view::project_filter(model, cx))
                 })
-                .when(!companion && !home, |row| {
+                .when(notes, |row| {
+                    row.child(crate::notes_v4::project_chip(model, cx))
+                })
+                .when(!companion && !home && !notes, |row| {
                     row.child(
                         div()
                             .id("topline-project")
@@ -1085,9 +1097,9 @@ fn top_breadcrumb_line(
                         .child(crate::workspace_v4::view_bars::branch_filter(model, cx))
                 })
                 .when_some(
-                    branch_info
-                        .clone()
-                        .filter(|_| !companion && !pulsations && !home && !logs && !workspace),
+                    branch_info.clone().filter(|_| {
+                        !companion && !pulsations && !home && !logs && !workspace && !notes
+                    }),
                     |row, (branch_name, readonly)| {
                         let branch_ink = if readonly {
                             theme::accent()
@@ -1207,6 +1219,13 @@ fn top_breadcrumb_line(
                                     model.zoom_out_pipelines_v4(cx);
                                 }))
                         })
+                        .when(has_sub_item && notes, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(|model, _, _, cx| {
+                                    crate::notes_v4::leave_to_wall(model, cx);
+                                }))
+                        })
                         .when(has_sub_item && logs, |el| {
                             el.cursor_pointer()
                                 .hover(|s| s.text_color(theme::text()))
@@ -1277,6 +1296,23 @@ fn top_breadcrumb_line(
                         )
                 }))
                 .children(crumbs)
+                .children(note_crumb.map(|words| {
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(separator())
+                        .child(
+                            div()
+                                .debug_selector(|| "topline-note".into())
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text())
+                                .child(words),
+                        )
+                }))
                 .when_some(sub_item, |row, item| {
                     row.child(separator()).child(
                         div()
@@ -1318,6 +1354,9 @@ fn top_breadcrumb_line(
                 .when(workspace, |right| {
                     right.child(crate::workspace_v4::search::field(model, cx))
                 })
+                .when(notes, |right| {
+                    right.child(crate::notes_v4::search(model, cx))
+                })
                 .when(
                     !companion
                         && !pulsations
@@ -1325,7 +1364,8 @@ fn top_breadcrumb_line(
                         && !forge
                         && !logs
                         && !observatory
-                        && !workspace,
+                        && !workspace
+                        && !notes,
                     |right| {
                         right.child(crate::widgets::small_icon_button(
                             "topline-search",
@@ -2242,7 +2282,7 @@ fn content_panel(
         AppView::Pulsations => pulsations_screen(model, window, cx),
         AppView::Vault => crate::observatory_v4::view::observatory_screen(model, window, cx),
         AppView::Chat => chat_panel(model, cx),
-        AppView::Notes => crate::notes_view::notes_panel(model, cx),
+        AppView::Notes => crate::notes_v4::notes_screen(model, window, cx),
         AppView::Canvas => crate::canvas_view::canvas_panel(model, cx),
         AppView::Agents => agents_panel(model, window, cx),
         AppView::Learning => crate::learning_view::learning_panel(model, cx),
@@ -2406,6 +2446,10 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                 .when(model.active_view() == AppView::Workspace, |seg| {
                     seg.children(crate::workspace_v4::view::status_left(model))
                 })
+                .when(model.active_view() == AppView::Notes, |seg| {
+                    seg.children(crate::notes_v4::status_segments(model))
+                })
+                .children(crate::notes_v4::voice_segment(model))
                 .when(cli_active > 0, |seg| {
                     seg.child(status_readout(
                         "status-clis",

@@ -121,6 +121,8 @@ pub(crate) enum VisualQaScenario {
     Observatory(crate::observatory_v4::shots::Shot),
     // 4D4: the Workspace, from the tree to every type it reads.
     Workspace(crate::workspace_v4::shots::Shot),
+    // 4D6: Notes, from the wall to the review and the way to the Forge.
+    Notes(crate::notes_v4::shots::Shot),
 }
 
 impl VisualQaScenario {
@@ -218,7 +220,8 @@ impl VisualQaScenario {
                 .map(Self::Logs)
                 .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge))
                 .or_else(|| crate::observatory_v4::shots::Shot::parse(raw).map(Self::Observatory))
-                .or_else(|| crate::workspace_v4::shots::Shot::parse(raw).map(Self::Workspace)),
+                .or_else(|| crate::workspace_v4::shots::Shot::parse(raw).map(Self::Workspace))
+                .or_else(|| crate::notes_v4::shots::Shot::parse(raw).map(Self::Notes)),
         }
     }
 
@@ -309,6 +312,7 @@ impl VisualQaScenario {
             Self::Logs(shot) => shot.id(),
             Self::Observatory(shot) => shot.id(),
             Self::Workspace(shot) => shot.id(),
+            Self::Notes(shot) => shot.id(),
         })
     }
 }
@@ -486,6 +490,7 @@ impl AppModel {
                     | VisualQaScenario::Forge(crate::forge_v4::shots::Shot::Project)
                     | VisualQaScenario::Observatory(crate::observatory_v4::shots::Shot::Project)
                     | VisualQaScenario::Workspace(crate::workspace_v4::shots::Shot::Project)
+                    | VisualQaScenario::Notes(crate::notes_v4::shots::Shot::Real)
             );
             if !real {
                 let core = self.detach_core();
@@ -514,6 +519,7 @@ impl AppModel {
                         VisualQaScenario::Forge(_) => AppView::Forge,
                         VisualQaScenario::Observatory(_) => AppView::Vault,
                         VisualQaScenario::Workspace(_) => AppView::Workspace,
+                        VisualQaScenario::Notes(_) => AppView::Notes,
                         _ => AppView::Agents,
                     },
                     cx,
@@ -557,6 +563,9 @@ impl AppModel {
             if let VisualQaScenario::Observatory(shot) = scenario {
                 self.place_observatory_shot(shot, cx);
             }
+            if let VisualQaScenario::Notes(shot) = scenario {
+                self.place_notes_shot(shot, window, cx);
+            }
         }
         if scenario == VisualQaScenario::HomeProject {
             if !self.home_v4.loaded || self.open_project_id(cx).is_none() {
@@ -574,6 +583,14 @@ impl AppModel {
             }
             if self.active_view() != AppView::Forge {
                 self.select_view(AppView::Forge, cx);
+            }
+        } else if scenario == VisualQaScenario::Notes(crate::notes_v4::shots::Shot::Real) {
+            if self.open_project_id(cx).is_none() || !self.notes.loaded {
+                window.request_animation_frame();
+                return;
+            }
+            if self.active_view() != AppView::Notes {
+                self.select_view(AppView::Notes, cx);
             }
         } else if scenario
             == VisualQaScenario::Observatory(crate::observatory_v4::shots::Shot::Project)
@@ -1072,6 +1089,8 @@ impl AppModel {
             VisualQaScenario::Logs(shot) => self.open_logs_shot(shot, cx),
             VisualQaScenario::Observatory(shot) => self.open_observatory_shot(shot, cx),
             VisualQaScenario::Workspace(shot) => self.open_workspace_shot(shot, cx),
+            VisualQaScenario::Notes(crate::notes_v4::shots::Shot::Real) => {}
+            VisualQaScenario::Notes(shot) => self.open_notes_shot(shot, cx),
             VisualQaScenario::HomeQueue
             | VisualQaScenario::HomeQuestion
             | VisualQaScenario::HomeLoop

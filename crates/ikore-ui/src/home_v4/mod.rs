@@ -763,7 +763,10 @@ impl AppModel {
                 only => used.project_id == *only,
             })
             .collect();
-        let lines = story::tell(&shown, &needs, state.since());
+        let mut lines = story::tell(&shown, &needs, state.since());
+        if let Some(ideas) = self.home_ideas() {
+            lines.insert(0, ideas);
+        }
         let week = story::week(&shown, &usage, now);
         self.home_v4.lines = lines;
         self.home_v4.week = week;
@@ -1147,6 +1150,7 @@ impl AppModel {
         self.mark_seen_on_home(id);
         let go = match aim {
             Aim::Queue(_) | Aim::Nowhere => return,
+            Aim::Ideas => trip::Go::Ideas,
             Aim::Run { project, run } => trip::Go::Run {
                 project,
                 run,
@@ -1156,6 +1160,37 @@ impl AppModel {
             Aim::File { project, path } => trip::Go::File { project, path },
         };
         self.go_from_home(go, &line_key(id), window, cx);
+    }
+
+    /// "3 new ideas wait for your review", of the projects on screen (`R125`).
+    fn home_ideas(&self) -> Option<Line> {
+        let state = &self.home_v4;
+        let new: Vec<_> = self
+            .notes
+            .snapshot
+            .notes
+            .iter()
+            .filter(|note| note.is_new && !note.archived && state.is_shown(&note.project_id))
+            .collect();
+        let first = new.first()?;
+        let one = new.iter().all(|note| note.project_id == first.project_id);
+        let words = if new.len() == 1 {
+            "1 new idea waits for your review".to_owned()
+        } else {
+            format!("{} new ideas wait for your review", new.len())
+        };
+        Some(Line {
+            // Another idea makes it a new line to see.
+            id: format!("ideas:{}", first.id),
+            group: story::Group::Ideas,
+            project: one
+                .then(|| self.note_project_name(&first.project_id))
+                .flatten()
+                .map(|name| (first.project_id.clone(), name)),
+            run: None,
+            words,
+            aim: Aim::Ideas,
+        })
     }
 
     /// What should stop for the developer next.

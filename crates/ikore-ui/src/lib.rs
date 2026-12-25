@@ -75,8 +75,7 @@ mod native_editor;
 mod needs_you;
 #[cfg(test)]
 mod needs_you_core_tests;
-mod notes;
-mod notes_view;
+mod notes_v4;
 mod notifications;
 mod observatory_v4;
 #[cfg(test)]

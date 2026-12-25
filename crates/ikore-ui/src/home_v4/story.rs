@@ -70,6 +70,8 @@ impl Project {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Group {
+    /// The notes nobody opened yet.
+    Ideas,
     Delivered,
     Failed,
     Finished,
@@ -77,11 +79,17 @@ pub(crate) enum Group {
 }
 
 impl Group {
-    pub(crate) const ALL: [Self; 4] =
-        [Self::Delivered, Self::Failed, Self::Finished, Self::Changed];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Ideas,
+        Self::Delivered,
+        Self::Failed,
+        Self::Finished,
+        Self::Changed,
+    ];
 
     pub(crate) fn words(self) -> &'static str {
         match self {
+            Self::Ideas => "Ideas",
             Self::Delivered => "Delivered",
             Self::Failed => "Failed",
             Self::Finished => "Finished",
@@ -93,6 +101,8 @@ impl Group {
 /// Where a line leads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Aim {
+    /// The new notes, one at a time (`R125`).
+    Ideas,
     /// The thing is in the queue of this very screen.
     Queue(String),
     Run {
@@ -113,6 +123,7 @@ impl Aim {
     pub(crate) fn words(&self) -> &'static str {
         match self {
             Self::Queue(_) => "Open in the queue",
+            Self::Ideas => "Review new",
             Self::Run { .. } | Self::Lanes(_) => "Pulsations",
             Self::File { .. } => "Workspace",
             Self::Nowhere => "",

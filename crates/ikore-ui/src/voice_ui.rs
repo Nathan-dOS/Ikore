@@ -41,16 +41,11 @@ impl AppModel {
             .unwrap_or_default();
         if status.dictation != previous {
             match &status.dictation {
-                Dictation::Saved { project_id, .. } => {
-                    let open = self
-                        .workspace
-                        .read(cx)
-                        .project_id
-                        .as_ref()
-                        .is_some_and(|id| id.as_ref() == project_id);
-                    if open {
-                        self.refresh_notes(cx);
-                    }
+                // The wall shows every project: the note enters it wherever it was spoken.
+                Dictation::Saved { note_id, .. } => {
+                    self.notes.spoken = Some(crate::notes_v4::Spoken::Organizing(note_id.clone()));
+                    self.arrived_on_wall(note_id, cx);
+                    self.refresh_notes(cx);
                 }
                 Dictation::Failed(reason) => self.push_header_notice(
                     HeaderNoticeKind::Warning,

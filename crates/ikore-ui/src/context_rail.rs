@@ -112,6 +112,10 @@ pub(crate) fn context_rail(
         ));
     }
 
+    if model.active_view() == AppView::Notes {
+        return Some(frame(model, crate::notes_v4::panel(model, toggle, cx)));
+    }
+
     let shown = crate::pipelines_v4::run_panel::shown_run(model, cx);
     let body = match model.work_panel.tab {
         WorkPanelTab::Execution => match &shown {
