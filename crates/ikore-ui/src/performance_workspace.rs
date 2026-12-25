@@ -1,7 +1,8 @@
 //! The Workspace at the scale of `ADR-039`: more than 12,000 files and a source of 20,000 lines.
 //! The tree under the wheel, the long source with its authorship, the search a letter at a time,
 //! tabs and the way back, a page with a picture and a diagram, an agent writing, another branch
-//! with the panel, and the changes read together.
+//! with the panel, the changes read together, a video that plays, and a PDF and a workbook with words
+//! picked in them.
 
 use gpui::{Context, ListOffset, ScrollStrategy, px};
 
@@ -10,6 +11,7 @@ use crate::workspace_v4::{FileKey, Group, PanelTab, demo, nav::Open};
 
 /// Frames of each act.
 const ACT: u64 = 45;
+const ACTS: u64 = 11;
 const LINES: usize = 20_000;
 const LONG: &str = "bench/long.rs";
 
@@ -26,7 +28,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
     let start = frame.is_multiple_of(ACT);
     let at = (frame % ACT) as usize;
     let part = at as f32 / ACT as f32;
-    match (frame / ACT) % 8 {
+    match (frame / ACT) % ACTS {
         // The tree of every file under the wheel.
         0 => {
             let rows = model.workspace_v4.rows.len();
@@ -50,7 +52,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
         }
         // The search a letter at a time: files, symbols and words.
         2 => {
-            let words = ["frame_0123", "@zoom_to", "#replay"][(frame / ACT / 8) as usize % 3];
+            let words = ["frame_0123", "@zoom_to", "#replay"][(frame / ACT / ACTS) as usize % 3];
             if at.is_multiple_of(4) {
                 let length = (at / 4).min(words.len());
                 let input = model.ws_search_input(cx);
@@ -128,12 +130,38 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
             }
         }
         // The changes read together, and the groups of the box folding.
-        _ => {
+        7 => {
             if start {
                 open(model, FileKey::changes(), cx);
             }
             if at.is_multiple_of(15) {
                 model.ws_toggle_group(Group::MostUsed, cx);
+            }
+        }
+        // A video that plays, with no sound, for two acts.
+        8 => {
+            if start {
+                open(model, FileKey::project("assets/demo/camera-fly.mp4"), cx);
+            }
+            if at == 6 {
+                model.ws_media_louder(-1.0, cx);
+                model.ws_play(cx);
+            }
+        }
+        9 => {}
+        // The pages of a PDF, then the sheets of a workbook with everything in them picked.
+        _ => {
+            if start {
+                open(model, FileKey::project("docs/manual.pdf"), cx);
+            }
+            if at.is_multiple_of(6) && at < 24 {
+                model.ws_pdf_turn(at < 12, cx);
+            }
+            if at == 24 {
+                open(model, FileKey::project("bench/budget.xlsx"), cx);
+            }
+            if at == 32 {
+                model.ws_pick_all(cx);
             }
         }
     }
