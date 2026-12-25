@@ -149,6 +149,8 @@ impl AppModel {
                     Verdict::Keep,
                 ] {
                     self.notes_action(NotesAction::Decide(verdict), cx);
+                    // The next card only takes a decision once this one has left.
+                    self.settle_review(cx);
                 }
             }
             Shot::ReviewDelete => {
@@ -252,6 +254,20 @@ impl AppModel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if shot == Shot::FromHome {
+            // The ideas line is in "Since yesterday", below the fold.
+            let down = self.home_v4.scroll.max_offset().height;
+            self.home_v4
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.0), -down));
+            let line = self
+                .home_v4
+                .lines
+                .iter()
+                .find(|line| line.id.starts_with("ideas:"))
+                .map(|line| line.id.clone());
+            self.pick_on_home(line.map(crate::home_v4::Picked::Line), cx);
+        }
         if shot == Shot::Archived {
             let rows = self.notes.rows.len();
             self.notes.wall.scroll_to(gpui::ListOffset {

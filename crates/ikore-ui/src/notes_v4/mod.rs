@@ -963,14 +963,28 @@ impl AppModel {
                     .and_then(|r| r.leaving)
                     .is_some_and(|(_, at)| at == since);
                 if still {
-                    model.advance_review(cx);
-                    model.apply_verdict(&id, verdict, cx);
+                    model.settle_review(cx);
                 }
             })
             .ok();
         })
         .detach();
         cx.notify();
+    }
+
+    /// Decides the card on its way out and brings the next one.
+    pub(crate) fn settle_review(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = &self.notes.review else {
+            return;
+        };
+        let Some((verdict, _)) = review.leaving else {
+            return;
+        };
+        let Some(id) = review.current().map(str::to_owned) else {
+            return;
+        };
+        self.advance_review(cx);
+        self.apply_verdict(&id, verdict, cx);
     }
 
     fn apply_verdict(&mut self, id: &str, verdict: Verdict, cx: &mut Context<Self>) {

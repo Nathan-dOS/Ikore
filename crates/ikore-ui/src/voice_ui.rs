@@ -24,7 +24,10 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             let status = runtime.spawn_blocking(move || core.voice().status()).await;
             let _ = this.update(cx, |model, cx| {
-                if let Ok(status) = status {
+                // A reading that lands after the core was let go says nothing about the screen.
+                if model.core.is_some()
+                    && let Ok(status) = status
+                {
                     model.apply_voice_status(status, cx);
                 }
             });
