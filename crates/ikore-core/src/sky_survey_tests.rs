@@ -283,6 +283,52 @@ async fn the_sky_of_another_branch_is_read_from_git_without_going_there() {
 }
 
 #[tokio::test]
+async fn a_project_in_a_list_says_how_charted_it_is_and_what_its_branches_changed() {
+    let project = Project::new();
+    let standing = |known: Option<&SkyStanding>, branches: &[&str]| {
+        let branches: Vec<String> = branches.iter().map(|name| (*name).to_owned()).collect();
+        project
+            .core
+            .sky_standing(&project.id, &branches, known)
+            .unwrap()
+    };
+    assert_eq!(standing(None, &[]).coverage, None, "nobody measured it yet");
+
+    project.index();
+    let root = project.root();
+    git(root, &["branch", "same"]);
+    git(root, &["checkout", "-qb", "feat/refunds"]);
+    order(root, "The total of an order has its shipping.");
+    fs::remove_file(root.join("observatory/billing/order-tests.md")).unwrap();
+    // What the app keeps beside a note is not a note, and neither is the code.
+    fs::remove_file(root.join(format!("observatory/.sky/stars/{COVER}.md"))).unwrap();
+    write(root, "src/lib.rs", "pub fn start() {}\npub fn stop() {}\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "docs: say it in other words"]);
+    git(root, &["checkout", "-q", "main"]);
+
+    let own = standing(None, &["feat/refunds", "same", "not-there", "-x"]);
+    assert_eq!(own.coverage, project.survey(None).coverage);
+    assert!(own.coverage.is_some());
+    assert_eq!(
+        own.branches,
+        BTreeMap::from([("feat/refunds".to_owned(), 2), ("same".to_owned(), 0)]),
+        "a branch Git does not know says nothing"
+    );
+
+    // The same generation is not read twice: what was known of it stays.
+    let known = SkyStanding {
+        coverage: Some(0.123),
+        ..own
+    };
+    assert_eq!(standing(Some(&known), &[]).coverage, Some(0.123));
+
+    // Just after a checkout nobody measured the new branch, whatever was known of the other.
+    git(root, &["checkout", "-q", "-b", "fresh"]);
+    assert_eq!(standing(Some(&known), &[]).coverage, None);
+}
+
+#[tokio::test]
 async fn a_note_says_its_sections_its_literals_who_wrote_it_and_when() {
     let project = Project::new();
     let record = project

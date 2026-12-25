@@ -17,8 +17,8 @@ use ikore_core::persistence_service::{
     LogRunStatus, OnboardingChoice, ProjectChargeView, SkyMark, SkyReader,
 };
 use ikore_core::sky_survey::{
-    CodeExcerpt, NoteChange, NoteCommit, NoteRecord, SkySurvey, SurveyFolder, SurveyLine,
-    SurveyNote, SurveySource, SurveyStar,
+    CodeExcerpt, NoteChange, NoteCommit, NoteRecord, SkyStanding, SkySurvey, SurveyFolder,
+    SurveyLine, SurveyNote, SurveySource, SurveyStar,
 };
 use ikore_core::sky_ui::SkyStarState;
 
@@ -1125,6 +1125,20 @@ impl Demo {
         Some(read(known))
     }
 
+    /// How a project stands in the list of projects.
+    pub(crate) fn standing(&self, project: &str, branches: &[String]) -> Option<SkyStanding> {
+        let world = Self::world(project)?;
+        self.with_survey(project, |survey| {
+            let changed = |branch: &String| {
+                let there = on_branch(world, survey.clone(), branch);
+                let differ = |note: &&SurveyNote| note.change != NoteChange::Same;
+                let notes = there.notes.iter().filter(differ).count() as u32;
+                (branch.clone(), notes + there.gone)
+            };
+            SkyStanding::of(survey.coverage, branches.iter().map(changed).collect())
+        })
+    }
+
     fn sessions(&self, survey: &SkySurvey, now: Ms) -> Vec<SkyReader> {
         let mut all: Vec<SkyReader> = READS
             .iter()
@@ -1550,6 +1564,20 @@ impl ObservatoryBackend for DemoBackend {
                 Err("The index of this project is held by another window of the app.".into())
             }),
         }
+    }
+
+    fn standing(
+        &self,
+        project: String,
+        branches: Vec<String>,
+        _: Option<SkyStanding>,
+    ) -> Reply<SkyStanding> {
+        if project != PROJECT {
+            // The folder of the project is not there any more.
+            return Box::pin(async { Err("The project could not be read.".into()) });
+        }
+        let changed = branches.into_iter().map(|branch| (branch, 1)).collect();
+        done(SkyStanding::of(Some(0.314), changed))
     }
 
     fn reading(&self, _: String, _: String) -> Reply<Vec<SkyReader>> {
