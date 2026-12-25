@@ -13,6 +13,8 @@ use gpui::{
     VisualTestContext, point, px, size,
 };
 
+use ikore_core::sky_survey::NoteChange;
+
 use crate::app_model::{AppModel, AppView};
 use crate::motion::MotionTestGuard;
 use crate::observatory_v4::charge::Stage;
@@ -359,6 +361,136 @@ fn from_the_block_of_an_agent_to_what_it_read_and_back(cx: &mut TestAppContext) 
         assert_eq!(model.active_view(), AppView::Agents);
         assert!(model.observatory_v4.visit.is_none());
         assert!(model.observatory_v4.reading.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_question_about_a_note_begins_with_the_note_and_is_not_sent(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Note, 1440.0, 900.0);
+    let (title, path) = sky(&model, visual, |state| {
+        let galaxy = state.galaxy.clone().unwrap();
+        let note = &galaxy.notes[state.open_note().unwrap()];
+        (note.title.clone(), note.path.clone())
+    });
+    click(&model, visual, "sky-note-ask");
+    model.read_with(visual, |model, _| {
+        // Without a model to answer it, the app goes to where one is chosen, and keeps no
+        // message for a conversation about something else.
+        assert_eq!(model.active_view(), AppView::Chat);
+        assert!(model.companion_dock.pending_text.is_none());
+    });
+    let about = sky(&model, visual, |state| {
+        let galaxy = state.galaxy.clone().unwrap();
+        let note = galaxy.notes.iter().find(|note| note.path == path).unwrap();
+        crate::observatory_v4::nav::about_note(&galaxy.name, note)
+    });
+    assert!(about.contains(&title) && about.contains(&format!("observatory/{path}")));
+    assert!(about.ends_with(":\n\n"), "the question goes under it");
+}
+
+#[gpui::test]
+fn the_list_of_projects_says_how_charted_each_one_is(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        model.projects_sidebar.open = true;
+        cx.notify();
+    });
+    settle(&model, visual);
+    for project in [PROJECT, STORE, "proj-docs"] {
+        assert!(there(visual, format!("sidebar-sky:{project}")), "{project}");
+    }
+    let (own, there_too) = sky(&model, visual, |state| {
+        (
+            state.charted_of(PROJECT),
+            state.galaxy.as_ref().unwrap().charted(),
+        )
+    });
+    assert!(own.is_some());
+    assert_eq!(own, there_too, "the list and the panel say the same");
+    let words = |visual: &VisualTestContext, branch: &str| {
+        sky(&model, visual, |state| state.branch_words(PROJECT, branch))
+    };
+    let told = words(visual, ZOOM);
+    assert_eq!(
+        words(visual, "fix/quota-retry").as_deref(),
+        Some("same notes")
+    );
+    assert_eq!(words(visual, "nobody-knows"), None);
+
+    // Looking at another branch, which nobody measured, takes nothing from the project.
+    click(&model, visual, format!("sidebar-branch:{PROJECT}:{ZOOM}"));
+    assert!(sky(&model, visual, |state| state.branch.is_some()));
+    assert_eq!(
+        sky(&model, visual, |state| state.charted_of(PROJECT)),
+        there_too
+    );
+    // And the list counted what that Sky marks.
+    let marked = sky(&model, visual, |state| {
+        let galaxy = state.galaxy.as_ref().unwrap();
+        let differ = |note: &&crate::observatory_v4::chart::Note| note.change != NoteChange::Same;
+        galaxy.notes.iter().filter(differ).count() + galaxy.gone
+    });
+    assert!(marked > 0);
+    assert_eq!(told, Some(format!("{marked} notes changed")));
+}
+
+#[gpui::test]
+fn the_list_is_read_from_the_core_and_again_when_it_changes(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Empty, 1440.0, 900.0);
+    assert!(sky(&model, visual, |state| state.demo.is_none()));
+    let words = |visual: &VisualTestContext, project: &str, branch: Option<&str>| {
+        model.read_with(visual, |model, _| model.sky_words_of_list(project, branch))
+    };
+    assert_eq!(
+        words(visual, PROJECT, None),
+        None,
+        "nobody asks for a list that is not on screen"
+    );
+    model.update(visual, |model, cx| {
+        let backend = DemoBackend::new(Loading::Ready, false).charted(0.314);
+        model.observatory_v4.backend = Some(Arc::new(backend));
+        model.projects_sidebar.open = true;
+        cx.notify();
+    });
+    settle(&model, visual);
+    assert_eq!(words(visual, PROJECT, None).as_deref(), Some("31%"));
+    assert_eq!(
+        words(visual, PROJECT, Some(ZOOM)).as_deref(),
+        Some("1 note changed")
+    );
+    // One that could not be read says nothing, and takes nothing from the others.
+    assert_eq!(words(visual, STORE, None), None);
+
+    model.update(visual, |model, cx| {
+        let branches = model
+            .projects_sidebar
+            .branches_by_project
+            .get_mut(PROJECT)
+            .unwrap();
+        let mut other = branches.last().unwrap().clone();
+        other.name = "feat/just-made".into();
+        branches.push(other);
+        cx.notify();
+    });
+    settle(&model, visual);
+    assert_eq!(
+        words(visual, PROJECT, Some("feat/just-made")).as_deref(),
+        Some("1 note changed")
+    );
+}
+
+#[gpui::test]
+fn the_other_screens_keep_their_own_words_in_the_list(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        model.projects_sidebar.open = true;
+        model.show_view_for_benchmark(AppView::Logs, cx);
+    });
+    settle(&model, visual);
+    assert!(there(visual, format!("sidebar-project:{PROJECT}")));
+    model.read_with(visual, |model, _| {
+        assert_eq!(model.sky_words_of_list(PROJECT, Some(ZOOM)), None);
     });
 }
 

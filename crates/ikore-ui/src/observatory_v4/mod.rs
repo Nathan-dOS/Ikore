@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Entity, Pixels, RenderImage, ScrollHandle, Subscription, Task, Window};
-use ikore_core::sky_survey::{CodeExcerpt, NoteChange, NoteRecord, SurveyStar};
+use ikore_core::sky_survey::{CodeExcerpt, NoteChange, NoteRecord, SkyStanding, SurveyStar};
 
 use self::chart::{Figure, Galaxy, Kind, Reader, RegionId};
 use self::flight::{Camera, Pilot};
@@ -249,6 +249,11 @@ pub(crate) struct ObservatoryV4 {
     loaded_at: Option<Instant>,
     /// Known galaxies, to travel without waiting.
     known: HashMap<String, Arc<Galaxy>>,
+    /// How each project of the list stands, and what was asked to know it.
+    standings: HashMap<String, SkyStanding>,
+    standings_of: Vec<(String, Vec<String>)>,
+    standings_at: Option<Instant>,
+    standings_task: Option<Task<()>>,
     pub(crate) backdrop: Option<Backdrop>,
     backdrop_task: Option<Task<()>>,
     /// The pictures the renderer keeps. One that no galaxy has any more is taken from it: GPUI
@@ -339,6 +344,10 @@ impl Default for ObservatoryV4 {
             readers_task: None,
             loaded_at: None,
             known: HashMap::new(),
+            standings: HashMap::new(),
+            standings_of: Vec::new(),
+            standings_at: None,
+            standings_task: None,
             backdrop: None,
             backdrop_task: None,
             painted: Vec::new(),
@@ -440,6 +449,29 @@ impl ObservatoryV4 {
             .filter(|(id, _)| *id == note.id)
             .and_then(|(_, record)| record.words.get(&star.id))
             .map_or(star.text.as_str(), String::as_str)
+    }
+
+    /// How much of a project has Stars, on its own branch. The Sky on screen says the same as the
+    /// panel beside it; the one of another branch is not the one of the project.
+    pub(crate) fn charted_of(&self, project: &str) -> Option<String> {
+        self.galaxy
+            .as_ref()
+            .filter(|galaxy| galaxy.project == project && self.branch.is_none())
+            .and_then(|galaxy| galaxy.charted())
+            .or_else(|| {
+                let part = self.standings.get(project)?.coverage?;
+                Some(chart::percent(part as f32))
+            })
+    }
+
+    /// What another branch of a project has of its own.
+    pub(crate) fn branch_words(&self, project: &str, branch: &str) -> Option<String> {
+        let notes = *self.standings.get(project)?.branches.get(branch)?;
+        Some(if notes == 0 {
+            "same notes".to_owned()
+        } else {
+            charge::counted(notes as usize, "note changed", "notes changed")
+        })
     }
 
     pub(crate) fn reader(&self) -> Option<&Reader> {

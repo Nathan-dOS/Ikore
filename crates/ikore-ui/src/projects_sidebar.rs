@@ -495,6 +495,8 @@ pub(crate) fn projects_sidebar(
         .as_ref()
         .map(|f| f.panel.clone());
     let branches_map = model.projects_sidebar.branches_by_project.clone();
+    // The Observatory compares the notes of a branch, not its pipelines (`N187`).
+    let on_sky = model.active_view() == AppView::Vault;
 
     let mut ordered_by_scope: HashMap<String, Vec<String>> = HashMap::new();
     for entry in &projects {
@@ -550,7 +552,13 @@ pub(crate) fn projects_sidebar(
             })
             .flex()
             .flex_col()
-            .child(project_row(entry, is_open, unfolded, cx));
+            .child(project_row(
+                entry,
+                is_open,
+                unfolded,
+                model.sky_words_of_list(project_id, None),
+                cx,
+            ));
         if unfolded {
             let ordered = ordered_by_scope
                 .get(project_id)
@@ -586,9 +594,15 @@ pub(crate) fn projects_sidebar(
                 let inspected =
                     is_open && inspected_branch.as_deref() == Some(branch.name.as_str());
                 if named {
+                    let note = if on_sky {
+                        model.sky_words_of_list(project_id, Some(&branch.name))
+                    } else {
+                        branch.note.clone()
+                    };
                     block = block.child(branch_row(
                         project_id,
                         branch,
+                        note,
                         is_open,
                         branch_open,
                         inspected,
@@ -711,6 +725,7 @@ fn more_runs(key: String, hidden: usize, all: bool, cx: &mut Context<AppModel>) 
 fn branch_row(
     project_id: &str,
     branch: &SidebarBranchEntry,
+    note: Option<String>,
     is_open_project: bool,
     unfolded: bool,
     is_inspected_readonly: bool,
@@ -809,7 +824,7 @@ fn branch_row(
             let note = if is_inspected_readonly {
                 "read-only".to_owned()
             } else {
-                branch.note.clone().unwrap_or_default()
+                note.unwrap_or_default()
             };
             row.when(!note.is_empty(), |row| {
                 row.child(
@@ -830,9 +845,11 @@ fn project_row(
     entry: &ProjectSessions,
     open_project: bool,
     unfolded: bool,
+    charted: Option<String>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let id = entry.project.id.clone();
+    let sky_id = format!("sidebar-sky:{id}");
     let selector = format!("sidebar-project:{id}");
     let toggle_id = id.clone();
     let path = entry.project.workspace_path.clone();
@@ -918,6 +935,21 @@ fn project_row(
                 })
                 .child(entry.project.name.clone()),
         )
+        .when_some(charted, |row, charted| {
+            row.child(
+                div()
+                    .id(SharedString::from(sky_id.clone()))
+                    .debug_selector(move || sky_id.clone())
+                    .flex_shrink_0()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.0))
+                    .text_color(theme::text_muted())
+                    .tooltip(crate::widgets::text_tooltip(format!(
+                        "{charted} of the code has Stars in the Sky"
+                    )))
+                    .child(format!("Sky {charted}")),
+            )
+        })
         .when(needs > 0, |row| {
             row.child(
                 div()

@@ -439,6 +439,12 @@ checkout; what nobody checked against the code is `unverified`. What each agent
 read ([sky_reading](../crates/ikore-core/src/orchestration/sky_reading.rs)) comes
 from the answers the host already keeps, so there is no new table.
 
+The project list asks for less: how charted each project is and how many notes
+its other branches changed (`sky_standing`, in the same file). The coverage comes
+from the generation the index already has, never twice from the same one, and the
+notes from a `git diff` over `observatory/`. The screen asks only while the list
+is open, when it changes and once a minute.
+
 The regions ([land](../crates/ikore-ui/src/observatory_v4/land.rs)) are a power
 diagram over a treemap of the folders, made away from the thread that draws and
 kept per developer as a preference, so a new folder never moves the others. The

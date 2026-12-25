@@ -273,3 +273,14 @@ fn a_reading_that_is_gone_is_let_go() {
         "its places were of the Sky that left"
     );
 }
+
+#[test]
+fn the_row_of_a_project_never_takes_the_numbers_of_another_branch() {
+    let mut state = ObservatoryV4::default();
+    state.show(Demo::new(60, NOON).galaxy(PROJECT, None).unwrap());
+    assert!(state.charted_of(PROJECT).is_some());
+    assert_eq!(state.charted_of(STORE), None);
+    // An indexed branch has numbers of its own.
+    state.branch = Some("release".into());
+    assert_eq!(state.charted_of(PROJECT), None);
+}

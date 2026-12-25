@@ -1229,6 +1229,17 @@ fn note_tab(
             )
             .into_any_element(),
         );
+        acts.push(
+            small_btn(
+                "sky-note-ask",
+                "Ask the Companion",
+                ButtonVariant::Ghost,
+                true,
+                cx,
+                |model, _, cx| model.ask_companion_about_note(cx),
+            )
+            .into_any_element(),
+        );
     }
     all.push(
         section("Next step", Vec::new())

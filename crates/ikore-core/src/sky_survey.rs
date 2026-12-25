@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use ikore_sky::coordinates::{CoordinateSpec, CoordinateState};
 use ikore_sky::git_branch::{GitRunner, read_git_objects_batch};
 use ikore_sky::index::{
-    GenerationRows, PublicSymbolTable, SkyIndexHandle, active_branch_generations,
-    active_generation_for_branch, open_sky_index, read_generation_rows, read_quarantined_stars,
-    sky_index_artifact_paths,
+    GenerationIdentity, GenerationRows, PublicSymbolTable, SkyIndexHandle,
+    active_branch_generations, active_generation_for_branch, open_sky_index, read_generation_rows,
+    read_quarantined_stars, sky_index_artifact_paths,
 };
 use ikore_sky::observatory::{
     LineType, StarAuthor, StarMetadataRecord, load_observatory_snapshot, parse_star_metadata_file,
@@ -495,12 +495,14 @@ fn compare(
         .count() as u32
 }
 
-/// The files that differ between two revisions, or `None` when Git cannot say.
+/// The files that differ between two revisions, all of them or the ones of a folder, or `None`
+/// when Git cannot say.
 fn files_between(
     git: &dyn GitRunner,
     root: &Path,
     from: &str,
     to: &str,
+    folder: &str,
 ) -> Option<HashSet<String>> {
     let output = git
         .run(
@@ -513,6 +515,8 @@ fn files_between(
                 "--relative",
                 from,
                 to,
+                "--",
+                folder,
             ],
             None,
             true,
@@ -573,7 +577,87 @@ fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
     path.starts_with(&root).then_some(path)
 }
 
+/// How the Sky of a project stands in a list of projects.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SkyStanding {
+    /// The generation `coverage` was taken from: the same one is not read twice.
+    generation: Option<GenerationIdentity>,
+    /// How much of the public code has a verified Star, when this branch was measured.
+    pub coverage: Option<f64>,
+    /// How many notes differ on each of the other branches that Git knows.
+    pub branches: BTreeMap<String, u32>,
+}
+
+impl SkyStanding {
+    /// One that was not read from a project, for what stands in the place of the core.
+    pub fn of(coverage: Option<f64>, branches: BTreeMap<String, u32>) -> Self {
+        Self {
+            generation: None,
+            coverage,
+            branches,
+        }
+    }
+}
+
+/// Whether a file of the project is a note, and not what the app keeps beside the notes.
+fn is_note(path: &str) -> bool {
+    path.starts_with("observatory/") && !path.starts_with("observatory/.") && path.ends_with(".md")
+}
+
 impl AppCore {
+    /// How charted a project is and how many notes each of `branches` changed, without reading
+    /// its Sky. `known` is what was read before.
+    pub fn sky_standing(
+        &self,
+        project_id: &str,
+        branches: &[String],
+        known: Option<&SkyStanding>,
+    ) -> Result<SkyStanding, SkyUiError> {
+        let root = self.resolve_sky_project_root(project_id)?;
+        let current = read_git_head_branch_fast(&root);
+        let sky_dir = self.paths().data_dir().join("sky");
+        let measured = sky_index_artifact_paths(&sky_dir, project_id)
+            .is_ok_and(|paths| paths[0].is_file())
+            .then(|| open_sky_index(&sky_dir, project_id).ok())
+            .flatten()
+            .and_then(|handle| {
+                let branch = current.as_deref().unwrap_or("HEAD");
+                let generation = active_generation_for_branch(&handle, branch)
+                    .ok()
+                    .flatten()?;
+                Some((handle, generation))
+            });
+        let mut standing = SkyStanding::default();
+        if let Some((handle, generation)) = measured {
+            let same = known.filter(|known| known.generation.as_ref() == Some(&generation));
+            standing.coverage = match same {
+                Some(known) => known.coverage,
+                None => read_generation_rows(&handle, &generation)
+                    .ok()
+                    .and_then(|rows| coverage_report_for_generation(&rows).overall),
+            };
+            standing.generation = Some(generation);
+        }
+        let Some(current) = current.filter(|_| !branches.is_empty()) else {
+            return Ok(standing);
+        };
+        let sky = sky_app(self.persistence().database_path());
+        let Ok(git) = sky.shared_git_runner() else {
+            return Ok(standing);
+        };
+        if let Some(own) = revision_of(git, &root, &current) {
+            for branch in branches {
+                let changed = revision_of(git, &root, branch)
+                    .and_then(|tip| files_between(git, &root, &own, &tip, "observatory"));
+                if let Some(files) = changed {
+                    let notes = files.iter().filter(|path| is_note(path)).count();
+                    standing.branches.insert(branch.clone(), notes as u32);
+                }
+            }
+        }
+        Ok(standing)
+    }
+
     /// The Sky of a project on its current branch, or on `branch` to look at it without going
     /// there.
     pub fn sky_survey(
@@ -669,7 +753,7 @@ impl AppCore {
                 there.coverage = None;
                 (there.notes, there.lines) = notes_of_git(git, &root, &tip)?;
                 head.as_deref()
-                    .and_then(|head| files_between(git, &root, head, &tip))
+                    .and_then(|head| files_between(git, &root, head, &tip, "."))
             }
         };
         there.gone = compare(&mut there.notes, &survey.notes, moved.as_ref());

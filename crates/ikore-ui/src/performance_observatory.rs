@@ -21,7 +21,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
             probe.keep_core(core);
         }
         crate::visual_qa::seed_offline_shell_fixture(model, cx);
-        model.projects_sidebar.open = false;
+        model.projects_sidebar.open = true;
         model.set_context_rail_collapsed(false, cx);
         model.seed_observatory_demo(MANY_NOTES, Loading::Stars, cx);
         // What is drawn is measured, and not how a galaxy is made: that happens off this thread.

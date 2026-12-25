@@ -33,6 +33,8 @@ const REACH: Ms = 14 * DAY;
 /// How old what is on screen may get, with an agent at work and without.
 const STALE_LIVE: Duration = Duration::from_secs(4);
 const STALE_QUIET: Duration = Duration::from_secs(45);
+/// The same for how the projects of the list stand.
+const STALE_LIST: Duration = Duration::from_secs(60);
 /// What another screen asked for is no longer waited for after this.
 const WANTED_FOR: Duration = Duration::from_secs(12);
 /// How long the name of the agent flies to the way back (`R20`).
@@ -47,6 +49,21 @@ const KNOWN: usize = 6;
 /// Where the places of a project are kept for the developer (`N182`).
 fn plan_key(project: &str) -> String {
     format!("ui.observatory.sky:{project}")
+}
+
+/// How a question to the Companion about a note begins: what it is, where it is and what it
+/// needs, so the answer is about it.
+pub(crate) fn about_note(project: &str, note: &super::chart::Note) -> String {
+    let mut about = format!(
+        "About the note \"{}\" of {project} (observatory/{})",
+        note.title, note.path
+    );
+    if note.needs() > 0 {
+        let stars = super::charge::counted(note.needs(), "Star", "Stars");
+        about.push_str(&format!(", with {stars} to repair"));
+    }
+    about.push_str(":\n\n");
+    about
 }
 
 /// Since when the reads of the agents count.
@@ -888,6 +905,82 @@ impl AppModel {
         }));
     }
 
+    /// Reads how the projects of the list stand, off the thread that draws: when the list is not
+    /// the one that was asked about, and now and then.
+    fn read_sky_standings(&mut self, at: Instant, cx: &mut Context<Self>) {
+        let sidebar = &self.projects_sidebar;
+        let state = &mut self.observatory_v4;
+        if !sidebar.open || state.standings_task.is_some() {
+            return;
+        }
+        let asked: Vec<(String, Vec<String>)> = sidebar
+            .projects
+            .iter()
+            .map(|entry| {
+                let id = entry.project.id.clone();
+                let others = sidebar.branches_by_project.get(&id).into_iter().flatten();
+                let others = others
+                    .filter(|branch| !branch.active)
+                    .map(|branch| branch.name.clone())
+                    .collect();
+                (id, others)
+            })
+            .collect();
+        let recent = state
+            .standings_at
+            .is_some_and(|read| at.saturating_duration_since(read) < STALE_LIST);
+        if asked == state.standings_of && (recent || state.demo.is_some()) {
+            return;
+        }
+        state.standings_at = Some(at);
+        state.standings_of = asked.clone();
+        if let Some(demo) = &state.demo {
+            state.standings = asked
+                .into_iter()
+                .filter_map(|(id, branches)| {
+                    let standing = demo.standing(&id, &branches)?;
+                    Some((id, standing))
+                })
+                .collect();
+            return;
+        }
+        let Some(backend) = state.backend.clone() else {
+            return;
+        };
+        let known = state.standings.clone();
+        state.standings_task = Some(cx.spawn(async move |this, cx| {
+            let mut standings = HashMap::new();
+            for (id, branches) in asked {
+                let before = known.get(&id).cloned();
+                // A project whose folder is gone says nothing, and the others are still read.
+                if let Ok(standing) = backend.standing(id.clone(), branches, before).await {
+                    standings.insert(id, standing);
+                }
+            }
+            this.update(cx, |model, cx| {
+                let state = &mut model.observatory_v4;
+                state.standings_task = None;
+                if state.standings != standings {
+                    state.standings = standings;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The words of the Observatory for a project of the list, or for one of its branches. The
+    /// other screens have their own.
+    pub(crate) fn sky_words_of_list(&self, project: &str, branch: Option<&str>) -> Option<String> {
+        if self.active_view() != AppView::Vault {
+            return None;
+        }
+        match branch {
+            Some(branch) => self.observatory_v4.branch_words(project, branch),
+            None => self.observatory_v4.charted_of(project),
+        }
+    }
+
     /// Reads what the agents read again. The notes are not: the app is told when they change.
     fn refresh_sky_readers(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.observatory_v4;
@@ -1042,6 +1135,7 @@ impl AppModel {
             self.refresh_sky_readers(cx);
         }
         self.follow_charge(at, cx);
+        self.read_sky_standings(at, cx);
         if more {
             window.request_animation_frame();
         } else {
@@ -1705,6 +1799,22 @@ impl AppModel {
         };
         self.select_view(AppView::Workspace, cx);
         self.open_sky_constellation_file(path, Vec::new(), cx);
+    }
+
+    /// "Ask the Companion" on a note: a conversation opens with the note written in the message,
+    /// ready for the question (`N134`). Nothing is sent.
+    pub(crate) fn ask_companion_about_note(&mut self, cx: &mut Context<Self>) {
+        let state = &self.observatory_v4;
+        let Some(about) = state
+            .galaxy
+            .as_ref()
+            .zip(state.open_note())
+            .map(|(galaxy, note)| about_note(&galaxy.name, &galaxy.notes[note]))
+        else {
+            return;
+        };
+        self.companion_dock.pending_text = Some(about);
+        self.new_companion_chat(cx);
     }
 
     /// The execution chosen, on the canvas of its pipeline.

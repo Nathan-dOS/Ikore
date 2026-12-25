@@ -12,7 +12,7 @@ use ikore_core::persistence_service::{
     ChargeStartOutcome, ChartStart, LogsQuery, OnboardingChoice, PersistenceServiceError,
     ProjectChargeView, SkyReader,
 };
-use ikore_core::sky_survey::{CodeExcerpt, NoteRecord, SkySurvey};
+use ikore_core::sky_survey::{CodeExcerpt, NoteRecord, SkyStanding, SkySurvey};
 use ikore_core::sky_ui::SkyUiError;
 
 pub(crate) type Reply<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'static>>;
@@ -42,6 +42,13 @@ pub(crate) struct ChargeReading {
 
 pub(crate) trait ObservatoryBackend: Send + Sync {
     fn survey(&self, project: String, branch: Option<String>) -> Reply<SkySurvey>;
+    /// How charted a project is and how many notes its other branches changed.
+    fn standing(
+        &self,
+        project: String,
+        branches: Vec<String>,
+        known: Option<SkyStanding>,
+    ) -> Reply<SkyStanding>;
     /// What the agents read since a moment (RFC 3339).
     fn reading(&self, project: String, since: String) -> Reply<Vec<SkyReader>>;
     fn record(&self, project: String, note: String, branch: Option<String>) -> Reply<NoteRecord>;
@@ -106,6 +113,18 @@ fn sky(error: SkyUiError) -> String {
 impl ObservatoryBackend for CoreObservatoryBackend {
     fn survey(&self, project: String, branch: Option<String>) -> Reply<SkySurvey> {
         self.run(move |core| core.sky_survey(&project, branch.as_deref()).map_err(sky))
+    }
+
+    fn standing(
+        &self,
+        project: String,
+        branches: Vec<String>,
+        known: Option<SkyStanding>,
+    ) -> Reply<SkyStanding> {
+        self.run(move |core| {
+            core.sky_standing(&project, &branches, known.as_ref())
+                .map_err(sky)
+        })
     }
 
     fn reading(&self, project: String, since: String) -> Reply<Vec<SkyReader>> {
