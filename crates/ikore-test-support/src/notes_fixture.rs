@@ -25,13 +25,18 @@ pub fn refuse_models(harness: &CoreTestHarness, project: &str) {
 
 /// A new, organized note.
 pub fn ready_note(harness: &CoreTestHarness, project: &str, id: &str, title: &str) {
-    database(harness)
-        .execute(
-            "INSERT INTO companion_notes(id,project_id,capture_request_id,revision,status,source_type,
-                 raw_input,title,summary,content_markdown,tags_json,output_language,created_at,updated_at,is_new)
-             VALUES(?1,?2,?1,2,'ready','text','the checkout calls v1',?3,'Two calls use v1.',
-                    '- Change them first','[\"bug\"]','en','2026-12-24T18:00:00Z','2026-12-24T18:00:00Z',1)",
-            params![id, project, title],
-        )
-        .expect("fixture note");
+    let db = database(harness);
+    db.execute(
+        "INSERT INTO companion_notes(id,project_id,capture_request_id,revision,status,source_type,
+             raw_input,title,summary,content_markdown,tags_json,output_language,created_at,updated_at)
+         VALUES(?1,?2,?1,2,'ready','text','the checkout calls v1',?3,'Two calls use v1.',
+                '- Change them first','[\"bug\"]','en','2026-12-24T18:00:00Z','2026-12-24T18:00:00Z')",
+        params![id, project, title],
+    )
+    .expect("fixture note");
+    db.execute(
+        "INSERT INTO companion_note_marks(note_id,is_new) VALUES(?1,1)",
+        [id],
+    )
+    .expect("fixture mark");
 }

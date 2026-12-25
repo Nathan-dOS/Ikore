@@ -588,3 +588,18 @@ over its quota limit; the stored choice of the conversation does not change.
 Start with the [design summaries](adr/README.md), [test guide](testing.md) and
 [dated validation reports](../quality/README.md). The reports distinguish
 implemented behavior, executed checks and remaining work.
+
+## The Notes notebook
+
+`Notes` keeps the developer's loose ideas. The core
+([companion_notes](../crates/ikore-core/src/companion_notes/mod.rs)) stores a capture,
+with secrets redacted, before the Notes Scribe is asked anything; the Scribe has no tools and
+changes only the note it was given. What the screen adds lives beside the notes, in
+`companion_note_marks` (new, pinned, archived) and `companion_note_versions` (the version an
+adjustment replaced, for Undo), so no existing table changed. Marks do not move a note's
+revision, and each command publishes `AppEvent::Notes`.
+
+The screen ([notes_v4](../crates/ikore-ui/src/notes_v4/mod.rs)) reads the newest notes of every
+project; the wall is a virtual list of rows of cards, as many columns as the width takes. Commands
+asked while another is on its way wait in a queue. "Start a feature" opens the note's project and
+the Forge's creation journey with the note's text unsent: the Scribe never creates features.
