@@ -456,6 +456,21 @@ Sky uses any more is given back to the renderer, which never frees one by itself
 what the core decides: the count, the sample, the measure and the layers. It
 starts nothing without a click.
 
+The Sky has no outline: its dust, its light and the borders of its regions thin
+out from inside the edge to a little past it, so the picture of the light is
+larger than the Sky (`AROUND`). What is about the edge has dice of its own, and
+never changes the middle.
+
+## Columns that hold still
+
+A panel shows work that goes on, and a line that comes in above what the
+developer looks at would push it away. [steady](../crates/ikore-ui/src/steady.rs)
+wraps a scrolled column: `mark` says where a section or a row is, and before the
+column is drawn it scrolls by as much as the content moved under the pointer, or
+under where the pointer was last. `page` says what the column shows, so another
+subject still begins at its top. A new panel or list that changes by itself uses
+it; a virtual list tells what changed with `splice`, never `reset`.
+
 ## The front page of every project
 
 The app opens on the Home. The core reads it at once for every project that is
