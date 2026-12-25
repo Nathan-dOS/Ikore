@@ -673,6 +673,56 @@ fn what_the_demonstration_saves_is_read_back(cx: &mut TestAppContext) {
     });
 }
 
+/// Find goes round the matches, replace takes one and all takes the rest in one undo.
+#[gpui::test]
+fn words_are_found_and_replaced_in_the_editor(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    model.update_in(visual, |m, window, cx| m.ws_start_edit(window, cx));
+    visual.run_until_parked();
+    model.update_in(visual, |m, window, cx| m.ws_open_find(false, window, cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("ws-find-line").is_some());
+    let (editor, words, with) = model.read_with(visual, |m, _| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        let find = editing.find.as_ref().expect("find");
+        (
+            editing.editor.clone(),
+            find.words.clone(),
+            find.with.clone(),
+        )
+    });
+    words.update(visual, |input, cx| input.set_value("ikore", cx));
+    with.update(visual, |input, cx| input.set_value("Hearth", cx));
+    visual.run_until_parked();
+    let count = |editor: &crate::NativeEditor, word: &str| editor.buffer.find(word).len();
+    let (all, first) = editor.read_with(visual, |editor, _| {
+        (count(editor, "ikore"), editor.buffer.selected_chars())
+    });
+    assert!(all > 2);
+    assert_eq!(first.len(), 5);
+    model.update(visual, |m, cx| m.ws_find_step(true, cx));
+    model.update(visual, |m, cx| m.ws_find_step(false, cx));
+    assert_eq!(
+        editor.read_with(visual, |editor, _| editor.buffer.selected_chars()),
+        first
+    );
+    model.update(visual, |m, cx| m.ws_replace_one(cx));
+    editor.read_with(visual, |editor, _| {
+        assert_eq!(count(editor, "ikore"), all - 1);
+        assert_eq!(count(editor, "Hearth"), 1);
+    });
+    model.update(visual, |m, cx| m.ws_replace_all(cx));
+    editor.read_with(visual, |editor, _| {
+        assert_eq!(count(editor, "ikore"), 0);
+        assert_eq!(count(editor, "Hearth"), all);
+    });
+    model.update_in(visual, |m, window, cx| m.ws_close_find(window, cx));
+    model.read_with(visual, |m, _| {
+        let editing = m.workspace_v4.editing.as_ref().expect("still editing");
+        assert!(editing.find.is_none());
+    });
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {

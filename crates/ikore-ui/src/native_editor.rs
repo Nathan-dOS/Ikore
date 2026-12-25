@@ -207,6 +207,27 @@ impl NativeEditor {
         &self.error_lines
     }
 
+    /// Selects the characters and brings them into view.
+    pub(crate) fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.buffer.select_chars(range);
+        self.reveal_cursor = true;
+        cx.notify();
+    }
+
+    /// Writes `text` over every range as one change.
+    pub(crate) fn replace_ranges(
+        &mut self,
+        ranges: &[Range<usize>],
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_marked_text() || ranges.is_empty() {
+            return;
+        }
+        self.buffer.replace_chars(ranges, text);
+        self.after_edit(cx);
+    }
+
     pub fn edit_generation(&self) -> u64 {
         self.autosave_generation
     }

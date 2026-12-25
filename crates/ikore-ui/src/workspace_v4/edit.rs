@@ -9,12 +9,13 @@ use ikore_editor::highlight::Language;
 use ikore_editor::merge::merge3;
 
 use super::view_bars::{action, edit_block};
-use super::{Editing, FileKey, files};
+use super::{Editing, FileKey, Find, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::session::HeaderNoticeKind;
+use crate::text_input::NativeTextInput;
 use crate::theme;
-use crate::widgets::icon;
+use crate::widgets::{icon, text_tooltip};
 
 impl AppModel {
     pub(crate) fn ws_start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -78,6 +79,7 @@ impl AppModel {
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         gpui::Focusable::focus_handle(editor.read(cx), cx).focus(window);
         self.workspace_v4.editing = Some(Editing {
+            find: None,
             key,
             original: now,
             revision: doc.revision.clone(),
@@ -88,6 +90,146 @@ impl AppModel {
         });
         if let Some(words) = told {
             self.push_header_notice(HeaderNoticeKind::Notice, words, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens find and replace, with what is selected as the words to find.
+    pub(crate) fn ws_open_find(
+        &mut self,
+        replacing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editing) = self.workspace_v4.editing.as_ref() else {
+            return;
+        };
+        let editor = editing.editor.clone();
+        let selected = {
+            let buffer = &editor.read(cx).buffer;
+            let range = buffer.selected_chars();
+            let words: String = buffer
+                .text()
+                .chars()
+                .skip(range.start)
+                .take(range.len())
+                .collect();
+            (!words.is_empty() && !words.contains('\n')).then_some(words)
+        };
+        let (words, with) = match &editing.find {
+            Some(find) => (find.words.clone(), find.with.clone()),
+            None => {
+                let words = cx.new(|cx| NativeTextInput::new("Find", cx).compact());
+                let with = cx.new(|cx| NativeTextInput::new("Replace with", cx).compact());
+                cx.observe(&words, |model, _, cx| model.ws_find_from_here(cx))
+                    .detach();
+                cx.observe(&with, |_, _, cx| cx.notify()).detach();
+                (words, with)
+            }
+        };
+        if let Some(selected) = selected {
+            words.update(cx, |input, cx| input.set_value(selected, cx));
+        }
+        let field = if replacing { &with } else { &words };
+        gpui::Focusable::focus_handle(field.read(cx), cx).focus(window);
+        if let Some(editing) = self.workspace_v4.editing.as_mut() {
+            editing.find = Some(Find { words, with });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn ws_close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.workspace_v4.editing.as_mut() else {
+            return;
+        };
+        editing.find = None;
+        gpui::Focusable::focus_handle(editing.editor.read(cx), cx).focus(window);
+        cx.notify();
+    }
+
+    /// The editor, the words to find and what replaces them.
+    fn ws_finding(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(gpui::Entity<crate::NativeEditor>, String, String)> {
+        let editing = self.workspace_v4.editing.as_ref()?;
+        let find = editing.find.as_ref()?;
+        Some((
+            editing.editor.clone(),
+            find.words.read(cx).value().to_owned(),
+            find.with.read(cx).value().to_owned(),
+        ))
+    }
+
+    /// As the words are typed: the first place at or after the caret.
+    fn ws_find_from_here(&mut self, cx: &mut Context<Self>) {
+        let Some((editor, words, _)) = self.ws_finding(cx) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let found = editor.buffer.find(&words);
+            let start = editor.buffer.selected_chars().start;
+            let next = found.iter().find(|at| at.start >= start).or(found.first());
+            if let Some(next) = next {
+                editor.select_range(next.clone(), cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// The next or the previous place, going round.
+    pub(crate) fn ws_find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((editor, words, _)) = self.ws_finding(cx) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let found = editor.buffer.find(&words);
+            let here = editor.buffer.selected_chars();
+            let next = if forward {
+                found
+                    .iter()
+                    .find(|at| at.start >= here.end)
+                    .or(found.first())
+            } else {
+                found
+                    .iter()
+                    .rev()
+                    .find(|at| at.end <= here.start)
+                    .or(found.last())
+            };
+            if let Some(next) = next {
+                editor.select_range(next.clone(), cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Replaces the place the caret is on and goes to the next one.
+    pub(crate) fn ws_replace_one(&mut self, cx: &mut Context<Self>) {
+        let Some((editor, words, with)) = self.ws_finding(cx) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let here = editor.buffer.selected_chars();
+            if editor.buffer.find(&words).contains(&here) {
+                editor.replace_ranges(&[here], &with, cx);
+            }
+        });
+        self.ws_find_step(true, cx);
+    }
+
+    pub(crate) fn ws_replace_all(&mut self, cx: &mut Context<Self>) {
+        let Some((editor, words, with)) = self.ws_finding(cx) else {
+            return;
+        };
+        let count = editor.update(cx, |editor, cx| {
+            let found = editor.buffer.find(&words);
+            editor.replace_ranges(&found, &with, cx);
+            found.len()
+        });
+        if count > 0 {
+            let places = if count == 1 { "place" } else { "places" };
+            self.set_status_message(format!("{count} {places} replaced"));
         }
         cx.notify();
     }
@@ -333,6 +475,111 @@ impl AppModel {
     }
 }
 
+/// The find and replace line of the editor.
+fn find_line(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
+    let editing = model.workspace_v4.editing.as_ref()?;
+    let find = editing.find.as_ref()?;
+    let editor = editing.editor.read(cx);
+    let words = find.words.read(cx).value().to_owned();
+    let typed = (editing.editor.entity_id(), editor.edit_generation(), &words);
+    let found = model
+        .workspace_v4
+        .memo
+        .get("found", typed, || editor.buffer.find(&words));
+    let here = editor.buffer.selected_chars();
+    let count = match (
+        words.is_empty(),
+        found.iter().position(|at| *at == here),
+        found.len(),
+    ) {
+        (true, ..) => String::new(),
+        (_, _, 0) => "No match".into(),
+        (_, Some(at), all) => format!("{} of {all}", at + 1),
+        (_, None, 1) => "1 match".into(),
+        (_, None, all) => format!("{all} matches"),
+    };
+    let field = |input: &gpui::Entity<NativeTextInput>| {
+        div()
+            .flex_1()
+            .min_w(px(110.0))
+            .max_w(px(220.0))
+            .child(input.clone())
+    };
+    let line = div()
+        .id("ws-find-line")
+        .debug_selector(|| "ws-find-line".into())
+        .flex_shrink_0()
+        .px(px(14.0))
+        .py(px(5.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .border_b_1()
+        .border_color(theme::border())
+        .bg(theme::surface())
+        .capture_key_down(
+            cx.listener(|model, event: &gpui::KeyDownEvent, window, cx| {
+                let replacing = model
+                    .workspace_v4
+                    .editing
+                    .as_ref()
+                    .and_then(|editing| editing.find.as_ref())
+                    .is_some_and(|find| {
+                        gpui::Focusable::focus_handle(find.with.read(cx), cx).is_focused(window)
+                    });
+                match event.keystroke.key.as_str() {
+                    "escape" => model.ws_close_find(window, cx),
+                    "enter" if replacing => model.ws_replace_one(cx),
+                    "enter" => model.ws_find_step(!event.keystroke.modifiers.shift, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }),
+        )
+        .child(field(&find.words))
+        .child(
+            div()
+                .min_w(px(58.0))
+                .text_size(px(12.0))
+                .text_color(theme::text_muted())
+                .child(count),
+        )
+        .child(
+            action("ws-find-previous", Some(Icon::ChevronUp), "", false)
+                .gap(px(0.0))
+                .px(px(6.0))
+                .tooltip(text_tooltip("Previous match"))
+                .on_click(cx.listener(|model, _, _, cx| model.ws_find_step(false, cx))),
+        )
+        .child(
+            action("ws-find-next", Some(Icon::ChevronDown), "", false)
+                .gap(px(0.0))
+                .px(px(6.0))
+                .tooltip(text_tooltip("Next match"))
+                .on_click(cx.listener(|model, _, _, cx| model.ws_find_step(true, cx))),
+        )
+        .child(field(&find.with).ml(px(8.0)))
+        .child(
+            action("ws-replace", None, "Replace", false)
+                .on_click(cx.listener(|model, _, _, cx| model.ws_replace_one(cx))),
+        )
+        .child(
+            action("ws-replace-all", None, "All", false)
+                .tooltip(text_tooltip("Replace every match"))
+                .on_click(cx.listener(|model, _, _, cx| model.ws_replace_all(cx))),
+        )
+        .child(div().flex_1())
+        .child(
+            action("ws-find-close", Some(Icon::X), "", false)
+                .gap(px(0.0))
+                .px(px(6.0))
+                .tooltip(text_tooltip("Close"))
+                .on_click(cx.listener(|model, _, window, cx| model.ws_close_find(window, cx))),
+        );
+    Some(line.into_any_element())
+}
+
 /// The editor in place of the reading.
 pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let Some(editing) = model.workspace_v4.editing.as_ref() else {
@@ -365,8 +612,28 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     "Observatory: in English, Human notes too (ADR-013). Saving checks the \
                      sections, the Stars and the language."
                 } else {
-                    "Simple editing: the raw text, undo and save."
+                    "Simple editing: the raw text, find and replace, undo and save."
                 }),
+        )
+        .child(
+            action(
+                "ws-find",
+                Some(Icon::Search),
+                "Find",
+                editing.find.is_some(),
+            )
+            .on_click(cx.listener(|model, _, window, cx| {
+                if model
+                    .workspace_v4
+                    .editing
+                    .as_ref()
+                    .is_some_and(|editing| editing.find.is_some())
+                {
+                    model.ws_close_find(window, cx);
+                } else {
+                    model.ws_open_find(false, window, cx);
+                }
+            })),
         )
         .child(
             action("ws-discard", None, "Discard", false)
@@ -388,13 +655,24 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .min_h_0()
         .flex()
         .flex_col()
-        .on_key_down(cx.listener(|model, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.modifiers.control && event.keystroke.key == "s" {
-                model.ws_save(cx);
+        .on_key_down(
+            cx.listener(|model, event: &gpui::KeyDownEvent, window, cx| {
+                if !event.keystroke.modifiers.control {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "s" => model.ws_save(cx),
+                    "f" => model.ws_open_find(false, window, cx),
+                    "h" => model.ws_open_find(true, window, cx),
+                    _ => return,
+                }
                 cx.stop_propagation();
-            }
-        }))
+            }),
+        )
         .child(bar);
+    if let Some(line) = find_line(model, cx) {
+        column = column.child(line);
+    }
     if let Some(who) = conflict {
         column = column.child(
             div()
