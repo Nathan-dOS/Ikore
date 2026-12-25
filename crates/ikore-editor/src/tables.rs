@@ -51,9 +51,15 @@ pub fn parse_table(text: &str, delimiter: char, limit: usize) -> Table {
         record.push(field);
         records.push(record);
     }
+    records.truncate(limit + 1);
+    table_of(records)
+}
+
+/// The first record as the head of the others.
+pub fn table_of(records: Vec<Vec<String>>) -> Table {
     let mut records = records.into_iter();
     let head = records.next().unwrap_or_default();
-    let rows: Vec<Vec<String>> = records.take(limit).collect();
+    let rows: Vec<Vec<String>> = records.collect();
     let numbers = (0..head.len())
         .map(|column| {
             let mut filled = rows
@@ -69,6 +75,35 @@ pub fn parse_table(text: &str, delimiter: char, limit: usize) -> Table {
         rows,
         numbers,
     }
+}
+
+/// The rows by one column: numbers as numbers, words without their case, the empty last.
+pub fn sorted(table: &Table, rows: &mut [usize], column: usize, down: bool) {
+    let value = |cell: &str| {
+        cell.trim()
+            .trim_end_matches('%')
+            .replace(',', ".")
+            .parse::<f64>()
+            .unwrap_or(f64::NAN)
+    };
+    let numbers = table.numbers.get(column) == Some(&true);
+    let cell = |row: usize| table.rows[row].get(column).map_or("", String::as_str);
+    rows.sort_by(|&a, &b| {
+        let (a, b) = (cell(a), cell(b));
+        match (a.trim().is_empty(), b.trim().is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => {
+                let order = if numbers {
+                    value(a).total_cmp(&value(b))
+                } else {
+                    a.to_lowercase().cmp(&b.to_lowercase())
+                };
+                if down { order.reverse() } else { order }
+            }
+        }
+    });
 }
 
 fn is_number(cell: &str) -> bool {
@@ -178,6 +213,18 @@ pub fn log_level(line: &str) -> LogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_are_sorted_by_what_a_column_holds() {
+        let table = parse_table("name,ms\nb,10\nA,9.5\nc,\n", ',', 10);
+        let mut rows = vec![0, 1, 2];
+        sorted(&table, &mut rows, 1, false);
+        assert_eq!(rows, [1, 0, 2]);
+        sorted(&table, &mut rows, 1, true);
+        assert_eq!(rows, [0, 1, 2], "the empty stay last");
+        sorted(&table, &mut rows, 0, false);
+        assert_eq!(rows, [1, 0, 2]);
+    }
 
     #[test]
     fn quoted_fields_and_number_columns_are_read() {

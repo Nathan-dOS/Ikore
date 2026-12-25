@@ -11,7 +11,7 @@ use ikore_editor::mermaid::{Diagram, layout};
 use ikore_editor::outline::{Symbol, outline};
 use ikore_editor::rich::{Block, parse_rich};
 use ikore_editor::tables::{EnvLine, Table, parse_env, parse_table};
-use ikore_editor::{archive, tables};
+use ikore_editor::{archive, office, tables};
 
 use super::{FileKey, Mode, Root};
 use crate::icons::Icon;
@@ -25,21 +25,18 @@ const PAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CardKind {
-    Pdf,
     Office,
-    Video,
-    Audio,
     Font,
     Program,
 }
 
+/// Sheets of a workbook, or tables of a database, by name.
+pub(crate) type Sheets = Arc<Vec<(String, Arc<Table>)>>;
+
 impl CardKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Pdf => "PDF",
             Self::Office => "Office document",
-            Self::Video => "Video",
-            Self::Audio => "Audio",
             Self::Font => "Font",
             Self::Program => "Program",
         }
@@ -65,6 +62,15 @@ pub(crate) enum Kind {
     Html,
     Svg,
     Image,
+    Audio,
+    Video,
+    Pdf,
+    /// A Word document, read as a page.
+    Document,
+    Slides,
+    Workbook,
+    Database,
+    Font,
     Zip,
     Card(CardKind),
     Binary,
@@ -90,6 +96,14 @@ impl Kind {
             Self::Html => "html",
             Self::Svg => "svg",
             Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::Pdf => "pdf",
+            Self::Document => "document",
+            Self::Slides => "slides",
+            Self::Workbook => "workbook",
+            Self::Database => "database",
+            Self::Font => "font",
             Self::Zip => "zip",
             Self::Card(_) => "card",
             Self::Binary => "binary",
@@ -120,6 +134,14 @@ impl Kind {
             Self::Html => "HTML",
             Self::Svg => "SVG",
             Self::Image => "Image",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+            Self::Pdf => "PDF",
+            Self::Document => "Word document",
+            Self::Slides => "Presentation",
+            Self::Workbook => "Workbook",
+            Self::Database => "Database",
+            Self::Font => "Font",
             Self::Zip => "ZIP",
             Self::Card(card) => card.label(),
             Self::Binary => "Binary",
@@ -133,10 +155,15 @@ impl Kind {
             Self::Note => Icon::Star,
             Self::Code(_) | Self::Html | Self::Svg => Icon::CodeFile,
             Self::Data(_) | Self::OpenApi(_) | Self::Schema => Icon::Braces,
-            Self::Csv => Icon::TableView,
+            Self::Csv | Self::Workbook => Icon::TableView,
+            Self::Database => Icon::Database,
+            Self::Slides => Icon::Picture,
             Self::Env => Icon::Key,
             Self::Image | Self::Drawing => Icon::Picture,
+            Self::Audio => Icon::Music,
+            Self::Video => Icon::Film,
             Self::Zip => Icon::Package,
+            Self::Font | Self::Card(CardKind::Font) => Icon::Letters,
             Self::Card(CardKind::Program) => Icon::Cpu,
             _ => Icon::FileText,
         }
@@ -174,7 +201,26 @@ impl Kind {
     }
 
     pub(crate) fn editable(self) -> bool {
-        !matches!(self, Self::Image | Self::Zip | Self::Card(_) | Self::Binary)
+        !self.binary()
+    }
+
+    /// Its bytes are not text.
+    pub(crate) fn binary(self) -> bool {
+        matches!(
+            self,
+            Self::Image
+                | Self::Audio
+                | Self::Video
+                | Self::Pdf
+                | Self::Document
+                | Self::Slides
+                | Self::Workbook
+                | Self::Database
+                | Self::Font
+                | Self::Zip
+                | Self::Card(_)
+                | Self::Binary
+        )
     }
 }
 
@@ -306,6 +352,8 @@ pub(crate) struct Doc {
     pub(crate) value: Option<Arc<Value>>,
     pub(crate) broken: Option<DataError>,
     pub(crate) table: Option<Arc<Table>>,
+    pub(crate) sheets: Sheets,
+    pub(crate) font: Option<ikore_editor::font::About>,
     pub(crate) env: Vec<EnvLine>,
     pub(crate) zip: Arc<Vec<archive::Entry>>,
     pub(crate) image: Option<Arc<gpui::Image>>,
@@ -366,15 +414,24 @@ pub(crate) fn kind_of(key: &FileKey, bytes: &[u8]) -> Kind {
         return Kind::Env;
     }
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => return Kind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" => {
+            return Kind::Image;
+        }
         "zip" | "vsix" | "jar" | "nupkg" => return Kind::Zip,
-        "pdf" => return Kind::Card(CardKind::Pdf),
-        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" => {
+        "pdf" => return Kind::Pdf,
+        "docx" | "docm" => return Kind::Document,
+        "pptx" | "pptm" => return Kind::Slides,
+        "xlsx" | "xlsm" => return Kind::Workbook,
+        "db" | "sqlite" | "sqlite3" | "db3" => return Kind::Database,
+        "doc" | "xls" | "ppt" | "odt" | "ods" | "odp" => {
             return Kind::Card(CardKind::Office);
         }
-        "mp4" | "mov" | "webm" | "mkv" | "avi" => return Kind::Card(CardKind::Video),
-        "mp3" | "wav" | "ogg" | "flac" | "m4a" => return Kind::Card(CardKind::Audio),
-        "ttf" | "otf" | "woff" | "woff2" => return Kind::Card(CardKind::Font),
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "wmv" => return Kind::Video,
+        "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" | "wma" => {
+            return Kind::Audio;
+        }
+        "ttf" | "otf" => return Kind::Font,
+        "woff" | "woff2" => return Kind::Card(CardKind::Font),
         "exe" | "dll" | "msi" | "so" | "dylib" => return Kind::Card(CardKind::Program),
         _ => {}
     }
@@ -395,6 +452,7 @@ pub(crate) fn kind_of(key: &FileKey, bytes: &[u8]) -> Kind {
         "ipynb" => Kind::Notebook,
         "log" => Kind::Log,
         "txt" => Kind::Text,
+        "jsonl" | "ndjson" => Kind::Data(DataFormat::Json),
         _ if DataFormat::of(path).is_some() => {
             let format = DataFormat::of(path).unwrap_or(DataFormat::Json);
             let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4_000)]);
@@ -436,7 +494,7 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         modified_ms,
         revision,
     } = file;
-    let binary = matches!(kind, Kind::Image | Kind::Zip | Kind::Card(_) | Kind::Binary);
+    let binary = kind.binary();
     let text = if binary {
         String::new()
     } else {
@@ -461,7 +519,23 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         Vec::new()
     };
     let page = matches!(kind, Kind::Markdown | Kind::Note | Kind::Wiki) && text.len() <= PAGE_BYTES;
-    let blocks = if page { parse_rich(&text) } else { Vec::new() };
+    let blocks = match kind {
+        _ if page => parse_rich(&text),
+        Kind::Document if !truncated => office::document(&bytes).unwrap_or_default(),
+        Kind::Slides if !truncated => office::slides(&bytes).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let sheets: Sheets = Arc::new(match kind {
+        Kind::Workbook if !truncated => office::sheets(&bytes, TABLE_ROWS)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, table)| (name, Arc::new(table)))
+            .collect(),
+        _ => Vec::new(),
+    });
+    let font = (kind == Kind::Font && !truncated)
+        .then(|| ikore_editor::font::about(&bytes))
+        .flatten();
     let mut diagrams = HashMap::new();
     for block in &blocks {
         if let Block::Diagram { source, line } = block
@@ -476,6 +550,9 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         Vec::new()
     };
     let (value, broken) = match kind {
+        Kind::Data(_) if key.path.ends_with(".jsonl") || key.path.ends_with(".ndjson") => {
+            (Some(ikore_editor::data::parse_json_lines(&text)), None)
+        }
         Kind::Data(format) | Kind::OpenApi(format) => match parse_data(format, &text) {
             Ok(value) => (Some(value), None),
             Err(error) => (None, Some(error)),
@@ -512,7 +589,7 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         _ => (None, None),
     };
     let facts = match kind {
-        Kind::Card(CardKind::Pdf) => pdf_facts(&bytes),
+        Kind::Pdf => pdf_facts(&bytes),
         _ => Vec::new(),
     };
     let longest = (0..starts.len())
@@ -537,6 +614,8 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         value: value.map(Arc::new),
         broken,
         table,
+        sheets,
+        font,
         env,
         zip: Arc::new(zip),
         image,
@@ -613,6 +692,9 @@ pub(crate) fn picture(bytes: &[u8]) -> (Option<Arc<gpui::Image>>, Option<(u32, u
         image::ImageFormat::Gif => gpui::ImageFormat::Gif,
         image::ImageFormat::WebP => gpui::ImageFormat::Webp,
         image::ImageFormat::Bmp => gpui::ImageFormat::Bmp,
+        image::ImageFormat::Tiff => gpui::ImageFormat::Tiff,
+        // The largest drawing of an icon, as the picture it is.
+        image::ImageFormat::Ico => return icon_picture(bytes),
         _ => return (None, None),
     };
     let size = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -623,6 +705,20 @@ pub(crate) fn picture(bytes: &[u8]) -> (Option<Arc<gpui::Image>>, Option<(u32, u
         Some(Arc::new(gpui::Image::from_bytes(kind, bytes.to_vec()))),
         size,
     )
+}
+
+/// The largest of the drawings an icon file holds.
+fn icon_picture(bytes: &[u8]) -> (Option<Arc<gpui::Image>>, Option<(u32, u32)>) {
+    let Ok(drawn) = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico) else {
+        return (None, None);
+    };
+    let size = (drawn.width(), drawn.height());
+    let mut png = std::io::Cursor::new(Vec::new());
+    if drawn.write_to(&mut png, image::ImageFormat::Png).is_err() {
+        return (None, None);
+    }
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner());
+    (Some(Arc::new(picture)), Some(size))
 }
 
 /// The pages of a PDF, counted from its page objects.

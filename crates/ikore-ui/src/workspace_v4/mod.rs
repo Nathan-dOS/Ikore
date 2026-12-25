@@ -28,11 +28,16 @@ use crate::text_input::NativeTextInput;
 
 pub(crate) mod backend;
 pub(crate) mod demo;
+pub(crate) mod demo_files;
 pub(crate) mod edit;
 pub(crate) mod files;
+pub(crate) mod keys;
 pub(crate) mod lens;
+pub(crate) mod media;
 pub(crate) mod nav;
 pub(crate) mod panel;
+pub(crate) mod pdf;
+pub(crate) mod read_binary;
 pub(crate) mod read_code;
 pub(crate) mod read_other;
 pub(crate) mod read_page;
@@ -398,6 +403,18 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) lenses: HashMap<SharedString, lens::Lens>,
     /// What is open over the whole reading.
     pub(crate) stage: Option<lens::Stage>,
+    /// The picture that takes the whole reading, which the zoom keys are for.
+    pub(crate) looking: std::cell::RefCell<Option<(SharedString, (f32, f32))>>,
+    pub(crate) media: Option<media::Playing>,
+    /// How loud recordings and videos play, once the developer chose.
+    pub(crate) volume: Option<f32>,
+    pub(crate) muted_from: Option<f32>,
+    pub(crate) pdf: Option<pdf::Pdf>,
+    pub(crate) database: Option<read_binary::Database>,
+    /// The sheet or table in view.
+    pub(crate) sheet: usize,
+    /// The column a table is sorted by, and whether it goes down.
+    pub(crate) table_sort: Option<(usize, bool)>,
     /// Tasks ticked in a page and not saved yet.
     pub(crate) ticking: HashMap<FileKey, tasks::Ticking>,
     /// Where the swipe of a comparison stands, from 0 to 1.

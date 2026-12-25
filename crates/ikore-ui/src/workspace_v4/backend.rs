@@ -9,8 +9,8 @@ use std::sync::Arc;
 use ikore_core::AppCore;
 use ikore_core::sky_survey::{NoteRecord, SkySurvey};
 use ikore_core::workspace_reading::{
-    AgentsInFiles, BranchFiles, FileCommit, LineWriter, NoteProblem, ProjectEntry, ProjectFile,
-    SaveRefusal, list_folder, read_project_file,
+    AgentsInFiles, BranchFiles, DatabaseTable, FileCommit, LineWriter, NoteProblem, ProjectEntry,
+    ProjectFile, SaveRefusal, list_folder, read_database, read_project_file,
 };
 
 use super::{ExtraRoot, FileKey, Listing, Root};
@@ -33,6 +33,8 @@ pub(crate) trait ReadingBackend: Send + Sync {
     fn folder(&self, root: PathBuf, path: String) -> Reply<Vec<ProjectEntry>>;
     /// The file as it is on disk, or on `branch` without going there.
     fn read(&self, root: PathBuf, key: FileKey, branch: Option<String>) -> Reply<ProjectFile>;
+    /// The tables of a database file, read where it is.
+    fn tables(&self, root: PathBuf, key: FileKey) -> Reply<Vec<DatabaseTable>>;
     /// The text at a revision, for diffs.
     fn at(&self, root: PathBuf, revision: String, path: String) -> Reply<Option<Vec<u8>>>;
     fn branch_files(&self, root: PathBuf, branch: String) -> Reply<BranchFiles>;
@@ -80,6 +82,8 @@ fn extra_base(root: &std::path::Path, which: Root) -> Option<PathBuf> {
 const SEARCHED_FILES: usize = 20_000;
 const SEARCHED_BYTES: u64 = 512 * 1024;
 const MOST_HITS: usize = 200;
+/// Rows of each table of a database read at most.
+const DATABASE_ROWS: usize = 2_000;
 
 /// `.env` and its family, however they are cased.
 pub(crate) fn is_environment(path: &str) -> bool {
@@ -206,6 +210,13 @@ impl ReadingBackend for CoreReadingBackend {
                 }
                 None => read_project_file(&base, &key.path),
             }
+        })
+    }
+
+    fn tables(&self, root: PathBuf, key: FileKey) -> Reply<Vec<DatabaseTable>> {
+        self.run(move |_| {
+            let base = extra_base(&root, key.root).ok_or("This root is not here.")?;
+            read_database(&base, &key.path, DATABASE_ROWS)
         })
     }
 

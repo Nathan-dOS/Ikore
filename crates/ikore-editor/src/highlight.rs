@@ -14,6 +14,8 @@ pub enum Token {
     Function,
     Property,
     Attribute,
+    /// A line a patch takes away.
+    Removed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,6 +34,12 @@ pub enum Language {
     Css,
     Log,
     Ignore,
+    Sql,
+    Ruby,
+    Lua,
+    Ini,
+    /// A patch, as Git writes it.
+    Diff,
 }
 
 impl Language {
@@ -42,6 +50,23 @@ impl Language {
         if matches!(lower.as_str(), ".gitignore" | ".dockerignore" | ".ignore") {
             return Self::Ignore;
         }
+        if lower.starts_with("dockerfile")
+            || matches!(
+                lower.as_str(),
+                "makefile" | "gnumakefile" | "justfile" | "containerfile" | "jenkinsfile"
+            )
+        {
+            return Self::Shell;
+        }
+        if matches!(lower.as_str(), "gemfile" | "rakefile" | "podfile") {
+            return Self::Ruby;
+        }
+        if matches!(
+            lower.as_str(),
+            ".editorconfig" | ".gitconfig" | ".gitattributes" | ".gitmodules" | ".npmrc"
+        ) {
+            return Self::Ini;
+        }
         let ext = lower.rsplit('.').next().unwrap_or(&lower);
         match ext {
             "rs" | "rust" => Self::Rust,
@@ -50,11 +75,25 @@ impl Language {
             "json" | "jsonc" | "ipynb" => Self::Json,
             "py" | "python" => Self::Python,
             "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "javascript" | "typescript" | "go"
-            | "c" | "h" | "cpp" | "hpp" | "java" | "cs" | "kt" | "swift" => Self::Script,
-            "sh" | "bash" | "zsh" | "ps1" | "powershell" | "cmd" | "bat" => Self::Shell,
-            "md" | "markdown" => Self::Markdown,
-            "html" | "htm" | "xml" | "svg" => Self::Html,
-            "css" | "scss" => Self::Css,
+            | "c" | "h" | "cc" | "hh" | "cpp" | "hpp" | "cxx" | "java" | "cs" | "csharp" | "kt"
+            | "kts" | "swift" | "mts" | "cts" | "dart" | "scala" | "sc" | "php" | "groovy"
+            | "gradle" | "zig" | "v" | "proto" | "graphql" | "gql" | "wgsl" | "glsl" | "hlsl"
+            | "vert" | "frag" | "m" | "mm" | "sol" | "prisma" | "tf" | "hcl" | "typ" => {
+                Self::Script
+            }
+            "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "psd1" | "powershell" | "cmd"
+            | "bat" | "mk" | "dockerfile" | "nix" | "r" | "jl" | "pl" | "ex" | "exs" => Self::Shell,
+            "sql" | "ddl" => Self::Sql,
+            "rb" | "ruby" | "erb" | "gemspec" => Self::Ruby,
+            "lua" => Self::Lua,
+            "ini" | "cfg" | "conf" | "properties" | "service" | "desktop" | "inf" | "reg" => {
+                Self::Ini
+            }
+            "diff" | "patch" => Self::Diff,
+            "md" | "mdx" | "markdown" => Self::Markdown,
+            "html" | "htm" | "xml" | "svg" | "vue" | "svelte" | "astro" | "xaml" | "axaml"
+            | "csproj" | "props" | "targets" | "plist" | "xsd" | "xsl" | "rss" => Self::Html,
+            "css" | "scss" | "less" | "sass" => Self::Css,
             "log" => Self::Log,
             _ => Self::Plain,
         }
@@ -129,6 +168,111 @@ const SHELL: &[&str] = &[
     "if", "then", "else", "fi", "for", "do", "done", "while", "case", "esac", "function", "return",
     "echo", "export", "set", "cd", "param", "foreach", "try", "catch",
 ];
+const SQL: &[&str] = &[
+    "add",
+    "all",
+    "alter",
+    "and",
+    "as",
+    "asc",
+    "begin",
+    "between",
+    "by",
+    "case",
+    "check",
+    "column",
+    "commit",
+    "constraint",
+    "create",
+    "cross",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "except",
+    "exists",
+    "foreign",
+    "from",
+    "full",
+    "group",
+    "having",
+    "if",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "key",
+    "left",
+    "like",
+    "limit",
+    "not",
+    "null",
+    "offset",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "over",
+    "partition",
+    "primary",
+    "references",
+    "returning",
+    "right",
+    "rollback",
+    "select",
+    "set",
+    "table",
+    "then",
+    "trigger",
+    "union",
+    "unique",
+    "update",
+    "using",
+    "values",
+    "view",
+    "when",
+    "where",
+    "with",
+];
+const SQL_TYPES: &[&str] = &[
+    "bigint",
+    "blob",
+    "boolean",
+    "char",
+    "date",
+    "datetime",
+    "decimal",
+    "float",
+    "int",
+    "integer",
+    "json",
+    "jsonb",
+    "numeric",
+    "real",
+    "serial",
+    "text",
+    "time",
+    "timestamp",
+    "uuid",
+    "varchar",
+];
+const RUBY: &[&str] = &[
+    "alias", "and", "begin", "break", "case", "class", "def", "do", "else", "elsif", "end",
+    "ensure", "false", "for", "if", "in", "module", "next", "nil", "not", "or", "require",
+    "rescue", "return", "self", "super", "then", "true", "unless", "until", "when", "while",
+    "yield",
+];
+const LUA: &[&str] = &[
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
 const CONSTANTS: &[&str] = &["true", "false", "null", "yes", "no", "on", "off"];
 
 /// What the scan carries from one line to the next.
@@ -156,6 +300,19 @@ fn scan(language: Language, line: &str, open: &mut Open) -> Vec<(Range<usize>, T
         L::Plain => return out,
         L::Markdown => return markdown(line, open),
         L::Log => return log_line(line),
+        L::Diff => return patch_line(line),
+        L::Ini => {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with([';', '#']) {
+                out.push((0..line.len(), Token::Comment));
+            } else if trimmed.starts_with('[') {
+                out.push((0..line.len(), Token::Type));
+            } else if let Some(at) = line.find('=') {
+                out.push((0..at, Token::Property));
+                out.push((at..at + 1, Token::Punct));
+            }
+            return out;
+        }
         L::Ignore => {
             if line.trim_start().starts_with('#') {
                 out.push((0..line.len(), Token::Comment));
@@ -194,11 +351,12 @@ fn scan(language: Language, line: &str, open: &mut Open) -> Vec<(Range<usize>, T
     }
     let line_comment: &[&str] = match language {
         L::Rust | L::Script => &["//"],
-        L::Toml | L::Yaml | L::Python | L::Shell => &["#"],
+        L::Toml | L::Yaml | L::Python | L::Shell | L::Ruby => &["#"],
+        L::Sql | L::Lua => &["--"],
         L::Json => &["//"],
         _ => &[],
     };
-    let block_comment = matches!(language, L::Rust | L::Script | L::Css | L::Json);
+    let block_comment = matches!(language, L::Rust | L::Script | L::Css | L::Json | L::Sql);
     while at < bytes.len() {
         let rest = &line[at..];
         if line_comment.iter().any(|token| rest.starts_with(token))
@@ -309,6 +467,13 @@ fn scan(language: Language, line: &str, open: &mut Open) -> Vec<(Range<usize>, T
                 L::Python if PYTHON.contains(&word) => Some(Token::Keyword),
                 L::Script if SCRIPT.contains(&word) => Some(Token::Keyword),
                 L::Shell if SHELL.contains(&word) => Some(Token::Keyword),
+                L::Ruby if RUBY.contains(&word) => Some(Token::Keyword),
+                L::Lua if LUA.contains(&word) => Some(Token::Keyword),
+                L::Sql if SQL.contains(&word.to_ascii_lowercase().as_str()) => Some(Token::Keyword),
+                L::Sql if SQL_TYPES.contains(&word.to_ascii_lowercase().as_str()) => {
+                    Some(Token::Type)
+                }
+                L::Sql | L::Ruby | L::Lua if after.starts_with('(') => Some(Token::Function),
                 L::Toml | L::Yaml | L::Json if CONSTANTS.contains(&word) => Some(Token::Keyword),
                 L::Toml if after.trim_start().starts_with('=') => Some(Token::Property),
                 L::Yaml if after.starts_with(':') => Some(Token::Property),
@@ -392,6 +557,23 @@ fn markdown(line: &str, open: &mut Open) -> Vec<(Range<usize>, Token)> {
     out
 }
 
+fn patch_line(line: &str) -> Vec<(Range<usize>, Token)> {
+    let token = if line.starts_with("+++") || line.starts_with("---") {
+        Token::Property
+    } else if line.starts_with("@@") {
+        Token::Keyword
+    } else if line.starts_with('+') {
+        Token::Text
+    } else if line.starts_with('-') {
+        Token::Removed
+    } else if line.starts_with("diff ") || line.starts_with("index ") {
+        Token::Comment
+    } else {
+        return Vec::new();
+    };
+    vec![(0..line.len(), token)]
+}
+
 fn log_line(line: &str) -> Vec<(Range<usize>, Token)> {
     let mut out = Vec::new();
     let time_end = line
@@ -424,6 +606,26 @@ mod tests {
             .iter()
             .map(|(range, token)| (&line[range.clone()], *token))
             .collect()
+    }
+
+    #[test]
+    fn the_other_languages_of_a_repository_have_their_colors() {
+        assert_eq!(
+            words(Language::of("schema.SQL"), "SELECT id -- all")[..2],
+            [("SELECT", Token::Keyword), ("-- all", Token::Comment)]
+        );
+        assert_eq!(
+            words(Language::of("fix.patch"), "-old"),
+            [("-old", Token::Removed)]
+        );
+        assert_eq!(
+            words(Language::of("app.ini"), "name=Ikore")[0],
+            ("name", Token::Property)
+        );
+        assert_eq!(Language::of("docker/Dockerfile.ci"), Language::Shell);
+        assert_eq!(Language::of("Makefile"), Language::Shell);
+        assert_eq!(Language::of("a/App.vue"), Language::Html);
+        assert_eq!(Language::of("LICENSE"), Language::Plain);
     }
 
     #[test]

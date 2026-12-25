@@ -32,6 +32,15 @@ pub(crate) enum Shot {
     Zip,
     Card,
     Binary,
+    Video,
+    Audio,
+    Pdf,
+    Word,
+    Slides,
+    Sheets,
+    Database,
+    Font,
+    Large,
     Log,
     Html,
     Nebula,
@@ -55,7 +64,7 @@ pub(crate) enum Shot {
 }
 
 impl Shot {
-    const ALL: [(Self, &'static str); 35] = [
+    const ALL: [(Self, &'static str); 44] = [
         (Self::Demo, "demo-4d4"),
         (Self::Note, "4d4-note"),
         (Self::Code, "4d4-code"),
@@ -72,6 +81,15 @@ impl Shot {
         (Self::Zip, "4d4-zip"),
         (Self::Card, "4d4-card"),
         (Self::Binary, "4d4-binary"),
+        (Self::Video, "4d4-video"),
+        (Self::Audio, "4d4-audio"),
+        (Self::Pdf, "4d4-pdf"),
+        (Self::Word, "4d4-word"),
+        (Self::Slides, "4d4-slides"),
+        (Self::Sheets, "4d4-sheets"),
+        (Self::Database, "4d4-database"),
+        (Self::Font, "4d4-font"),
+        (Self::Large, "4d4-large"),
         (Self::Log, "4d4-log"),
         (Self::Html, "4d4-html"),
         (Self::Nebula, "4d4-nebula"),
@@ -134,7 +152,16 @@ impl Shot {
             Self::Drawing => project(".ikore/drawings/architecture.ikore-canvas.json"),
             Self::Picture | Self::Compare => project("assets/screens/canvas-zoom.png"),
             Self::Zip => project("captures/vidro-2026-12-03.zip"),
-            Self::Card => project("docs/manual.pdf"),
+            Self::Card => project("assets/fonts/CascadiaCode.woff2"),
+            Self::Video => project("assets/demo/camera-fly.mp4"),
+            Self::Audio => project("assets/demo/release-notes.mp3"),
+            Self::Pdf => project("docs/manual.pdf"),
+            Self::Word => project("docs/onboarding.docx"),
+            Self::Slides => project("docs/presentation-v4.pptx"),
+            Self::Sheets => project("bench/budget.xlsx"),
+            Self::Database => project("bench/runs.db"),
+            Self::Font => project("assets/fonts/consola.ttf"),
+            Self::Large => project("README.md"),
             Self::Binary => project("assets/brand/icon.bin"),
             Self::Log => project("logs/ikore-2026-12-03.log"),
             Self::Html => project("docs/preview/index.html"),
@@ -351,7 +378,43 @@ impl AppModel {
         if shot != Shot::Changes && self.workspace_v4.doc().is_none() {
             return false;
         }
+        // What Windows reads comes in its own time.
+        let state = &self.workspace_v4;
+        let ready = cfg!(test)
+            || match shot {
+                Shot::Video => state
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.picture.is_some() || media.error.is_some()),
+                Shot::Audio => state
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.wave.is_some() || media.error.is_some()),
+                Shot::Pdf => state
+                    .pdf
+                    .as_ref()
+                    .is_some_and(|pdf| !pdf.pages.is_empty() || pdf.error.is_some()),
+                Shot::Database => state
+                    .database
+                    .as_ref()
+                    .is_some_and(|database| database.tables.is_some()),
+                _ => true,
+            };
+        if !ready {
+            cx.notify();
+            return false;
+        }
         match shot {
+            Shot::Large => {
+                let line = self
+                    .workspace_v4
+                    .doc()
+                    .and_then(|doc| doc.diagrams.keys().min().copied());
+                if let Some(line) = line {
+                    let page = FileKey::project("README.md");
+                    self.ws_stage(Some(super::lens::Stage::Diagram(page, line)), cx);
+                }
+            }
             // Two more of Ferro's lines arrive.
             Shot::Live => self.ws_tick(cx),
             Shot::Authors => self.workspace_v4.show_authors = true,
@@ -413,6 +476,13 @@ impl super::backend::ReadingBackend for FailingBackend {
         _: FileKey,
         _: Option<String>,
     ) -> super::backend::Reply<ikore_core::workspace_reading::ProjectFile> {
+        Box::pin(std::future::ready(Err("unavailable".into())))
+    }
+    fn tables(
+        &self,
+        _: std::path::PathBuf,
+        _: FileKey,
+    ) -> super::backend::Reply<Vec<ikore_core::workspace_reading::DatabaseTable>> {
         Box::pin(std::future::ready(Err("unavailable".into())))
     }
     fn at(

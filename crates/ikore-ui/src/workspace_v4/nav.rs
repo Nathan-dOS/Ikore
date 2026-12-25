@@ -140,6 +140,7 @@ impl AppModel {
         state.revealed.clear();
         state.lenses.clear();
         state.stage = None;
+        state.looking.replace(None);
         state.ticking.clear();
         // A search of the project left does not answer in this one.
         state.search_task = None;
@@ -172,6 +173,9 @@ impl AppModel {
         state.history = None;
         state.read_tasks.clear();
         state.error = None;
+        self.workspace_v4.database = None;
+        self.ws_media_close(cx);
+        self.ws_pdf_close(cx);
         if root.is_some() {
             self.ws_list(cx);
         }
@@ -560,6 +564,8 @@ impl AppModel {
             state.symbol_menu = false;
             state.selected_star = None;
             state.stage = None;
+            state.sheet = 0;
+            state.table_sort = None;
             state.swipe = 0.5;
             if state.diff.as_ref().is_some_and(|diff| diff.key != key) {
                 state.diff = None;
@@ -1078,6 +1084,22 @@ impl AppModel {
             return;
         };
         self.workspace_v4.tabs.remove(at);
+        if self
+            .workspace_v4
+            .media
+            .as_ref()
+            .is_some_and(|media| media.key == *key)
+        {
+            self.ws_media_close(cx);
+        }
+        if self
+            .workspace_v4
+            .pdf
+            .as_ref()
+            .is_some_and(|pdf| pdf.key == *key)
+        {
+            self.ws_pdf_close(cx);
+        }
         self.ws_hold_tabs(at);
         if self
             .workspace_v4

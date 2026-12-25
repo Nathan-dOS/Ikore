@@ -77,6 +77,23 @@ impl DataFormat {
     }
 }
 
+/// One value for each line, as logs and datasets are kept: `.jsonl` and `.ndjson`. A line that
+/// is not JSON is kept as its text.
+pub fn parse_json_lines(text: &str) -> Value {
+    Value::List(
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(JSON_LINES)
+            .map(|line| {
+                parse_data(DataFormat::Json, line).unwrap_or_else(|_| Value::Text(line.to_owned()))
+            })
+            .collect(),
+    )
+}
+
+/// Lines of a dataset read at most.
+const JSON_LINES: usize = 20_000;
+
 /// Where a file stops being its format, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataError {

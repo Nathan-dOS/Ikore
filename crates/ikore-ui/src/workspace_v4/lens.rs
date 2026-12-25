@@ -408,6 +408,10 @@ pub(crate) fn full(
     side: Vec<AnyElement>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    model
+        .workspace_v4
+        .looking
+        .replace(Some((id.clone(), content)));
     div()
         .flex_1()
         .min_h_0()

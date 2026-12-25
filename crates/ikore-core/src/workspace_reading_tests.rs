@@ -77,3 +77,42 @@ fn a_note_that_breaks_the_format_or_the_language_says_where() {
         vec![]
     );
 }
+
+#[test]
+fn a_database_is_read_without_touching_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notes #1 50%.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE \"odd \"\"name\" (id INTEGER, title TEXT, weight REAL, raw BLOB);
+         INSERT INTO \"odd \"\"name\" VALUES (1,'ação',1.5,x'0001'),(2,NULL,NULL,NULL),(3,'c',2,NULL);
+         CREATE VIEW seen AS SELECT * FROM \"odd \"\"name\";
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    drop(db);
+    let names = |folder: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = (names(folder.path()), std::fs::read(&path).unwrap());
+    let tables = read_database(folder.path(), "notes #1 50%.db", 2).unwrap();
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].name, "odd \"name");
+    assert_eq!(tables[0].columns, ["id", "title", "weight", "raw"]);
+    assert_eq!(tables[0].rows[0], ["1", "ação", "1.5", "2 bytes"]);
+    assert_eq!(tables[0].rows[1], ["2", "", "", ""]);
+    assert!(tables[0].more && tables[0].rows.len() == 2);
+    assert_eq!(
+        before,
+        (names(folder.path()), std::fs::read(&path).unwrap())
+    );
+    std::fs::write(folder.path().join("no.db"), "words").unwrap();
+    assert!(read_database(folder.path(), "no.db", 2).is_err());
+    assert!(read_database(folder.path(), "../out.db", 2).is_err());
+}

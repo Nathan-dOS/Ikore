@@ -192,12 +192,6 @@ mod make {
                 h * zoom,
             )
         };
-        for column in -10..30 {
-            for row in -10..20 {
-                let dot = place(column as f32 * 40.0, row as f32 * 40.0, 1.6, 1.6);
-                picture.block(dot, [52, 62, 76], 1.0);
-            }
-        }
         for (x, y, ink) in [
             (60.0, 80.0, [74, 222, 128]),
             (270.0, 40.0, [96, 165, 250]),
@@ -225,7 +219,7 @@ mod make {
             let out = MFCreateMediaType()?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, 140_000)?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, 180_000)?;
             out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             out.SetUINT64(&MF_MT_FRAME_SIZE, pack(WIDTH, HEIGHT))?;
             out.SetUINT64(&MF_MT_FRAME_RATE, pack(FPS, 1))?;

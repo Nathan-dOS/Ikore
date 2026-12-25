@@ -340,6 +340,14 @@ fn file_tab(
                 matches!(
                     doc.kind,
                     files::Kind::Image
+                        | files::Kind::Audio
+                        | files::Kind::Video
+                        | files::Kind::Pdf
+                        | files::Kind::Document
+                        | files::Kind::Slides
+                        | files::Kind::Workbook
+                        | files::Kind::Database
+                        | files::Kind::Font
                         | files::Kind::Zip
                         | files::Kind::Card(_)
                         | files::Kind::Binary

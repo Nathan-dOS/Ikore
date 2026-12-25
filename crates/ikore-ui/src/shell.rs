@@ -539,6 +539,13 @@ impl Render for AppModel {
                     cx.stop_propagation();
                     return;
                 }
+                if model.active_view() == AppView::Workspace
+                    && !model.shell_motion.is_g_chord_active(now)
+                    && model.ws_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if model.shell_motion.is_g_chord_active(now) {
                     if let Some(target) = model.shell_motion.consume_g_chord(key, now) {
                         model.dispatch_ui_command(

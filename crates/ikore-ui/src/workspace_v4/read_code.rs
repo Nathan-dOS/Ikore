@@ -39,6 +39,7 @@ pub(crate) fn token_ink(token: Token) -> Rgba {
         Token::Function => theme::accent(),
         Token::Property => theme::running(),
         Token::Attribute => theme::warning(),
+        Token::Removed => theme::danger(),
     }
 }
 
@@ -1126,18 +1127,37 @@ pub(crate) fn table(
     let Some(table) = doc.table.clone() else {
         return source(model, doc, cx);
     };
+    table_view(model, doc, "", &table, false, window, cx)
+}
+
+/// A table that is filtered, and sorted by the column that is clicked. `name` tells the sheets
+/// of one file apart; `more` says there are rows that were not read.
+pub(crate) fn table_view(
+    model: &mut AppModel,
+    doc: &Arc<files::Doc>,
+    name: &str,
+    table: &Arc<ikore_editor::tables::Table>,
+    more: bool,
+    window: &mut Window,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let input = model.ws_filter_input(&doc.key, window, cx);
     let filter = input.read(cx).value().trim().to_lowercase();
-    let made_of = (&doc.key, &doc.revision, &filter);
+    let sort = model.workspace_v4.table_sort;
+    let made_of = (&doc.key, &doc.revision, &filter, name, sort);
     let shown: Rc<Vec<usize>> = model.workspace_v4.memo.get("table", made_of, || {
-        (0..table.rows.len())
+        let mut rows: Vec<usize> = (0..table.rows.len())
             .filter(|&at| {
                 filter.is_empty()
                     || table.rows[at]
                         .iter()
                         .any(|cell| cell.to_lowercase().contains(&filter))
             })
-            .collect()
+            .collect();
+        if let Some((column, down)) = sort {
+            ikore_editor::tables::sorted(table, &mut rows, column, down);
+        }
+        rows
     });
     let columns = table.head.len();
     let widths: Rc<Vec<f32>> = Rc::new(
@@ -1170,17 +1190,44 @@ pub(crate) fn table(
         .child(number(None, 56.0))
         .children(table.head.iter().enumerate().map(|(column, name)| {
             let numeric = table.numbers.get(column) == Some(&true);
+            let by = sort.filter(|(by, _)| *by == column).map(|(_, down)| down);
             div()
+                .id(("ws-column", column))
+                .debug_selector(move || format!("ws-column:{column}"))
                 .w(px(widths[column]))
                 .flex_shrink_0()
                 .px(px(10.0))
-                .truncate()
-                .when(numeric, |cell| cell.text_right())
-                .child(name.clone())
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(|cell| cell.text_color(theme::text()))
+                .when(numeric, |cell| cell.justify_end())
+                // Up, down, and back to the order of the file.
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    model.workspace_v4.table_sort = match model.workspace_v4.table_sort {
+                        Some((by, false)) if by == column => Some((column, true)),
+                        Some((by, true)) if by == column => None,
+                        _ => Some((column, false)),
+                    };
+                    cx.notify();
+                }))
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .children(by.map(|down| {
+                    icon(
+                        if down {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronUp
+                        },
+                        px(10.0),
+                        theme::accent(),
+                    )
+                }))
         }));
     let count = shown.len();
     let all = table.rows.len();
-    let drawn = Arc::clone(&table);
+    let drawn = Arc::clone(table);
     let column_widths = Rc::clone(&widths);
     let rows = uniform_list(
         "ws-table-rows",
@@ -1254,7 +1301,8 @@ pub(crate) fn table(
                 .child(div().flex_1())
                 .child(if count == all {
                     format!(
-                        "{all} {} · {columns} {}",
+                        "{}{all} {} · {columns} {}",
+                        if more { "First " } else { "" },
                         if all == 1 { "row" } else { "rows" },
                         if columns == 1 { "column" } else { "columns" },
                     )

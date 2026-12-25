@@ -28,6 +28,8 @@ pub(crate) fn workspace_screen(
     model.ws_ensure(cx);
     model.ws_rows(cx);
     model.ws_edit_broken_note(window, cx);
+    // Told again by the picture drawn in this frame.
+    model.workspace_v4.looking.replace(None);
     track_highlight_order(&mut model.workspace_v4);
     fit_highlight(&mut model.workspace_v4);
     let body = div()
@@ -571,7 +573,13 @@ pub(crate) fn file_icon(key: &FileKey) -> (Icon, Rgba) {
         files::Kind::Code(_) | files::Kind::Html => theme::warning(),
         files::Kind::Markdown | files::Kind::Wiki => theme::running(),
         files::Kind::Image | files::Kind::Drawing => theme::purple(),
-        files::Kind::Csv | files::Kind::Zip => theme::success(),
+        files::Kind::Audio | files::Kind::Video => theme::accent(),
+        files::Kind::Pdf => theme::danger(),
+        files::Kind::Csv | files::Kind::Workbook | files::Kind::Database | files::Kind::Zip => {
+            theme::success()
+        }
+        files::Kind::Document => theme::running(),
+        files::Kind::Slides => theme::warning(),
         _ => theme::text_subtle(),
     };
     (kind.icon(), ink)
@@ -1267,113 +1275,119 @@ pub(crate) fn tab_name(name: &str) -> (&str, &str) {
 
 fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
-    let tabs = state.tabs.iter().enumerate().map(|(at, tab)| {
-        let key = tab.key.clone();
-        let selected = state.current.as_ref() == Some(&tab.key);
-        let (glyph, ink) = if tab.key.is_changes() {
-            (Icon::GitCompare, theme::warning())
-        } else {
-            file_icon(&tab.key)
-        };
-        let held = state.holder(&tab.key).is_some();
-        let dirty = state.editing.as_ref().is_some_and(|editing| {
-            editing.key == tab.key && editing.editor.read(cx).buffer.text() != editing.original
-        });
-        let id = SharedString::from(format!("ws-tab:{}", tab.key.id()));
-        let selector = id.clone();
-        let close_key = tab.key.clone();
-        let pin_key = tab.key.clone();
-        let element = div()
-            .id(id.clone())
-            .group(id)
-            .debug_selector(move || selector.to_string())
-            .relative()
-            .flex_shrink_0()
-            .h_full()
-            .w(px(super::TAB_WIDTH))
-            .pl(px(12.0))
-            .pr(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .border_r_1()
-            .border_color(theme::border())
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .when(tab.preview, |t| t.italic())
-            .text_color(if selected {
-                theme::text()
+    let tabs: Vec<AnyElement> = state
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(at, tab)| {
+            let key = tab.key.clone();
+            let selected = state.current.as_ref() == Some(&tab.key);
+            let (glyph, ink) = if tab.key.is_changes() {
+                (Icon::GitCompare, theme::warning())
             } else {
-                theme::text_muted()
-            })
-            .when(selected, |t| {
-                t.bg(theme::surface_raised()).child(
+                file_icon(&tab.key)
+            };
+            let held = state.holder(&tab.key).is_some();
+            let dirty = state.editing.as_ref().is_some_and(|editing| {
+                editing.key == tab.key && editing.editor.read(cx).buffer.text() != editing.original
+            });
+            let id = SharedString::from(format!("ws-tab:{}", tab.key.id()));
+            let selector = id.clone();
+            let close_key = tab.key.clone();
+            let pin_key = tab.key.clone();
+            let element = div()
+                .id(id.clone())
+                .group(id)
+                .debug_selector(move || selector.to_string())
+                .relative()
+                .flex_shrink_0()
+                .h_full()
+                .w(px(super::TAB_WIDTH))
+                .pl(px(12.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .border_r_1()
+                .border_color(theme::border())
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .when(tab.preview, |t| t.italic())
+                .text_color(if selected {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .when(selected, |t| {
+                    t.bg(theme::surface_raised()).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top_0()
+                            .h(px(2.0))
+                            .bg(theme::accent()),
+                    )
+                })
+                .when(!selected, |t| t.hover(|s| s.bg(theme::surface_hover())))
+                .on_click(cx.listener(move |model, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() > 1 {
+                        model.ws_pin(&pin_key, cx);
+                    }
+                    model.ws_select_tab(key.clone(), cx);
+                }))
+                .on_mouse_down(gpui::MouseButton::Middle, {
+                    let key = close_key.clone();
+                    cx.listener(move |model, _, _, cx| model.ws_close_tab(&key, cx))
+                })
+                .tooltip(text_tooltip(tab.key.path.clone()))
+                .child(icon(glyph, px(12.0), ink))
+                .child({
+                    let (stem, kind) = tab_name(tab.key.name());
                     div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top_0()
-                        .h(px(2.0))
-                        .bg(theme::accent()),
-                )
-            })
-            .when(!selected, |t| t.hover(|s| s.bg(theme::surface_hover())))
-            .on_click(cx.listener(move |model, event: &gpui::ClickEvent, _, cx| {
-                if event.click_count() > 1 {
-                    model.ws_pin(&pin_key, cx);
-                }
-                model.ws_select_tab(key.clone(), cx);
-            }))
-            .on_mouse_down(gpui::MouseButton::Middle, {
-                let key = close_key.clone();
-                cx.listener(move |model, _, _, cx| model.ws_close_tab(&key, cx))
-            })
-            .tooltip(text_tooltip(tab.key.path.clone()))
-            .child(icon(glyph, px(12.0), ink))
-            .child({
-                let (stem, kind) = tab_name(tab.key.name());
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .child(div().min_w_0().truncate().child(stem.to_owned()))
-                    .child(div().flex_shrink_0().child(kind.to_owned()))
-            })
-            .when(held, |t| {
-                t.child(icon(Icon::Lock, px(10.0), theme::success()))
-            })
-            .when(dirty, |t| {
-                t.child(div().size(px(6.0)).rounded_full().bg(theme::warning()))
-            })
-            .child(
-                div()
-                    .id(("ws-tab-close", at))
-                    .debug_selector(move || format!("ws-tab-close:{at}"))
-                    .size(px(18.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .hover(|s| s.bg(theme::border_strong()))
-                    .on_click(cx.listener(move |model, _, _, cx| {
-                        cx.stop_propagation();
-                        model.ws_close_tab(&close_key, cx);
-                    }))
-                    .child(icon(Icon::X, px(10.0), theme::text_muted())),
-            );
-        if reduced_motion() || tab.entered.elapsed() >= TAB_ENTERS {
-            element.into_any_element()
-        } else {
-            element
-                .with_animation(
-                    ("ws-tab-enter", at),
-                    Animation::new(TAB_ENTERS).with_easing(ease_out_cubic),
-                    |tab, part| tab.opacity(part).top(px(6.0 * (1.0 - part))),
-                )
-                .into_any_element()
-        }
-    });
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .child(div().min_w_0().truncate().child(stem.to_owned()))
+                        .child(div().flex_shrink_0().child(kind.to_owned()))
+                })
+                .children(super::media::tab_mark(model, &tab.key, cx))
+                .when(held, |t| {
+                    t.child(icon(Icon::Lock, px(10.0), theme::success()))
+                })
+                .when(dirty, |t| {
+                    t.child(div().size(px(6.0)).rounded_full().bg(theme::warning()))
+                })
+                .child(
+                    div()
+                        .id(("ws-tab-close", at))
+                        .debug_selector(move || format!("ws-tab-close:{at}"))
+                        .size(px(18.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(theme::border_strong()))
+                        .on_click(cx.listener(move |model, _, _, cx| {
+                            cx.stop_propagation();
+                            model.ws_close_tab(&close_key, cx);
+                        }))
+                        .child(icon(Icon::X, px(10.0), theme::text_muted())),
+                );
+            if reduced_motion() || tab.entered.elapsed() >= TAB_ENTERS {
+                element.into_any_element()
+            } else {
+                element
+                    .with_animation(
+                        ("ws-tab-enter", at),
+                        Animation::new(TAB_ENTERS).with_easing(ease_out_cubic),
+                        |tab, part| tab.opacity(part).top(px(6.0 * (1.0 - part))),
+                    )
+                    .into_any_element()
+            }
+        })
+        .collect();
     div()
         .id("ws-tabs")
         .debug_selector(|| "ws-tabs".into())
@@ -1457,8 +1471,28 @@ fn body(
         files::Kind::Html => super::read_other::html(model, &doc, cx),
         files::Kind::Svg => super::read_other::svg(model, &doc, cx),
         files::Kind::Image => super::read_other::image(model, &doc, cx),
+        files::Kind::Audio | files::Kind::Video => super::media::player(model, &doc, window, cx),
+        files::Kind::Pdf => super::pdf::pages(model, &doc, window, cx),
+        files::Kind::Document | files::Kind::Slides if !doc.blocks.is_empty() => {
+            super::read_page::page(model, &doc, cx)
+        }
+        files::Kind::Workbook if !doc.sheets.is_empty() => {
+            let sheets = std::sync::Arc::clone(&doc.sheets);
+            super::read_binary::sheets(model, &doc, &sheets, false, window, cx)
+        }
+        files::Kind::Document | files::Kind::Slides | files::Kind::Workbook => {
+            let why = if doc.truncated {
+                "it is too large"
+            } else {
+                "it is closed by a password or damaged"
+            };
+            super::read_other::card_because(model, &doc, Some(why.into()), cx)
+        }
+        files::Kind::Database => super::read_binary::database(model, &doc, window, cx),
+        files::Kind::Font => super::read_binary::font(model, &doc, cx),
         files::Kind::Zip => super::read_other::zip(model, &doc, cx),
-        files::Kind::Card(_) | files::Kind::Binary => super::read_other::card(model, &doc, cx),
+        files::Kind::Binary => super::read_binary::bytes(model, &doc, cx),
+        files::Kind::Card(_) => super::read_other::card(model, &doc, cx),
         _ => super::read_code::source(model, &doc, cx),
     }
 }

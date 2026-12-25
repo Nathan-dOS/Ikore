@@ -2994,12 +2994,14 @@ dependencies = [
  "flate2",
  "pulldown-cmark",
  "ropey",
+ "roxmltree",
  "serde",
  "serde_yaml",
  "thiserror 2.0.21",
  "toml_edit 0.22.27",
  "tree-sitter",
  "tree-sitter-md",
+ "ttf-parser 0.25.1",
 ]
 
 [[package]]
@@ -3104,6 +3106,7 @@ dependencies = [
  "ikore-contracts",
  "ikore-core",
  "ikore-editor",
+ "ikore-media",
  "ikore-test-support",
  "image",
  "raw-window-handle",

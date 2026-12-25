@@ -1317,6 +1317,16 @@ pub(crate) fn card(
     doc: &Arc<files::Doc>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    card_because(model, doc, None, cx)
+}
+
+/// The card of a file, and why it is one when the app reads that type.
+pub(crate) fn card_because(
+    model: &AppModel,
+    doc: &Arc<files::Doc>,
+    why: Option<String>,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let key: FileKey = doc.key.clone();
     let open = key.clone();
     let reveal = key.clone();
@@ -1409,47 +1419,14 @@ pub(crate) fn card(
                 ),
         );
     let mut content = vec![header.into_any_element()];
-    if doc.kind == files::Kind::Binary {
-        let rows = doc
-            .bytes
-            .chunks(16)
-            .take(16)
-            .enumerate()
-            .map(|(at, chunk)| {
-                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
-                let ascii: String = chunk
-                    .iter()
-                    .map(|&b| {
-                        if (32..127).contains(&b) {
-                            b as char
-                        } else {
-                            '·'
-                        }
-                    })
-                    .collect();
-                div()
-                    .flex()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .text_color(theme::text_subtle())
-                            .child(format!("{:06x}", at * 16)),
-                    )
-                    .child(div().w(px(380.0)).child(hex.join(" ")))
-                    .child(div().text_color(theme::text_muted()).child(ascii))
-            });
-        content.push(
-            div()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(12.0))
-                .p(px(14.0))
-                .rounded(px(10.0))
-                .bg(theme::bg())
-                .flex()
-                .flex_col()
-                .children(rows)
-                .into_any_element(),
-        );
-    }
+    content.extend(why.map(|why| {
+        div()
+            .debug_selector(|| "ws-card-why".into())
+            .px(px(4.0))
+            .text_size(px(12.5))
+            .text_color(theme::text_muted())
+            .child(format!("Not shown here: {why}"))
+            .into_any_element()
+    }));
     scrolled("ws-card", content, model)
 }
