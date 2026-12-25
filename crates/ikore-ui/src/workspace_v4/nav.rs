@@ -603,6 +603,9 @@ impl AppModel {
             state.entrance_serial += 1;
         }
         state.current = Some(key.clone());
+        if changed && let Some(at) = state.tabs.iter().position(|tab| tab.key == key) {
+            state.tab_strip.scroll_to_item(at);
+        }
         state.follow = state.holder(&key).is_some();
         if let Some(star) = &how.star {
             state.selected_star = Some(star.clone());
@@ -1018,6 +1021,7 @@ impl AppModel {
             return;
         };
         self.workspace_v4.tabs.remove(at);
+        self.ws_hold_tabs(at);
         if self
             .workspace_v4
             .editing
@@ -1046,6 +1050,29 @@ impl AppModel {
             }
         }
         cx.notify();
+    }
+
+    /// After closing tab `at` with the pointer on the strip, the tabs stay lined up with it:
+    /// the next one to the right comes under it, or, past the last, the one to the left does
+    /// when there are tabs scrolled away on that side.
+    fn ws_hold_tabs(&mut self, at: usize) {
+        let state = &mut self.workspace_v4;
+        if !state.tabs_hovered {
+            return;
+        }
+        let room = f32::from(state.tab_strip.bounds().size.width);
+        let mut down = -f32::from(state.tab_strip.offset().x);
+        if at >= state.tabs.len() && down >= super::TAB_WIDTH {
+            down -= super::TAB_WIDTH;
+            state
+                .tab_strip
+                .set_offset(gpui::point(gpui::px(-down), gpui::px(0.0)));
+        }
+        let tabs = state.tabs.len() as f32 * super::TAB_WIDTH;
+        state.tab_tail = (down + room - tabs).max(0.0);
+        if down <= 0.0 {
+            state.tab_tail = 0.0;
+        }
     }
 
     pub(crate) fn ws_back(&mut self, cx: &mut Context<Self>) {
@@ -1386,6 +1413,7 @@ impl AppModel {
         if !self.workspace_v4.closed_groups.remove(&group) {
             self.workspace_v4.closed_groups.insert(group);
         }
+        self.ws_write_preferences();
         cx.notify();
     }
 
@@ -1737,6 +1765,16 @@ impl AppModel {
                     self.workspace_v4.modes.insert(kind, mode);
                 }
             }
+            if let Some((share, closed)) = self
+                .read_ui_preference("workspace.v4.explorer")
+                .and_then(|text| serde_json::from_str::<(Option<f32>, Vec<String>)>(&text).ok())
+            {
+                self.workspace_v4.highlight_share = share.map(|share| share.clamp(0.1, 0.85));
+                self.workspace_v4.closed_groups = Group::ALL
+                    .into_iter()
+                    .filter(|group| closed.iter().any(|name| *name == format!("{group:?}")))
+                    .collect();
+            }
         }
         if self.ws_root(cx) != self.workspace_v4.listed
             && let Some(root) = self.ws_root(cx)
@@ -1748,7 +1786,7 @@ impl AppModel {
         }
     }
 
-    fn ws_write_preferences(&mut self) {
+    pub(crate) fn ws_write_preferences(&mut self) {
         if self.workspace_v4.fixed_now.is_some() {
             return;
         }
@@ -1768,6 +1806,15 @@ impl AppModel {
             .collect();
         if let Ok(text) = serde_json::to_string(&modes) {
             self.persist_ui_preference("workspace.v4.modes", &text);
+        }
+        let closed: Vec<String> = self
+            .workspace_v4
+            .closed_groups
+            .iter()
+            .map(|group| format!("{group:?}"))
+            .collect();
+        if let Ok(text) = serde_json::to_string(&(self.workspace_v4.highlight_share, closed)) {
+            self.persist_ui_preference("workspace.v4.explorer", &text);
         }
         if let Some(key) = self.visits_key()
             && let Ok(text) = serde_json::to_string(&self.workspace_v4.visits)

@@ -63,6 +63,8 @@ pub(crate) const CHIP_FLIES: Duration = Duration::from_millis(820);
 
 pub(crate) const ROW_HEIGHT: f32 = 24.0;
 pub(crate) const CODE_LINE: f32 = 20.0;
+/// Every tab is as wide as the others: closing one brings the next close button to the pointer.
+pub(crate) const TAB_WIDTH: f32 = 172.0;
 /// The tree inside the screen.
 pub(crate) const TREE_WIDTH: f32 = 264.0;
 /// Rows of one data tree at most; past it the filter narrows.
@@ -201,6 +203,18 @@ pub(crate) enum Group {
     Attention,
 }
 
+impl Group {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Highlighted,
+        Self::Differs,
+        Self::Now,
+        Self::MostUsed,
+        Self::ByAgent,
+        Self::Changed,
+        Self::Attention,
+    ];
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Tab {
     pub(crate) key: FileKey,
@@ -336,13 +350,24 @@ pub(crate) struct WorkspaceV4 {
     /// leaves it where it is.
     pub(crate) tree_eye: Option<tree::Row>,
     pub(crate) tree_hovered: bool,
-    /// The height of `Highlighted`, held while the pointer is in the tree below it.
-    pub(crate) highlight_height: Rc<std::cell::Cell<f32>>,
+    /// The share of the explorer the developer gave to `Highlighted`; none is as tall as it
+    /// needs, up to a limit.
+    pub(crate) highlight_share: Option<f32>,
+    /// The height it needed when the developer last changed what it shows, with what it was
+    /// made of: work that goes on by itself never moves the tree under it.
+    pub(crate) highlight_fit: (u64, f32),
     /// When the rows of `Highlighted` last changed, so they slide.
     pub(crate) highlight_order: Vec<String>,
+    /// The rows that are new or in another place, the only ones that slide.
+    pub(crate) highlight_moved: HashSet<String>,
     pub(crate) highlight_changed: Option<Instant>,
 
     pub(crate) tabs: Vec<Tab>,
+    pub(crate) tab_strip: ScrollHandle,
+    pub(crate) tabs_hovered: bool,
+    /// Room kept after the last tab while the pointer closes one after another, so the next
+    /// close button comes under it.
+    pub(crate) tab_tail: f32,
     pub(crate) current: Option<FileKey>,
     pub(crate) back: Vec<FileKey>,
     pub(crate) entrance: Entrance,

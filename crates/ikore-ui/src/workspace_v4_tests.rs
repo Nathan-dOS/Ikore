@@ -734,6 +734,138 @@ fn words_are_found_and_replaced_in_the_editor(cx: &mut TestAppContext) {
     });
 }
 
+/// The line between `Highlighted` and the tree stays where it is while the pointer is in the
+/// tree, however many frames are drawn; only the developer moves it.
+#[gpui::test]
+fn the_tree_never_climbs_over_highlighted(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let height = |visual: &mut VisualTestContext| {
+        f32::from(
+            visual
+                .debug_bounds("ws-highlight-box")
+                .expect("the box")
+                .size
+                .height,
+        )
+    };
+    let before = height(visual);
+    let tree = visual.debug_bounds("ws-tree-box").expect("the tree");
+    visual.simulate_mouse_move(tree.center(), None, Modifiers::default());
+    for _ in 0..40 {
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        assert_eq!(height(visual), before);
+    }
+    // An agent takes one more file: the box scrolls inside and the tree stays.
+    visual.simulate_mouse_move(point(px(900.0), px(400.0)), None, Modifiers::default());
+    model.update(visual, |m, cx| {
+        m.workspace_v4
+            .reading
+            .push(("Cargo.toml".into(), "Lince".into(), "Run #9".into()));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(height(visual), before);
+    // Dragged, it is where it was left; a double click fits it again.
+    let line = visual.debug_bounds("ws-split").expect("the line").center();
+    let to = point(line.x, line.y - px(140.0));
+    visual.simulate_mouse_down(line, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(
+        point(line.x, line.y - px(20.0)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    visual.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    assert!(
+        (height(visual) - (before - 140.0)).abs() < 8.0,
+        "{}",
+        height(visual)
+    );
+}
+
+/// The name of the agent rests on the line it wrote: it does not come down again when the line
+/// stops entering, or when the glow ends.
+#[gpui::test]
+fn the_name_of_the_writer_comes_down_once(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Live);
+    for passed in [360, 460, 1_700, 9_000] {
+        model.update(visual, |m, cx| {
+            let last = m.workspace_v4.doc().expect("lanes").line_count() - 1;
+            m.workspace_v4.arrived = Some(crate::workspace_v4::Arrived {
+                key: FileKey::project(LANES),
+                lines: [last].into_iter().collect(),
+                at: std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_millis(passed))
+                    .expect("the clock"),
+            });
+            m.workspace_v4
+                .line_scroll
+                .scroll_to_item(last, gpui::ScrollStrategy::Center);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        let caret = visual.debug_bounds("ws-writer-caret").expect("the caret");
+        let row = visual.debug_bounds("ws-writer-row").expect("its line");
+        assert_eq!(caret.top(), row.top(), "after {passed} ms");
+    }
+}
+
+/// Every tab is as wide as the others, shows its type and its close button, and closing one
+/// brings the next close button to the same place.
+#[gpui::test]
+fn tabs_are_alike_and_close_under_a_still_pointer(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    for path in [
+        "docs/canvas-guide.md",
+        "docs/api/github-checks.yaml",
+        "docs/schemas/test-plan.schema.json",
+        "bench/frame-times.csv",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "notebooks/frame-budget.ipynb",
+    ] {
+        open_path(&model, visual, path);
+    }
+    let tabs = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .tabs
+            .iter()
+            .map(|tab| tab.key.id())
+            .collect::<Vec<_>>()
+    });
+    for id in &tabs {
+        let tab = visual
+            .debug_bounds(leak(format!("ws-tab:{id}")))
+            .expect("a tab");
+        assert_eq!(f32::from(tab.size.width), crate::workspace_v4::TAB_WIDTH);
+    }
+    // From the first tab, the pointer never moves and every tab closes.
+    model.update(visual, |m, cx| {
+        let first = m.workspace_v4.tabs[0].key.clone();
+        m.ws_select_tab(first, cx);
+    });
+    visual.run_until_parked();
+    let place = visual
+        .debug_bounds("ws-tab-close:0")
+        .expect("a close button")
+        .center();
+    visual.simulate_mouse_move(place, None, Modifiers::default());
+    for left in (0..tabs.len()).rev() {
+        visual.simulate_click(place, Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(
+            model.read_with(visual, |m, _| m.workspace_v4.tabs.len()),
+            left
+        );
+    }
+    use crate::workspace_v4::view::tab_name;
+    assert_eq!(tab_name("canvas-zoom.md"), ("canvas-zoom", ".md"));
+    assert_eq!(tab_name(".env"), (".env", ""));
+    assert_eq!(tab_name("LICENSE"), ("LICENSE", ""));
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {

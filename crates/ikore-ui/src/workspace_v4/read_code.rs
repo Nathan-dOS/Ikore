@@ -95,8 +95,10 @@ struct Gutter {
     authors: Option<Arc<Vec<LineWriter>>>,
     /// The text of each Star by the line it points at, and whether it is stale.
     stars: HashMap<usize, Vec<(String, String, bool)>>,
-    arrived: Option<(Arc<HashSet<usize>>, bool, std::time::Instant)>,
+    arrived: Option<(Arc<HashSet<usize>>, std::time::Instant)>,
     writer: Option<String>,
+    /// The line the holder wrote last, and when: where its caret rests.
+    caret: Option<(usize, std::time::Instant)>,
     target: Option<(usize, std::time::Instant)>,
     band: Option<(usize, usize, gpui::Rgba)>,
     /// The Star just fixed, whose mark pulses.
@@ -157,13 +159,12 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         .arrived
         .as_ref()
         .filter(|arrived| arrived.key == key && arrived.at.elapsed() < LINE_GLOWS)
-        .map(|arrived| {
-            (
-                Arc::new(arrived.lines.clone()),
-                arrived.at.elapsed() < LINE_ENTERS,
-                arrived.at,
-            )
-        });
+        .map(|arrived| (Arc::new(arrived.lines.clone()), arrived.at));
+    let caret = state
+        .arrived
+        .as_ref()
+        .filter(|arrived| arrived.key == key && holder.is_some())
+        .and_then(|arrived| Some((*arrived.lines.iter().max()?, arrived.at)));
     let target = state
         .target
         .as_ref()
@@ -180,6 +181,7 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         stars,
         arrived,
         writer: holder,
+        caret,
         target,
         band,
         flashed: state
@@ -339,18 +341,38 @@ fn code_row(
     } else {
         mark.into_any_element()
     };
+    // Both moves are told by the clock and not by an animation of the element: this row is
+    // made again as the list scrolls and as the glow ends, and each time it would start over.
+    let still = reduced_motion();
+    let moved = |since: &std::time::Instant, lasts: std::time::Duration| {
+        if still {
+            1.0
+        } else {
+            ease_out_cubic((since.elapsed().as_secs_f32() / lasts.as_secs_f32()).min(1.0))
+        }
+    };
     let mut code = div().pr(px(24.0)).child(colored(line, colors));
     let arrived = gutter
         .arrived
         .as_ref()
-        .filter(|(lines, _, _)| lines.contains(&at));
-    let code = match arrived {
-        Some((lines, entering, since)) if !reduced_motion() => {
-            let is_last = lines.iter().max() == Some(&at);
-            if is_last && let Some(writer) = &gutter.writer {
-                let caret = div()
+        .filter(|(lines, _)| lines.contains(&at));
+    if let Some((_, since)) = arrived {
+        let part = moved(since, LINE_ENTERS);
+        code = code.opacity(part).ml(px(-14.0 * (1.0 - part)));
+    }
+    if let (Some((line_at, since)), Some(writer)) = (&gutter.caret, &gutter.writer)
+        && *line_at == at
+    {
+        // The name comes down with the line, once, and rests there until the next one.
+        row = row.debug_selector(|| "ws-writer-row".into());
+        let part = moved(since, CURSOR_SLIDES);
+        code = code.flex().items_center().child(
+            div().relative().h(px(CODE_LINE)).w_0().child(
+                div()
+                    .debug_selector(|| "ws-writer-caret".into())
                     .absolute()
                     .left(px(2.0))
+                    .top(px(-CODE_LINE * (1.0 - part)))
                     .h(px(CODE_LINE))
                     .flex()
                     .items_center()
@@ -364,35 +386,15 @@ fn code_row(
                             .text_size(px(10.0))
                             .text_color(theme::surface())
                             .child(writer.clone()),
-                    )
-                    .with_animation(
-                        ("ws-cursor", at),
-                        Animation::new(CURSOR_SLIDES).with_easing(ease_out_cubic),
-                        |caret, part| caret.top(px(-CODE_LINE * (1.0 - part))),
-                    );
-                code = code
-                    .flex()
-                    .items_center()
-                    .child(div().relative().h(px(CODE_LINE)).w_0().child(caret));
-            }
-            if *entering {
-                code.with_animation(
-                    ("ws-line-in", at),
-                    Animation::new(LINE_ENTERS).with_easing(ease_out_cubic),
-                    |code, part| code.opacity(part).ml(px(-14.0 * (1.0 - part))),
-                )
-                .into_any_element()
-            } else {
-                code.into_any_element()
-            }
-        }
-        _ => code.into_any_element(),
-    };
+                    ),
+            ),
+        );
+    }
     row = row
         .child(mark)
         .child(number(Some(at + 1), 44.0))
         .child(code);
-    if let Some((_, _, since)) = arrived {
+    if let Some((_, since)) = arrived {
         let left = 1.0 - (since.elapsed().as_secs_f32() / LINE_GLOWS.as_secs_f32()).min(1.0);
         row = row.bg(theme::mix(theme::success(), theme::surface(), 0.16 * left));
     }
@@ -424,7 +426,7 @@ pub(crate) fn source(
     let glowing = gutter
         .arrived
         .as_ref()
-        .map(|(_, _, at)| (*at, LINE_GLOWS))
+        .map(|(_, at)| (*at, LINE_GLOWS))
         .or_else(|| gutter.target.map(|(_, at)| (at, TARGET_GLOWS)))
         .filter(|_| !reduced_motion());
     let drawn = Arc::clone(doc);
@@ -458,17 +460,16 @@ pub(crate) fn source(
         .text_size(px(12.5))
         .text_color(theme::text())
         .child(list)
-        .map(|view| match glowing {
-            Some((since, lasts)) => view
-                .with_animation(
-                    // Each glow is its own animation, so a later one repaints too.
-                    SharedString::from(format!("ws-glow:{since:?}")),
-                    Animation::new(lasts),
-                    |view, _| view,
-                )
-                .into_any_element(),
-            None => view.into_any_element(),
-        })
+        // Beside the list and not around it: what is in the list keeps its state as it ends.
+        .children(glowing.map(|(since, lasts)| {
+            div().absolute().size_0().with_animation(
+                // Each glow is its own animation, so a later one repaints too.
+                SharedString::from(format!("ws-glow:{since:?}")),
+                Animation::new(lasts),
+                |glow, _| glow,
+            )
+        }))
+        .into_any_element()
 }
 
 pub(crate) fn empty(words: &'static str) -> AnyElement {
