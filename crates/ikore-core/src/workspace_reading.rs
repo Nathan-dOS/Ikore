@@ -210,7 +210,12 @@ pub fn resolve_in_project(root: &Path, relative: &str) -> Result<PathBuf, String
 pub(crate) fn inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let normalized = relative.replace('\\', "/");
     let path = Path::new(&normalized);
+    // A drive (`C:`) names a place outside, also where the system would take it as a folder.
+    let drive = normalized.split('/').next().is_some_and(|first| {
+        first.len() == 2 && first.ends_with(':') && first.as_bytes()[0].is_ascii_alphabetic()
+    });
     let ok = !normalized.is_empty()
+        && !drive
         && path
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
