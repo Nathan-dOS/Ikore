@@ -83,14 +83,16 @@ pub(crate) struct FileKey {
     pub(crate) path: String,
 }
 
-/// The view of all changes not committed, arquivo by arquivo (`R55`).
+/// The view of all changes not committed, file by file (`R55`).
 pub(crate) const CHANGES_PATH: &str = "@changes";
 
 impl FileKey {
     pub(crate) fn project(path: impl Into<String>) -> Self {
+        let path = path.into();
         Self {
             root: Root::Project,
-            path: path.into().replace('\\', "/"),
+            // One spelling for one file, so a lock or a tab is found however it was written.
+            path: ikore_core::workspace_reading::normalize_relative(&path).unwrap_or(path),
         }
     }
 
@@ -360,7 +362,10 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) zip_selected: Option<usize>,
     pub(crate) diff: Option<DiffView>,
     pub(crate) editing: Option<Editing>,
-    pub(crate) drafts: HashMap<FileKey, Draft>,
+    /// Typed text kept aside, by project folder and file.
+    pub(crate) drafts: HashMap<(PathBuf, FileKey), Draft>,
+    /// The developer was told that closing loses the drafts.
+    pub(crate) close_warned: bool,
     pub(crate) view_branch: Option<String>,
     pub(crate) branch_files: Option<BranchFiles>,
     pub(crate) branch_menu: bool,
@@ -386,13 +391,52 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) search_task: Option<Task<()>>,
     pub(crate) preferences_read: bool,
     pub(crate) load_task: Option<Task<()>>,
+    /// One listing at a time: what changes meanwhile is listed after it.
+    pub(crate) listing_running: bool,
+    pub(crate) listing_dirty: bool,
+    /// Files changed while another screen was in view.
+    pub(crate) stale: bool,
     pub(crate) live_task: Option<Task<()>>,
     pub(crate) read_tasks: HashMap<FileKey, Task<()>>,
-    /// Counts the reloads asked, so an older answer does not replace a newer one.
-    pub(crate) generation: u64,
+    /// Counts the projects shown, so an answer asked for another one is dropped.
+    pub(crate) epoch: u64,
+    /// Why a file could not be read, until it is read again.
+    pub(crate) read_errors: HashMap<FileKey, SharedString>,
+    /// Answers too costly to make each frame, by what they were made of.
+    pub(crate) memo: Memo,
     /// A shot holds the clock still.
     pub(crate) fixed_now: Option<i64>,
-    pub(crate) status_line: Option<SharedString>,
+}
+
+/// The last answer of each costly computation of a screen that draws every frame.
+#[derive(Default)]
+pub(crate) struct Memo(std::cell::RefCell<Answers>);
+
+type Answers = HashMap<&'static str, (u64, Rc<dyn std::any::Any>)>;
+
+impl Memo {
+    pub(crate) fn get<T: 'static>(
+        &self,
+        what: &'static str,
+        made_of: impl std::hash::Hash,
+        make: impl FnOnce() -> T,
+    ) -> Rc<T> {
+        use std::hash::BuildHasher;
+        let stamp =
+            std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+                .hash_one(made_of);
+        if let Some((kept, value)) = self.0.borrow().get(what)
+            && *kept == stamp
+            && let Ok(value) = Rc::clone(value).downcast::<T>()
+        {
+            return value;
+        }
+        let value = Rc::new(make());
+        self.0
+            .borrow_mut()
+            .insert(what, (stamp, Rc::clone(&value) as Rc<dyn std::any::Any>));
+        value
+    }
 }
 
 impl WorkspaceV4 {

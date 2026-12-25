@@ -89,76 +89,54 @@ pub enum EnvLine {
     },
 }
 
+/// Every value is a secret until the developer asks to see it: a guess by name or shape would
+/// show some. A quoted value may go on over lines; lines that are not settings are hidden.
 pub fn parse_env(text: &str) -> Vec<EnvLine> {
-    text.lines()
-        .map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                return EnvLine::Blank;
+    const HIDDEN: &str = "\u{2022}\u{2022}\u{2022}\u{2022}";
+    let mut out = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out.push(EnvLine::Blank);
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            // A setting commented out is still a secret.
+            let words = match trimmed.split_once('=') {
+                Some((name, value)) if !value.trim().is_empty() => format!("{name}={HIDDEN}"),
+                _ => trimmed.to_owned(),
+            };
+            out.push(EnvLine::Comment(words));
+            continue;
+        }
+        let assignment = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+        let Some((name, value)) = assignment.split_once('=') else {
+            out.push(EnvLine::Comment(HIDDEN.to_owned()));
+            continue;
+        };
+        let mut value = value.trim().to_owned();
+        if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+            while !(value.len() > 1 && value.ends_with(quote)) {
+                let Some(next) = lines.next() else {
+                    break;
+                };
+                value.push('\n');
+                value.push_str(next.trim_end());
             }
-            if trimmed.starts_with('#') {
-                return EnvLine::Comment(trimmed.to_owned());
-            }
-            let assignment = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-            match assignment.split_once('=') {
-                Some((name, value)) => {
-                    let name = name.trim().to_owned();
-                    let value = value.trim().trim_matches(['"', '\'']).to_owned();
-                    let secret = is_secret(&name, &value);
-                    EnvLine::Variable {
-                        name,
-                        value,
-                        secret,
-                    }
-                }
-                None => EnvLine::Comment(trimmed.to_owned()),
-            }
-        })
-        .collect()
-}
-
-/// Masked unless it is plainly harmless: an unknown value is treated as a secret.
-fn is_secret(name: &str, value: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    const SENSITIVE: [&str; 11] = [
-        "KEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "PWD",
-        "CREDENTIAL",
-        "AUTH",
-        "PRIVATE",
-        "CERT",
-        "DSN",
-    ];
-    if value.is_empty() {
-        return false;
+            value = value[1..]
+                .strip_suffix(quote)
+                .unwrap_or(&value[1..])
+                .to_owned();
+        }
+        let secret = !value.is_empty();
+        out.push(EnvLine::Variable {
+            name: name.trim().to_owned(),
+            value,
+            secret,
+        });
     }
-    if SENSITIVE.iter().any(|word| name.contains(word)) {
-        return true;
-    }
-    // A URL that carries a user and a password.
-    if value.split_once("://").is_some_and(|(_, rest)| {
-        rest.split('/')
-            .next()
-            .is_some_and(|host| host.contains('@'))
-    }) {
-        return true;
-    }
-    let lower = value.to_ascii_lowercase();
-    let path_like = value.starts_with(['%', '.', '/', '~', '$'])
-        || value
-            .get(1..3)
-            .is_some_and(|colon| colon == ":\\" || colon == ":/")
-        || (value.starts_with("http") && !value.contains('@') && !value.contains('?'));
-    let plain_word = value.len() <= 16
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphabetic() || matches!(c, '-' | '_'));
-    let number = value.parse::<f64>().is_ok();
-    !(path_like || plain_word || number || matches!(lower.as_str(), "true" | "false"))
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,28 +192,34 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_masked_and_plain_settings_are_not() {
+    fn every_value_is_masked_and_no_line_of_a_value_leaks() {
         let lines = parse_env(
-            "# note\nIKORE_LOG=info\nDIR=%LOCALAPPDATA%\\Ikore\nANTHROPIC_API_KEY=sk-abc\nDATABASE=postgres://me:pw@host/db\nX=9a8f7e6d5c4b3a21\nEMPTY=\n",
+            "# note\n# OPENAI_API_KEY=sk-abc\nIKORE_LOG=info\nDB_PASS=correcthorse\nexport PEM=\"-----BEGIN KEY-----\nMIIEvQIBADAN=\n-----END KEY-----\"\nEMPTY=\nsk-loose-line\n",
         );
-        let secret: Vec<_> = lines
-            .iter()
-            .filter_map(|line| match line {
-                EnvLine::Variable { name, secret, .. } => Some((name.as_str(), *secret)),
-                _ => None,
-            })
-            .collect();
         assert_eq!(
-            secret,
+            lines,
             [
-                ("IKORE_LOG", false),
-                ("DIR", false),
-                ("ANTHROPIC_API_KEY", true),
-                ("DATABASE", true),
-                ("X", true),
-                ("EMPTY", false),
+                EnvLine::Comment("# note".into()),
+                EnvLine::Comment("# OPENAI_API_KEY=\u{2022}\u{2022}\u{2022}\u{2022}".into()),
+                variable("IKORE_LOG", "info", true),
+                variable("DB_PASS", "correcthorse", true),
+                variable(
+                    "PEM",
+                    "-----BEGIN KEY-----\nMIIEvQIBADAN=\n-----END KEY-----",
+                    true
+                ),
+                variable("EMPTY", "", false),
+                EnvLine::Comment("\u{2022}\u{2022}\u{2022}\u{2022}".into()),
             ]
         );
+    }
+
+    fn variable(name: &str, value: &str, secret: bool) -> EnvLine {
+        EnvLine::Variable {
+            name: name.into(),
+            value: value.into(),
+            secret,
+        }
     }
 
     #[test]

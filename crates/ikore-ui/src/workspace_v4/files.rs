@@ -362,8 +362,7 @@ fn extension(path: &str) -> String {
 pub(crate) fn kind_of(key: &FileKey, bytes: &[u8]) -> Kind {
     let path = key.path.as_str();
     let ext = extension(path);
-    let name = key.name().to_ascii_lowercase();
-    if name == ".env" || name.starts_with(".env.") {
+    if super::backend::is_environment(path) {
         return Kind::Env;
     }
     match ext.as_str() {
@@ -507,10 +506,10 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
     } else {
         Vec::new()
     };
-    let (image, pixels) = if kind == Kind::Image {
-        picture(&bytes)
-    } else {
-        (None, None)
+    let (image, pixels) = match kind {
+        Kind::Image => picture(&bytes),
+        Kind::Svg => svg_picture(&bytes),
+        _ => (None, None),
     };
     let facts = match kind {
         Kind::Card(CardKind::Pdf) => pdf_facts(&bytes),
@@ -540,6 +539,63 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         pixels,
         facts,
     }
+}
+
+/// Whether an SVG draws by itself. The renderer reads whatever file or address an SVG names,
+/// a share of another machine included, so one that names any is only shown as its source.
+pub(crate) fn svg_is_self_contained(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<!doctype") || lower.contains("<!entity") {
+        return false;
+    }
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("href") {
+        rest = &rest[at + 4..];
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let Some(value) = value.trim_start().strip_prefix(['"', '\'']) else {
+            return false;
+        };
+        let value = value.trim_start();
+        let inline = [
+            "#",
+            "data:image/png",
+            "data:image/jpeg",
+            "data:image/gif",
+            "data:image/webp",
+        ];
+        if !inline.iter().any(|start| value.starts_with(start)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A self-contained SVG GPUI paints, and the size of its view box.
+fn svg_picture(bytes: &[u8]) -> (Option<Arc<gpui::Image>>, Option<(u32, u32)>) {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return (None, None);
+    };
+    if !svg_is_self_contained(text) {
+        return (None, None);
+    }
+    let size = text
+        .split_once("viewBox=")
+        .and_then(|(_, rest)| {
+            let quote = rest.chars().next()?;
+            rest[quote.len_utf8()..].split(quote).next()
+        })
+        .and_then(|view| {
+            let mut sides = view
+                .split([' ', ','])
+                .filter(|part| !part.is_empty())
+                .skip(2)
+                .map(|side| side.parse::<f32>().ok().filter(|side| *side >= 1.0));
+            Some((sides.next()??.ceil() as u32, sides.next()??.ceil() as u32))
+        });
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes.to_vec());
+    (Some(Arc::new(image)), size)
 }
 
 /// A picture GPUI paints, and its size.
@@ -641,6 +697,26 @@ mod tests {
         assert_eq!(kind(".env", "A=1"), Kind::Env);
         assert_eq!(kind("a.bin", "a\0b"), Kind::Binary);
         assert_eq!(kind("src/lib.rs", "fn a() {}"), Kind::Code(Language::Rust));
+    }
+
+    #[test]
+    fn an_svg_that_names_a_file_or_an_address_is_not_drawn() {
+        let drawn = |body: &str| svg_is_self_contained(&format!("<svg>{body}</svg>"));
+        assert!(drawn(
+            "<use href=\"#a\"/><image href=\"data:image/png;base64,AA\"/>"
+        ));
+        for bad in [
+            "<image href=\"\\\\host\\share\\x.png\"/>",
+            "<image xlink:href='photo.png'/>",
+            "<image HREF = \"https://x/y.png\"/>",
+            "<image href=\"data:image/svg+xml;base64,AA\"/>",
+            "<image href=photo.png/>",
+        ] {
+            assert!(!drawn(bad), "{bad}");
+        }
+        assert!(!svg_is_self_contained(
+            "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>"
+        ));
     }
 
     #[test]

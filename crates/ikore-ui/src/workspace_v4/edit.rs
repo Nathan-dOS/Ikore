@@ -8,7 +8,7 @@ use ikore_core::workspace_reading::SaveRefusal;
 use ikore_editor::merge::merge3;
 
 use super::view_bars::{action, edit_block};
-use super::{Draft, Editing, FileKey, files};
+use super::{Editing, FileKey, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::session::HeaderNoticeKind;
@@ -28,11 +28,18 @@ impl AppModel {
         let now = doc.text.to_string();
         let mut text = now.clone();
         let mut told = None;
-        if let Some(draft) = self.workspace_v4.drafts.get(&key).cloned() {
+        let kept = self
+            .workspace_v4
+            .listed
+            .clone()
+            .map(|root| (root, key.clone()));
+        if let Some(at) = kept.as_ref()
+            && let Some(draft) = self.workspace_v4.drafts.get(at).cloned()
+        {
             match merge3(&draft.base, &draft.text, &now) {
                 Some(joined) => {
                     text = joined;
-                    self.workspace_v4.drafts.remove(&key);
+                    self.workspace_v4.drafts.remove(at);
                     told = Some(if draft.base == now {
                         "Your kept changes are back in the editor."
                     } else {
@@ -106,24 +113,48 @@ impl AppModel {
 
     /// Keeps the typed text aside while an agent has the file (`R49`).
     pub(crate) fn ws_keep_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = self.workspace_v4.editing.take() else {
-            return;
-        };
-        let text = editing.editor.read(cx).buffer.text().to_string();
-        self.workspace_v4.drafts.insert(
-            editing.key,
-            Draft {
-                base: editing.original,
-                text,
-            },
-        );
+        self.ws_set_aside(cx);
         self.shell_focus.focus(window);
+        cx.notify();
+    }
+
+    /// Unsaved text would be lost with the window: the first try to close says so.
+    pub(crate) fn ws_may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let state = &self.workspace_v4;
+        if state
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.editor.read(cx).buffer.text() != editing.original)
+        {
+            let name = state
+                .editing
+                .as_ref()
+                .map(|editing| editing.key.name().to_owned())
+                .unwrap_or_default();
+            self.select_view(crate::app_model::AppView::Workspace, cx);
+            self.push_header_notice(
+                HeaderNoticeKind::Warning,
+                format!("Save or discard your changes to {name} before closing."),
+                cx,
+            );
+            return false;
+        }
+        if state.drafts.is_empty() || state.close_warned {
+            return true;
+        }
+        let names = state
+            .drafts
+            .keys()
+            .map(|(_, key)| key.name().to_owned())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.workspace_v4.close_warned = true;
         self.push_header_notice(
-            HeaderNoticeKind::Notice,
-            "Draft kept. Edit again when the file is free and it comes back.",
+            HeaderNoticeKind::Warning,
+            format!("Drafts of {names} are lost when the app closes. Close again to quit."),
             cx,
         );
-        cx.notify();
+        false
     }
 
     pub(crate) fn ws_save(&mut self, cx: &mut Context<Self>) {
@@ -158,6 +189,8 @@ impl AppModel {
         }
         let note = key.path.starts_with("observatory/") && key.path.ends_with(".md");
         let check = note.then(|| backend.check_note(root.clone(), key.path.clone(), text.clone()));
+        let asked = key.clone();
+        let saving_in = root.clone();
         cx.spawn(async move |this, cx| {
             if let Some(check) = check {
                 let problems = check.await.unwrap_or_else(|error| {
@@ -169,7 +202,12 @@ impl AppModel {
                 });
                 if !problems.is_empty() {
                     let _ = this.update(cx, |model, cx| {
-                        if let Some(editing) = model.workspace_v4.editing.as_mut() {
+                        if let Some(editing) = model
+                            .workspace_v4
+                            .editing
+                            .as_mut()
+                            .filter(|editing| editing.key == asked)
+                        {
                             editing.saving = false;
                             let lines: Vec<u32> = problems
                                 .iter()
@@ -188,7 +226,9 @@ impl AppModel {
             let saved = backend
                 .save(root, project, key.path.clone(), revision, text.clone())
                 .await;
-            let _ = this.update(cx, |model, cx| model.ws_saved(key, text, saved, cx));
+            let _ = this.update(cx, |model, cx| {
+                model.ws_saved(saving_in, key, text, saved, cx)
+            });
         })
         .detach();
         cx.notify();
@@ -196,15 +236,43 @@ impl AppModel {
 
     fn ws_saved(
         &mut self,
+        root: std::path::PathBuf,
         key: FileKey,
         text: String,
         saved: Result<super::backend::Saved, String>,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace_v4.listed.as_ref() != Some(&root) {
+            // Another project is on screen: only say what became of the save.
+            match saved {
+                Ok(Ok(_)) => self.set_status_message(format!("{} saved", key.name())),
+                Ok(Err(refusal)) => {
+                    self.push_header_notice(HeaderNoticeKind::Warning, refusal.to_string(), cx)
+                }
+                Err(error) => self.push_header_notice(HeaderNoticeKind::Error, error, cx),
+            }
+            return;
+        }
         match saved {
             Ok(Ok(revision)) => {
-                self.workspace_v4.editing = None;
                 self.sky.editor_error_lines.remove(&key.path);
+                if let Some(editing) = self
+                    .workspace_v4
+                    .editing
+                    .as_mut()
+                    .filter(|editing| editing.key == key)
+                {
+                    if editing.editor.read(cx).buffer.text() == text {
+                        self.workspace_v4.editing = None;
+                    } else {
+                        // Typed on while it was saving: the editor stays, over the saved text.
+                        editing.original = text.clone();
+                        editing.revision = revision.clone();
+                        editing.saving = false;
+                        editing.problems.clear();
+                        editing.conflict = None;
+                    }
+                }
                 if self.workspace.read(cx).tab(&key.path).is_some() {
                     let content = text.clone();
                     let path = key.path.clone();
@@ -233,7 +301,12 @@ impl AppModel {
                 self.ws_list(cx);
             }
             Ok(Err(refusal)) => {
-                if let Some(editing) = self.workspace_v4.editing.as_mut() {
+                if let Some(editing) = self
+                    .workspace_v4
+                    .editing
+                    .as_mut()
+                    .filter(|editing| editing.key == key)
+                {
                     editing.saving = false;
                     editing.conflict = Some(match &refusal {
                         SaveRefusal::Held(execution) => execution.clone(),
@@ -243,7 +316,12 @@ impl AppModel {
                 self.push_header_notice(HeaderNoticeKind::Warning, refusal.to_string(), cx);
             }
             Err(error) => {
-                if let Some(editing) = self.workspace_v4.editing.as_mut() {
+                if let Some(editing) = self
+                    .workspace_v4
+                    .editing
+                    .as_mut()
+                    .filter(|editing| editing.key == key)
+                {
                     editing.saving = false;
                 }
                 self.push_header_notice(HeaderNoticeKind::Error, error, cx);

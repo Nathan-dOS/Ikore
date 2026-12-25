@@ -113,6 +113,19 @@ fn another_branch_is_read_without_touching_the_checkout_and_saves_are_guarded() 
         core.save_project_text(root, "project", "README.md", &saved, "over the agent"),
         Err(SaveRefusal::Held("Implementation #43".into()))
     );
+    // However the path is written, the file an execution holds is the same file (`N51`).
+    for spelling in [
+        "./README.md",
+        "src/../README.md",
+        ".//README.md",
+        "readme.MD",
+    ] {
+        let saved = core.save_project_text(root, "project", spelling, &saved, "over");
+        assert!(
+            matches!(saved, Err(SaveRefusal::Held(_) | SaveRefusal::Failed(_))),
+            "{spelling}: {saved:?}"
+        );
+    }
     assert_eq!(
         fs::read_to_string(root.join("README.md")).unwrap(),
         "# Read me\n\nMore.\n"

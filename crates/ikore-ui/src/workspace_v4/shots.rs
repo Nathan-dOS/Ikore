@@ -175,8 +175,19 @@ impl AppModel {
         let many = shot == Shot::Many;
         // The live shot shows Ferro in the middle of writing.
         let live = shot == Shot::Live;
-        let written = if live { 7 } else { WRITTEN };
+        // By hand, Ferro is still writing; captures and tests hold still.
+        let by_hand = shot == Shot::Demo
+            && !cfg!(test)
+            && std::env::var_os("IKORE_VISUAL_QA_READY_FILE").is_none();
+        let written = match (live, by_hand) {
+            (true, _) => 7,
+            (_, true) => 2,
+            _ => WRITTEN,
+        };
         let mut backend = DemoBackend::new(many, live, written, SHOT_NOW);
+        if by_hand {
+            backend = backend.writes_while_read();
+        }
         if shot == Shot::Binary {
             backend.add(
                 "assets/brand/icon.bin",

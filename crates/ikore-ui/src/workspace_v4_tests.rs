@@ -448,6 +448,113 @@ fn editing_shows_where_the_caret_is(cx: &mut TestAppContext) {
     assert!(there(visual, "status-ws-caret"));
 }
 
+fn type_over(model: &Entity<AppModel>, visual: &mut VisualTestContext, text: &str) {
+    let text = text.to_owned();
+    model.update(visual, |m, cx| {
+        let editor = m.workspace_v4.editing.as_ref().unwrap().editor.clone();
+        editor.update(cx, |editor, cx| editor.reset_plain_text(text, cx));
+    });
+}
+
+fn typed_now(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> Option<String> {
+    model.read_with(visual, |m, cx| {
+        let editing = m.workspace_v4.editing.as_ref()?;
+        Some(editing.editor.read(cx).buffer.text().to_string())
+    })
+}
+
+/// Files that change while another screen is up close neither the tabs nor the editor, and a
+/// close of the app with unsaved text is stopped.
+#[gpui::test]
+fn another_screen_keeps_the_editor_and_the_tabs(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    click(visual, "ws-edit");
+    type_over(&model, visual, "typed\n");
+    let before = model.read_with(visual, |m, _| m.workspace_v4.tabs.len());
+    model.update(visual, |m, cx| {
+        m.select_view(AppView::Logs, cx);
+        m.ws_changed(cx);
+        m.select_view(AppView::Workspace, cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(typed_now(&model, visual).as_deref(), Some("typed\n"));
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.tabs.len()),
+        before
+    );
+    assert!(!model.update(visual, |m, cx| m.ws_may_close(cx)));
+}
+
+/// Looking at another branch keeps what was typed as a draft, which comes back.
+#[gpui::test]
+fn reading_a_branch_keeps_the_typed_text_as_a_draft(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    click(visual, "ws-edit");
+    type_over(&model, visual, "typed\n");
+    model.update(visual, |m, cx| {
+        m.ws_view_branch(Some("feat/canvas-zoom".into()), cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(typed_now(&model, visual), None);
+    model.update(visual, |m, cx| m.ws_view_branch(None, cx));
+    visual.run_until_parked();
+    click(visual, "ws-edit");
+    assert_eq!(typed_now(&model, visual).as_deref(), Some("typed\n"));
+}
+
+/// Typing while a save is on its way is not lost with the editor.
+#[gpui::test]
+fn typing_during_a_save_keeps_the_editor(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    click(visual, "ws-edit");
+    type_over(&model, visual, "first\n");
+    model.update(visual, |m, cx| {
+        m.ws_save(cx);
+        let editor = m.workspace_v4.editing.as_ref().unwrap().editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.reset_plain_text("first and more\n".into(), cx)
+        });
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        typed_now(&model, visual).as_deref(),
+        Some("first and more\n")
+    );
+    let original = model.read_with(visual, |m, _| {
+        m.workspace_v4.editing.as_ref().map(|e| e.original.clone())
+    });
+    assert_eq!(original.as_deref(), Some("first\n"));
+}
+
+/// Environment values have no diff and no editor here, and text that is not UTF-8 is not
+/// saved over.
+#[gpui::test]
+fn secrets_and_other_encodings_are_left_alone(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Env);
+    assert!(!there(visual, "ws-diff"));
+    model.update(visual, |m, cx| {
+        m.ws_toggle_diff(cx);
+        assert!(m.workspace_v4.diff.is_none());
+    });
+    let why = model.read_with(visual, |m, _| {
+        let read = |path: &str, bytes: &[u8]| {
+            let doc = crate::workspace_v4::files::read(
+                FileKey::project(path),
+                ikore_core::workspace_reading::ProjectFile {
+                    size: bytes.len() as u64,
+                    modified_ms: 0,
+                    revision: "r".into(),
+                    bytes: bytes.to_vec(),
+                },
+            );
+            crate::workspace_v4::view_bars::edit_block(m, &doc.key, &doc)
+        };
+        (read(".ENV", b"A=1\n"), read("notes.txt", b"a\xe7\xe3o\n"))
+    });
+    assert!(why.0.is_some_and(|why| why.contains("Values stay hidden")));
+    assert!(why.1.is_some_and(|why| why.contains("UTF-8")));
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {

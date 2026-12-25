@@ -81,10 +81,14 @@ const SEARCHED_FILES: usize = 20_000;
 const SEARCHED_BYTES: u64 = 512 * 1024;
 const MOST_HITS: usize = 200;
 
-/// `.env` and its family.
+/// `.env` and its family, however they are cased.
 pub(crate) fn is_environment(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name == ".env" || name.starts_with(".env.")
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    name == ".env" || name.starts_with(".env.") || name.ends_with(".env")
 }
 
 /// Lines of text files that hold `query`, ignoring case.
@@ -100,7 +104,10 @@ pub(crate) fn search_files(root: &std::path::Path, files: &[String], query: &str
         .filter(|path| !is_environment(path))
         .take(SEARCHED_FILES)
     {
-        let full = root.join(path);
+        // A link that leaves the project is not followed.
+        let Ok(full) = ikore_core::workspace_reading::resolve_in_project(root, path) else {
+            continue;
+        };
         if std::fs::metadata(&full).map_or(true, |meta| meta.len() > SEARCHED_BYTES) {
             continue;
         }
@@ -263,7 +270,10 @@ impl ReadingBackend for CoreReadingBackend {
     }
 
     fn externally(&self, root: PathBuf, key: FileKey) -> Option<PathBuf> {
-        let full = extra_base(&root, key.root)?.join(&key.path);
-        full.exists().then_some(full)
+        let base = extra_base(&root, key.root)?;
+        // Inside the root, links followed.
+        ikore_core::workspace_reading::resolve_in_project(&base, &key.path)
+            .ok()
+            .filter(|full| full.exists())
     }
 }

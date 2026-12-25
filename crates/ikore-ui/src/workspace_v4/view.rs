@@ -385,6 +385,19 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .into_any_element()
 }
 
+/// What a group of the box holds, told on hover (`N236`).
+fn group_words(group: Group) -> &'static str {
+    match group {
+        Group::Highlighted => "What to look at first: the files moving now and the ones you use.",
+        Group::Differs => "Files that are not the same on the branch you are reading.",
+        Group::Now => "Files an agent holds or reads right now.",
+        Group::MostUsed => "By how often you opened each one, weighed by how recent.",
+        Group::ByAgent => "The last file each agent touched.",
+        Group::Changed => "Changed since the last commit.",
+        Group::Attention => "Notes with Stars that no longer match the code, or wait for you.",
+    }
+}
+
 fn group_header(
     id: impl Into<SharedString>,
     name: String,
@@ -414,6 +427,7 @@ fn group_header(
         .when(top, |h| h.font_weight(FontWeight::SEMIBOLD))
         .hover(|s| s.text_color(theme::text()))
         .on_click(cx.listener(move |model, _, _, cx| model.ws_toggle_group(group, cx)))
+        .tooltip(text_tooltip(group_words(group)))
         .child(icon(
             if open {
                 Icon::ChevronDown
@@ -1224,9 +1238,9 @@ fn body(
     }
     let Some(doc) = state.docs.get(key).cloned() else {
         let words = state
-            .status_line
-            .clone()
-            .filter(|_| !state.read_tasks.contains_key(key) || state.backend.is_none())
+            .read_errors
+            .get(key)
+            .cloned()
             .unwrap_or_else(|| "Reading…".into());
         return div()
             .p(px(24.0))

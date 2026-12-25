@@ -74,8 +74,17 @@ pub struct Diagram {
     pub frames: Vec<Frame>,
 }
 
+const MOST_SOURCE: usize = 20_000;
+const MOST_LINKS: usize = 600;
+const MOST_STEPS: usize = 400;
+const MOST_ACTORS: usize = 60;
+
 /// The diagram of a fence, or `None` for a kind this module does not draw.
 pub fn layout(source: &str) -> Option<Diagram> {
+    // A page is no place for a huge graph; past these limits the fence shows as code.
+    if source.len() > MOST_SOURCE {
+        return None;
+    }
     let mut lines = source
         .lines()
         .map(str::trim)
@@ -358,6 +367,9 @@ fn parse_flow(lines: &[&str]) -> Graph {
             }
             for &a in &from {
                 for &b in &to {
+                    if graph.links.len() > MOST_LINKS {
+                        break;
+                    }
                     graph.links.push(Link {
                         from: a,
                         to: b,
@@ -452,7 +464,7 @@ fn size_of(node: &Node) -> (f32, f32) {
 /// neighbours, then places the layers along the direction.
 fn flow(graph: Graph, direction: Direction) -> Option<Diagram> {
     let count = graph.nodes.len();
-    if count == 0 || count > 400 {
+    if count == 0 || count > 400 || graph.links.len() > MOST_LINKS {
         return None;
     }
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); count];
@@ -821,7 +833,7 @@ fn sequence(lines: &[&str]) -> Option<Diagram> {
             steps.push(Step::Message(a, b, text.trim().to_owned(), dashed, head));
         }
     }
-    if names.is_empty() {
+    if names.is_empty() || names.len() > MOST_ACTORS || steps.len() > MOST_STEPS {
         return None;
     }
     let widest_word = steps
@@ -977,6 +989,15 @@ mod tests {
             .iter()
             .find(|shape| shape.lines.join(" ") == label)
             .unwrap_or_else(|| panic!("no shape says {label}: {:?}", diagram.shapes))
+    }
+
+    #[test]
+    fn a_diagram_made_to_explode_is_shown_as_its_source() {
+        let many = vec!["a"; 3_000].join("&");
+        let source = format!("flowchart LR\n{many} --> {many}\n");
+        assert!(layout(&source).is_none());
+        let talk = format!("sequenceDiagram\n{}", "A->>B: hi\n".repeat(2_000));
+        assert!(layout(&talk).is_none());
     }
 
     #[test]

@@ -238,6 +238,8 @@ pub(crate) struct DemoBackend {
     pub(crate) written: Arc<Mutex<usize>>,
     /// Whether the agents go on writing.
     pub(crate) live: bool,
+    /// Ferro writes a line each time its file is read.
+    by_hand: bool,
     now: i64,
 }
 
@@ -363,8 +365,16 @@ impl DemoBackend {
             many,
             written: Arc::new(Mutex::new(written)),
             live,
+            by_hand: false,
             now,
         }
+    }
+
+    /// For the demonstration opened by hand: Ferro writes a line each time its file is read, so
+    /// the writing shows whenever the developer is looking.
+    pub(crate) fn writes_while_read(mut self) -> Self {
+        self.by_hand = true;
+        self
     }
 
     /// Adds a file a shot needs.
@@ -716,6 +726,10 @@ impl ReadingBackend for DemoBackend {
     }
 
     fn read(&self, _root: PathBuf, key: FileKey, branch: Option<String>) -> Reply<ProjectFile> {
+        if self.by_hand && key.path == LANES {
+            let mut written = self.written.lock().unwrap_or_else(|p| p.into_inner());
+            *written = (*written + 1).min(FERRO_LINES.len());
+        }
         let bytes = match &branch {
             Some(branch) if key.root == Root::Project => self.branch_version(branch, &key.path),
             _ => self.bytes(&key),

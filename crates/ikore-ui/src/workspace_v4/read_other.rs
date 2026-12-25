@@ -320,6 +320,11 @@ fn property_line(name: &str, kind: &str, what: &str, depth: usize) -> AnyElement
         .into_any_element()
 }
 
+/// The blocks of a Markdown cell, parsed once for the same words.
+fn parsed(source: &str) -> std::rc::Rc<Vec<ikore_editor::rich::Block>> {
+    super::read_page::kept(("notebook", source), || parse_rich(source))
+}
+
 fn properties(schema: &Value, depth: usize, out: &mut Vec<AnyElement>) {
     if depth > 6 || out.len() > 500 {
         return;
@@ -665,9 +670,7 @@ pub(crate) fn env(
             .text_size(px(12.5))
             .text_color(theme::text_muted())
             .child(icon(Icon::Lock, px(13.0), theme::text_muted()))
-            .child(
-                "Secret values are hidden. Show reveals one at a time, until you leave the file.",
-            )
+            .child("Every value is hidden. Show reveals one at a time, until you leave the file.")
             .into_any_element(),
     ];
     for (at, line) in doc.env.iter().enumerate() {
@@ -701,7 +704,7 @@ pub(crate) fn env(
                             let name = name.clone();
                             move || format!("ws-env:{name}")
                         })
-                        .h(px(30.0))
+                        .min_h(px(30.0))
                         .px(px(12.0))
                         .flex()
                         .items_center()
@@ -722,7 +725,7 @@ pub(crate) fn env(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .when(!shown, |words| words.truncate())
                                 .text_color(if shown {
                                     theme::success()
                                 } else {
@@ -782,7 +785,7 @@ pub(crate) fn notebook(
         let kind = cell.get("cell_type").and_then(Value::text).unwrap_or("raw");
         let source = joined(cell.get("source"));
         if kind == "markdown" {
-            for (part, block) in parse_rich(&source).into_iter().enumerate() {
+            for (part, block) in parsed(&source).iter().cloned().enumerate() {
                 use ikore_editor::rich::Block;
                 content.push(match block {
                     Block::Heading { level, text, .. } => div()
@@ -929,12 +932,29 @@ pub(crate) fn html(
 pub(crate) fn svg(
     model: &mut AppModel,
     doc: &Arc<files::Doc>,
-    _cx: &mut Context<AppModel>,
+    cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    let image = Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Svg,
-        doc.bytes.as_ref().clone(),
-    ));
+    // One that names another file or address is shown as its source.
+    let Some(image) = doc.image.clone() else {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .debug_selector(|| "ws-svg-source".into())
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(theme::text_subtle())
+                    .child(
+                        "This SVG names other files or addresses, so it is shown as its source.",
+                    ),
+            )
+            .child(super::read_code::source(model, doc, cx))
+            .into_any_element();
+    };
     scrolled(
         "ws-svg",
         vec![
@@ -1238,10 +1258,17 @@ pub(crate) fn zip(
             )
     });
     let entry = &entries[selected];
-    let preview: AnyElement = match ikore_editor::archive::read(&doc.bytes, entry, 4 * 1024 * 1024)
-    {
-        Some(bytes) => {
-            let (image, pixels) = files::picture(&bytes);
+    // Inflated once for each entry chosen, not on every frame.
+    let made_of = (&doc.key, &doc.revision, selected);
+    let read = model.workspace_v4.memo.get("zip", made_of, || {
+        ikore_editor::archive::read(&doc.bytes, entry, 4 * 1024 * 1024).map(|bytes| {
+            let picture = files::picture(&bytes);
+            (bytes, picture)
+        })
+    });
+    let preview: AnyElement = match read.as_ref() {
+        Some((bytes, (image, pixels))) => {
+            let (image, pixels) = (image.clone(), *pixels);
             match image {
                 Some(image) => {
                     let (w, h) = pixels.unwrap_or((320, 200));
@@ -1253,7 +1280,7 @@ pub(crate) fn zip(
                     .text_size(px(11.5))
                     .text_color(theme::text_muted())
                     .children(
-                        String::from_utf8_lossy(&bytes)
+                        String::from_utf8_lossy(bytes)
                             .lines()
                             .take(40)
                             .map(|line| div().truncate().child(line.to_owned())),

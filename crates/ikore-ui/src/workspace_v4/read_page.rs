@@ -416,9 +416,39 @@ fn table(
         .into_any_element()
 }
 
+/// What a page needs of its own words (colors of code, blocks of a cell), made once: a page is
+/// drawn every frame it moves.
+pub(crate) fn kept<T: 'static>(words: (&str, &str), make: impl FnOnce() -> T) -> std::rc::Rc<T> {
+    use std::any::Any;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::BuildHasher;
+    thread_local! {
+        static KEPT: RefCell<HashMap<u64, std::rc::Rc<dyn Any>>> = RefCell::default();
+    }
+    const MOST: usize = 400;
+    let stamp =
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+            .hash_one(words);
+    let found = KEPT.with_borrow(|kept| kept.get(&stamp).cloned());
+    if let Some(found) = found.and_then(|value| value.downcast::<T>().ok()) {
+        return found;
+    }
+    let value = std::rc::Rc::new(make());
+    KEPT.with_borrow_mut(|kept| {
+        if kept.len() >= MOST {
+            kept.clear();
+        }
+        kept.insert(stamp, std::rc::Rc::clone(&value) as std::rc::Rc<dyn Any>);
+    });
+    value
+}
+
 pub(crate) fn code_block(language: &str, code: &str) -> AnyElement {
     let lang = Language::of(language);
-    let colors = highlight(lang, code.trim_end_matches('\n'));
+    let colors = kept((language, code), || {
+        highlight(lang, code.trim_end_matches('\n'))
+    });
     let lines = code
         .trim_end_matches('\n')
         .split('\n')
@@ -505,6 +535,19 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
             .get(target)
             .and_then(|doc| doc.image.clone().map(|image| (image, doc.pixels)))
     });
+    // A file that reads but does not draw (an SVG that names other files) says so.
+    let undrawn = found
+        .as_ref()
+        .is_some_and(|target| page.model.workspace_v4.docs.contains_key(target))
+        && picture.is_none();
+    if undrawn {
+        return div()
+            .mb(px(12.0))
+            .text_size(px(12.0))
+            .text_color(theme::text_subtle())
+            .child(format!("Image not shown: {source}"))
+            .into_any_element();
+    }
     match (picture, found) {
         (Some((picture, pixels)), Some(target)) => {
             let (w, h) = pixels.unwrap_or((640, 360));
@@ -961,11 +1004,13 @@ pub(crate) fn page(
 
 /// A short id of a Star, as the Observatory shows it.
 fn short_id(id: &str) -> String {
-    let id = id.trim_start_matches("star_");
+    // By characters: a note may write anything as an id.
+    let id: Vec<char> = id.trim_start_matches("star_").chars().collect();
     if id.len() > 8 {
-        format!("{}…{}", &id[..4], &id[id.len() - 4..])
+        let ends = |part: &[char]| part.iter().collect::<String>();
+        format!("{}…{}", ends(&id[..4]), ends(&id[id.len() - 4..]))
     } else {
-        id.to_owned()
+        id.into_iter().collect()
     }
 }
 

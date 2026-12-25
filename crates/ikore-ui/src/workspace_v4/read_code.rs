@@ -610,7 +610,7 @@ fn diff_rows(
     (added, removed)
 }
 
-fn diff_list(rows: Vec<DiffRowView>, cx: &mut Context<AppModel>) -> AnyElement {
+fn diff_list(rows: Rc<Vec<DiffRowView>>, cx: &mut Context<AppModel>) -> AnyElement {
     if rows.is_empty() {
         return empty("The two versions are the same.");
     }
@@ -621,7 +621,6 @@ fn diff_list(rows: Vec<DiffRowView>, cx: &mut Context<AppModel>) -> AnyElement {
             _ => 0,
         })
         .unwrap_or(0);
-    let rows = Rc::new(rows);
     let list = uniform_list(
         "ws-diff-rows",
         count,
@@ -763,14 +762,32 @@ pub(crate) fn diff(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEleme
     let Some(diff) = model.workspace_v4.diff.clone() else {
         return empty("Nothing to compare.");
     };
-    let mut rows = Vec::new();
-    diff_rows(
-        &diff.left,
-        &diff.right,
-        Language::of(&diff.key.path),
-        &diff.open,
-        0,
-        &mut rows,
+    if super::backend::is_environment(&diff.key.path) {
+        return empty("Values stay hidden, so environment files have no diff here.");
+    }
+    let mut open: Vec<usize> = diff.open.iter().copied().collect();
+    open.sort_unstable();
+    // The same two texts and open stretches give the same rows: not made again each frame.
+    let rows = model.workspace_v4.memo.get(
+        "diff",
+        (
+            &diff.key,
+            Arc::as_ptr(&diff.left) as *const u8 as usize,
+            Arc::as_ptr(&diff.right) as *const u8 as usize,
+            open,
+        ),
+        || {
+            let mut rows = Vec::new();
+            diff_rows(
+                &diff.left,
+                &diff.right,
+                Language::of(&diff.key.path),
+                &diff.open,
+                0,
+                &mut rows,
+            );
+            rows
+        },
     );
     diff_list(rows, cx)
 }
@@ -790,63 +807,86 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
     if changed.is_empty() {
         return empty("Nothing changed since the last commit.");
     }
-    let open = state.open_gaps.clone();
-    let mut rows = Vec::new();
-    let mut waiting = false;
-    for (index, (path, change)) in changed.iter().enumerate() {
-        let key = FileKey::project(path.clone());
-        let secret = super::backend::is_environment(path);
-        if secret
-            || state
-                .docs
-                .get(&key)
-                .is_some_and(|doc| doc.text.is_empty() && !doc.bytes.is_empty())
-        {
-            let note = match change {
-                _ if secret => "binary · environment values are not shown here",
-                Change::Untracked => "binary · new, not in Git",
-                _ => "binary · open to compare",
+    let mut opened: Vec<usize> = state.open_gaps.iter().copied().collect();
+    opened.sort_unstable();
+    // Made again only when a file, its commit or who holds it changes.
+    let made_of: Vec<_> = changed
+        .iter()
+        .map(|(path, change)| {
+            let key = FileKey::project(path.clone());
+            (
+                path.clone(),
+                format!("{change:?}"),
+                state.docs.get(&key).map(|doc| doc.revision.clone()),
+                state
+                    .heads
+                    .get(path)
+                    .map(|head| Arc::as_ptr(head) as *const u8 as usize),
+                state.holder(&key).map(|holder| holder.agent.clone()),
+            )
+        })
+        .collect();
+    let made = state.memo.get("changes", (made_of, opened), || {
+        let open = state.open_gaps.clone();
+        let mut rows = Vec::new();
+        let mut waiting = false;
+        for (index, (path, change)) in changed.iter().enumerate() {
+            let key = FileKey::project(path.clone());
+            let secret = super::backend::is_environment(path);
+            if secret
+                || state
+                    .docs
+                    .get(&key)
+                    .is_some_and(|doc| doc.text.is_empty() && !doc.bytes.is_empty())
+            {
+                let note = match change {
+                    _ if secret => "binary · environment values are not shown here",
+                    Change::Untracked => "binary · new, not in Git",
+                    _ => "binary · open to compare",
+                };
+                rows.push(DiffRowView::Head {
+                    key,
+                    path: path.clone(),
+                    added: 0,
+                    removed: 0,
+                    note: note.into(),
+                });
+                continue;
+            }
+            let head = state.heads.get(path);
+            let new_file = matches!(change, Change::Untracked | Change::Added);
+            let Some(doc) = state.docs.get(&key).filter(|_| head.is_some() || new_file) else {
+                waiting = true;
+                continue;
             };
-            rows.push(DiffRowView::Head {
+            let head: &str = head.map_or("", |head| head.as_str());
+            let head_at = rows.len();
+            rows.push(DiffRowView::Gap { id: 0, count: 0 });
+            let (added, removed) = diff_rows(
+                head,
+                &doc.text,
+                Language::of(path),
+                &open,
+                index * 1_000,
+                &mut rows,
+            );
+            let holder = state.holder(&key);
+            let note = match (holder, change) {
+                (Some(holder), _) => format!("{} holds it", holder.agent),
+                (None, Change::Untracked) => "new, not in Git".to_owned(),
+                _ => String::new(),
+            };
+            rows[head_at] = DiffRowView::Head {
                 key,
                 path: path.clone(),
-                added: 0,
-                removed: 0,
-                note: note.into(),
-            });
-            continue;
+                added,
+                removed,
+                note,
+            };
         }
-        let head = state.heads.get(path);
-        let new_file = matches!(change, Change::Untracked | Change::Added);
-        let Some(doc) = state.docs.get(&key).filter(|_| head.is_some() || new_file) else {
-            waiting = true;
-            continue;
-        };
-        let head: &str = head.map_or("", |head| head.as_str());
-        let head_at = rows.len();
-        rows.push(DiffRowView::Gap { id: 0, count: 0 });
-        let (added, removed) = diff_rows(
-            head,
-            &doc.text,
-            Language::of(path),
-            &open,
-            index * 1_000,
-            &mut rows,
-        );
-        let holder = state.holder(&key);
-        let note = match (holder, change) {
-            (Some(holder), _) => format!("{} holds it", holder.agent),
-            (None, Change::Untracked) => "new, not in Git".to_owned(),
-            _ => String::new(),
-        };
-        rows[head_at] = DiffRowView::Head {
-            key,
-            path: path.clone(),
-            added,
-            removed,
-            note,
-        };
-    }
+        (Rc::new(rows), waiting)
+    });
+    let (rows, waiting) = (Rc::clone(&made.0), made.1);
     if rows.is_empty() && waiting {
         return empty("Reading the changes…");
     }
@@ -869,20 +909,22 @@ pub(crate) fn data_tree(
     let filter = input.read(cx).value().to_owned();
     let state = &model.workspace_v4;
     let empty_set = HashSet::new();
-    let rows = tree_rows(
-        &value,
-        2,
-        state.data_closed.get(&key).unwrap_or(&empty_set),
-        state.data_opened.get(&key).unwrap_or(&empty_set),
-        &filter,
-        DATA_ROWS,
-    );
+    let closed = state.data_closed.get(&key).unwrap_or(&empty_set);
+    let opened = state.data_opened.get(&key).unwrap_or(&empty_set);
+    let sorted = |paths: &HashSet<String>| {
+        let mut paths: Vec<String> = paths.iter().cloned().collect();
+        paths.sort_unstable();
+        paths
+    };
+    let made_of = (&key, &doc.revision, sorted(closed), sorted(opened), &filter);
+    let rows = state.memo.get("data", made_of, || {
+        tree_rows(&value, 2, closed, opened, &filter, DATA_ROWS)
+    });
     let count = rows.len();
     let selected = state.data_selected.clone();
     let shown = selected
         .clone()
         .filter(|path| rows.iter().any(|row| row.path == *path));
-    let rows = Rc::new(rows);
     let tree_key = key.clone();
     let list = uniform_list(
         "ws-data-rows",
@@ -1040,7 +1082,8 @@ pub(crate) fn table(
     };
     let input = model.ws_filter_input(&doc.key, window, cx);
     let filter = input.read(cx).value().trim().to_lowercase();
-    let shown: Rc<Vec<usize>> = Rc::new(
+    let made_of = (&doc.key, &doc.revision, &filter);
+    let shown: Rc<Vec<usize>> = model.workspace_v4.memo.get("table", made_of, || {
         (0..table.rows.len())
             .filter(|&at| {
                 filter.is_empty()
@@ -1048,8 +1091,8 @@ pub(crate) fn table(
                         .iter()
                         .any(|cell| cell.to_lowercase().contains(&filter))
             })
-            .collect(),
-    );
+            .collect()
+    });
     let columns = table.head.len();
     let widths: Rc<Vec<f32>> = Rc::new(
         (0..columns)
@@ -1205,11 +1248,12 @@ pub(crate) fn log(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let only = model.workspace_v4.log_only;
-    let lines: Rc<Vec<usize>> = Rc::new(
+    let made_of = (&doc.key, &doc.revision, format!("{only:?}"));
+    let lines: Rc<Vec<usize>> = model.workspace_v4.memo.get("log", made_of, || {
         (0..doc.line_count())
             .filter(|&at| only.is_none_or(|level| log_level(doc.line(at)) == level))
-            .collect(),
-    );
+            .collect()
+    });
     let count = lines.len();
     let drawn = Arc::clone(doc);
     let list = uniform_list(

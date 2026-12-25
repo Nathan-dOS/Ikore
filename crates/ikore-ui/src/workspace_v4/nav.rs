@@ -12,8 +12,8 @@ use ikore_editor::rich::{Block, anchor_of};
 use ikore_editor::{DiffMark, build_diff_rows};
 
 use super::{
-    Arrival, Arrived, DiffView, Entrance, FileKey, Group, Mode, PanelTab, Root, Tab, Target, files,
-    tree,
+    Arrival, Arrived, DiffView, Draft, Entrance, FileKey, Group, Mode, PanelTab, Root, Tab, Target,
+    files, tree,
 };
 use crate::app_model::{AppModel, AppView};
 use crate::session::HeaderNoticeKind;
@@ -49,6 +49,39 @@ pub(crate) struct Open {
     pub(crate) quiet: bool,
 }
 
+/// Files the system runs when they are opened.
+fn runs_when_opened(path: &str) -> bool {
+    const PROGRAMS: [&str; 24] = [
+        "appref-ms",
+        "application",
+        "bat",
+        "cmd",
+        "com",
+        "cpl",
+        "exe",
+        "hta",
+        "jar",
+        "js",
+        "jse",
+        "lnk",
+        "msc",
+        "msi",
+        "msp",
+        "pif",
+        "ps1",
+        "reg",
+        "scr",
+        "settingcontent-ms",
+        "url",
+        "vb",
+        "vbs",
+        "wsf",
+    ];
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| PROGRAMS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 impl AppModel {
     pub(crate) fn ws_root(&self, cx: &gpui::App) -> Option<PathBuf> {
         self.workspace
@@ -74,6 +107,9 @@ impl AppModel {
         let root = self.ws_root(cx);
         if root != self.workspace_v4.listed {
             self.ws_reset(root, cx);
+        } else if std::mem::take(&mut self.workspace_v4.stale) {
+            // Listed again, keeping the tabs, the editor and the place.
+            self.ws_refresh(cx);
         }
         let branch = self.inspected_branch.clone();
         if branch != self.workspace_v4.view_branch {
@@ -93,7 +129,19 @@ impl AppModel {
     }
 
     fn ws_reset(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        // Typed text of the project left stays with it.
+        self.ws_set_aside(cx);
         let state = &mut self.workspace_v4;
+        state.epoch += 1;
+        state.listing_running = false;
+        state.listing_dirty = false;
+        state.stale = false;
+        state.read_errors.clear();
+        state.revealed.clear();
+        // A search of the project left does not answer in this one.
+        state.search_task = None;
+        state.search_hits.clear();
+        state.search_open = false;
         state.listed = root.clone();
         state.listing = Default::default();
         state.rows = Default::default();
@@ -134,16 +182,22 @@ impl AppModel {
         let Some(backend) = self.workspace_v4.backend.clone() else {
             return;
         };
+        // Agents write faster than a large repository is listed: finish one, then look again.
+        if self.workspace_v4.listing_running {
+            self.workspace_v4.listing_dirty = true;
+            return;
+        }
+        self.workspace_v4.listing_running = true;
         self.workspace_v4.loading = self.workspace_v4.listing.entries.is_empty();
-        self.workspace_v4.generation += 1;
-        let generation = self.workspace_v4.generation;
+        let epoch = self.workspace_v4.epoch;
         let reply = backend.listing(root.clone());
         self.workspace_v4.load_task = Some(cx.spawn(async move |this, cx| {
             let reply = reply.await;
             let _ = this.update(cx, |model, cx| {
-                if model.workspace_v4.generation != generation {
+                if model.workspace_v4.epoch != epoch {
                     return;
                 }
+                model.workspace_v4.listing_running = false;
                 model.workspace_v4.loading = false;
                 match reply {
                     Ok(listing) => {
@@ -162,10 +216,64 @@ impl AppModel {
                     }
                     Err(error) => model.workspace_v4.error = Some(error),
                 }
+                if std::mem::take(&mut model.workspace_v4.listing_dirty) {
+                    model.ws_list(cx);
+                }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// The project and branch an answer was asked for.
+    fn ws_stamp(&self) -> (u64, Option<String>) {
+        (
+            self.workspace_v4.epoch,
+            self.workspace_v4.view_branch.clone(),
+        )
+    }
+
+    fn ws_is_late(&self, stamp: &(u64, Option<String>)) -> bool {
+        *stamp != self.ws_stamp()
+    }
+
+    /// Reads again what may have changed on disk.
+    pub(crate) fn ws_refresh(&mut self, cx: &mut Context<Self>) {
+        self.workspace_v4.history = None;
+        self.workspace_v4.read_errors.clear();
+        self.ws_list(cx);
+        if let Some(key) = self.workspace_v4.current.clone() {
+            self.ws_load(key, cx);
+        }
+        self.ws_history(cx);
+    }
+
+    /// Keeps what was typed and not saved when the editor has to close (`R49`).
+    pub(crate) fn ws_set_aside(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = self.workspace_v4.editing.take() else {
+            return;
+        };
+        let text = editing.editor.read(cx).buffer.text().to_string();
+        let Some(root) = self.workspace_v4.listed.clone() else {
+            return;
+        };
+        if text == editing.original {
+            return;
+        }
+        let name = editing.key.name().to_owned();
+        self.workspace_v4.drafts.insert(
+            (root, editing.key),
+            Draft {
+                base: editing.original,
+                text,
+            },
+        );
+        self.workspace_v4.close_warned = false;
+        self.push_header_notice(
+            HeaderNoticeKind::Notice,
+            format!("Your changes to {name} are kept as a draft. Edit it again to get them back."),
+            cx,
+        );
     }
 
     /// On entering, the file the developer was on (`UF8`), else the read me.
@@ -212,9 +320,14 @@ impl AppModel {
             return;
         };
         let reply = backend.agents(project);
+        let epoch = self.workspace_v4.epoch;
         cx.spawn(async move |this, cx| {
             if let Ok(agents) = reply.await {
-                let _ = this.update(cx, |model, cx| model.ws_take_agents(agents, cx));
+                let _ = this.update(cx, |model, cx| {
+                    if model.workspace_v4.epoch == epoch {
+                        model.ws_take_agents(agents, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -268,11 +381,15 @@ impl AppModel {
             return;
         };
         let reply = backend.sky(project, self.workspace_v4.view_branch.clone());
+        let stamp = self.ws_stamp();
         cx.spawn(async move |this, cx| {
             let Ok(survey) = reply.await else {
                 return;
             };
             let _ = this.update(cx, |model, cx| {
+                if model.ws_is_late(&stamp) {
+                    return;
+                }
                 use ikore_core::sky_ui::SkyStarState;
                 model.workspace_v4.coverage = survey.coverage;
                 model.workspace_v4.attention = survey
@@ -343,6 +460,7 @@ impl AppModel {
     pub(crate) fn ws_prefetch(&mut self, key: FileKey, cx: &mut Context<Self>) {
         if !self.workspace_v4.docs.contains_key(&key)
             && !self.workspace_v4.read_tasks.contains_key(&key)
+            && !self.workspace_v4.read_errors.contains_key(&key)
         {
             self.ws_load(key, cx);
         }
@@ -533,12 +651,14 @@ impl AppModel {
             self.ws_land(&key, pending);
             return;
         };
+        // Looking at a branch, every file of the project is that branch's.
         let branch = self
             .workspace_v4
             .view_branch
             .clone()
-            .filter(|_| key.root == Root::Project && self.workspace_v4.differs(&key.path));
+            .filter(|_| key.root == Root::Project);
         let reply = backend.read(root, key.clone(), branch);
+        let stamp = self.ws_stamp();
         let task_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let read = match reply.await {
@@ -552,12 +672,22 @@ impl AppModel {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |model, cx| {
+                if model.ws_is_late(&stamp) {
+                    return;
+                }
+                model.workspace_v4.read_tasks.remove(&key);
                 match read {
-                    Ok(doc) => model.ws_take(doc, cx),
+                    Ok(doc) => {
+                        model.workspace_v4.read_errors.remove(&key);
+                        model.ws_take(doc, cx);
+                    }
                     Err(error) => {
                         model.ws_load_from_tab(&key, cx);
                         if !model.workspace_v4.docs.contains_key(&key) {
-                            model.workspace_v4.status_line = Some(error.into());
+                            model
+                                .workspace_v4
+                                .read_errors
+                                .insert(key.clone(), error.into());
                         }
                     }
                 }
@@ -597,6 +727,10 @@ impl AppModel {
             .is_some_and(|previous| previous.revision == doc.revision && previous.kind == doc.kind)
         {
             return;
+        }
+        // A value shown is shown by its line: a new text hides them all again.
+        if previous.is_some() && self.workspace_v4.current.as_ref() == Some(&key) {
+            self.workspace_v4.revealed.clear();
         }
         // Lines that arrived since the last look glow (`5.3`).
         if let Some(previous) = previous.as_ref()
@@ -676,13 +810,18 @@ impl AppModel {
             || self.workspace_v4.holder(key).is_some()
             || (doc.kind == files::Kind::Image && self.workspace_v4.listing.git.repository);
         let binary = doc.text.is_empty() && doc.kind != files::Kind::Image;
+        let stamp = self.ws_stamp();
         if changed && !binary {
             let reply = backend.at(root.clone(), "HEAD".into(), key.path.clone());
+            let asked = stamp.clone();
             let path = key.path.clone();
             let picture = doc.kind == files::Kind::Image;
             cx.spawn(async move |this, cx| {
                 if let Ok(Some(bytes)) = reply.await {
                     let _ = this.update(cx, |model, cx| {
+                        if model.ws_is_late(&asked) {
+                            return;
+                        }
                         if picture {
                             if let (Some(image), pixels) = files::picture(&bytes) {
                                 model.workspace_v4.head_images.insert(path, (image, pixels));
@@ -707,9 +846,13 @@ impl AppModel {
         if matches!(doc.kind, files::Kind::Code(_) | files::Kind::Markdown) {
             let reply = backend.authors(project.clone(), key.path.clone(), doc.text.to_string());
             let path = key.path.clone();
+            let asked = stamp.clone();
             cx.spawn(async move |this, cx| {
                 if let Ok(Some(authors)) = reply.await {
                     let _ = this.update(cx, |model, cx| {
+                        if model.ws_is_late(&asked) {
+                            return;
+                        }
                         model.workspace_v4.authors.insert(path, Arc::new(authors));
                         cx.notify();
                     });
@@ -725,6 +868,9 @@ impl AppModel {
             cx.spawn(async move |this, cx| {
                 if let Ok(record) = reply.await {
                     let _ = this.update(cx, |model, cx| {
+                        if model.ws_is_late(&stamp) {
+                            return;
+                        }
                         let mut kept = model
                             .workspace_v4
                             .notes
@@ -1264,6 +1410,10 @@ impl AppModel {
         let Some(doc) = self.workspace_v4.doc().cloned() else {
             return;
         };
+        if super::backend::is_environment(&key.path) {
+            self.ws_no_env_diff(cx);
+            return;
+        }
         if let Some(branch) = self.workspace_v4.view_branch.clone() {
             let (Some(root), Some(backend)) = (self.ws_root(cx), self.workspace_v4.backend.clone())
             else {
@@ -1274,9 +1424,13 @@ impl AppModel {
                 .branch_name()
                 .unwrap_or_else(|| "this branch".into());
             let reply = backend.at(root, "HEAD".into(), key.path.clone());
+            let stamp = self.ws_stamp();
             cx.spawn(async move |this, cx| {
                 let base = reply.await.ok().flatten().unwrap_or_default();
                 let _ = this.update(cx, |model, cx| {
+                    if model.ws_is_late(&stamp) {
+                        return;
+                    }
                     model.workspace_v4.diff = Some(DiffView {
                         key,
                         left_label: current,
@@ -1314,12 +1468,20 @@ impl AppModel {
         ) else {
             return;
         };
+        if super::backend::is_environment(&key.path) {
+            self.ws_no_env_diff(cx);
+            return;
+        }
+        let stamp = self.ws_stamp();
         let before = backend.at(root.clone(), format!("{sha}~1"), key.path.clone());
         let after = backend.at(root, sha.clone(), key.path.clone());
         cx.spawn(async move |this, cx| {
             let before = before.await.ok().flatten().unwrap_or_default();
             let after = after.await.ok().flatten().unwrap_or_default();
             let _ = this.update(cx, |model, cx| {
+                if model.ws_is_late(&stamp) || model.workspace_v4.current.as_ref() != Some(&key) {
+                    return;
+                }
                 model.workspace_v4.diff = Some(DiffView {
                     key,
                     left_label: format!("before {sha}"),
@@ -1334,6 +1496,14 @@ impl AppModel {
         .detach();
     }
 
+    fn ws_no_env_diff(&mut self, cx: &mut Context<Self>) {
+        self.push_header_notice(
+            HeaderNoticeKind::Notice,
+            "Values stay hidden, so environment files have no diff here.",
+            cx,
+        );
+    }
+
     fn ws_heads_of_changes(&mut self, cx: &mut Context<Self>) {
         let (Some(root), Some(backend)) = (self.ws_root(cx), self.workspace_v4.backend.clone())
         else {
@@ -1345,19 +1515,26 @@ impl AppModel {
             .git
             .changes
             .iter()
-            .filter(|(_, change)| **change != Change::Deleted)
+            .filter(|(path, change)| {
+                **change != Change::Deleted && !super::backend::is_environment(path)
+            })
             .map(|(path, _)| path.clone())
             .take(30)
             .collect();
+        let stamp = self.ws_stamp();
         for path in changed {
             let key = FileKey::project(path.clone());
             if !self.workspace_v4.docs.contains_key(&key) {
                 self.ws_load(key, cx);
             }
             let reply = backend.at(root.clone(), "HEAD".into(), path.clone());
+            let asked = stamp.clone();
             cx.spawn(async move |this, cx| {
                 let bytes = reply.await.ok().flatten().unwrap_or_default();
                 let _ = this.update(cx, |model, cx| {
+                    if model.ws_is_late(&asked) {
+                        return;
+                    }
                     model
                         .workspace_v4
                         .heads
@@ -1393,9 +1570,13 @@ impl AppModel {
         }
         let path = key.path.clone();
         let reply = backend.history(root, project, path.clone());
+        let epoch = self.workspace_v4.epoch;
         cx.spawn(async move |this, cx| {
             let commits = reply.await.unwrap_or_default();
             let _ = this.update(cx, |model, cx| {
+                if model.workspace_v4.epoch != epoch {
+                    return;
+                }
                 model.workspace_v4.history = Some((path, Arc::new(commits)));
                 cx.notify();
             });
@@ -1407,11 +1588,14 @@ impl AppModel {
 
     /// Looks at another branch without going there (`N187`, `R54`).
     pub(crate) fn ws_view_branch(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+        self.ws_set_aside(cx);
+        self.workspace_v4.read_tasks.clear();
+        self.workspace_v4.read_errors.clear();
+        self.workspace_v4.revealed.clear();
         self.workspace_v4.view_branch = branch.clone();
         self.workspace_v4.branch_files = None;
         self.workspace_v4.branch_menu = false;
         self.workspace_v4.diff = None;
-        self.workspace_v4.editing = None;
         self.workspace_v4.docs.clear();
         self.workspace_v4.page_list = None;
         self.workspace_v4.rows_stale = true;
@@ -1426,10 +1610,11 @@ impl AppModel {
             return;
         };
         let reply = backend.branch_files(root, branch.clone());
+        let stamp = self.ws_stamp();
         cx.spawn(async move |this, cx| {
             let reply = reply.await;
             let _ = this.update(cx, |model, cx| {
-                if model.workspace_v4.view_branch.as_deref() != Some(branch.as_str()) {
+                if model.ws_is_late(&stamp) {
                     return;
                 }
                 match reply {
@@ -1492,14 +1677,10 @@ impl AppModel {
         }
         if self.active_view() != AppView::Workspace {
             // Read again on the next visit.
-            self.workspace_v4.listed = None;
+            self.workspace_v4.stale = true;
             return;
         }
-        self.workspace_v4.history = None;
-        self.ws_list(cx);
-        if let Some(key) = self.workspace_v4.current.clone() {
-            self.ws_load(key, cx);
-        }
+        self.ws_refresh(cx);
     }
 
     // ---------------------------------------------------------------- visits
@@ -1604,6 +1785,18 @@ impl AppModel {
             .and_then(|(root, backend)| backend.externally(root, key.clone()));
         match path {
             Some(path) if reveal => cx.reveal_path(&path),
+            // A file of a repository is never run from the reading room.
+            Some(path) if runs_when_opened(&key.path) => {
+                cx.reveal_path(&path);
+                self.push_header_notice(
+                    HeaderNoticeKind::Notice,
+                    format!(
+                        "{} is a program: it is shown in its folder, not run.",
+                        key.name()
+                    ),
+                    cx,
+                );
+            }
             Some(path) => cx.open_with_system(&path),
             None => self.push_header_notice(
                 HeaderNoticeKind::Warning,

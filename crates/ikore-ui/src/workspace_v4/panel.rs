@@ -383,7 +383,14 @@ fn file_tab(
                     .gap(px(6.0))
                     .child(div().text_color(theme::warning()).child(what))
                     .children(state.heads.get(&key.path).map(|head| {
-                        let stats = ikore_editor::diff_stats(head, &doc.text);
+                        let made_of = (
+                            &key,
+                            &doc.revision,
+                            std::sync::Arc::as_ptr(head) as *const u8 as usize,
+                        );
+                        let stats = state.memo.get("stats", made_of, || {
+                            ikore_editor::diff_stats(head, &doc.text)
+                        });
                         div()
                             .flex()
                             .gap(px(4.0))

@@ -73,8 +73,15 @@ pub(crate) fn edit_block(model: &AppModel, key: &FileKey, doc: &files::Doc) -> O
             }
         ));
     }
-    if state.view_branch.is_some() && state.differs(&key.path) {
+    if state.view_branch.is_some() {
         return Some("You are reading another branch: read only".into());
+    }
+    if super::backend::is_environment(&key.path) {
+        return Some("Values stay hidden here: edit this file in your own editor".into());
+    }
+    if std::str::from_utf8(&doc.bytes).is_err() {
+        // Saving would write the text read, not the bytes on disk.
+        return Some("Not UTF-8 text: saving here would change its characters".into());
     }
     if doc.truncated {
         return Some("Too large to edit here".into());
@@ -239,6 +246,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
         if (against_branch || state.heads.contains_key(&key.path))
             && !editing
             && key.root == Root::Project
+            && !super::backend::is_environment(&key.path)
         {
             let words = if diffing {
                 "Close the diff"
@@ -563,7 +571,8 @@ pub(crate) fn banners(
             .as_ref()
             .and_then(|files| files.differs.get(&key.path))
             == Some(&Change::Added);
-        let (strong, rest, small) = if branch_differs {
+        // Until the branch is listed, nothing is claimed about this file.
+        let (strong, rest, small) = if branch_differs || state.branch_files.is_none() {
             (
                 branch.clone(),
                 "is what you are reading · read only".to_owned(),

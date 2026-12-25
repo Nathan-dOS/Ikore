@@ -172,6 +172,7 @@ pub fn parse_rich(source: &str) -> Vec<Block> {
     let mut reader = Reader {
         events: &events,
         at: 0,
+        depth: 0,
         lines,
         source,
     };
@@ -195,9 +196,13 @@ impl LineIndex {
     }
 }
 
+/// Quotes, lists and notes inside one another past this are read flat.
+const DEEPEST: usize = 32;
+
 struct Reader<'e, 'a> {
     events: &'e [(Event<'a>, Range<usize>)],
     at: usize,
+    depth: usize,
     lines: LineIndex,
     source: &'e str,
 }
@@ -215,6 +220,13 @@ impl<'a> Reader<'_, 'a> {
 
     /// The blocks up to the end of the tag `until` (which it consumes), or to the end.
     fn blocks(&mut self, until: Option<TagEnd>) -> Vec<Block> {
+        self.depth += 1;
+        let blocks = self.blocks_here(until);
+        self.depth -= 1;
+        blocks
+    }
+
+    fn blocks_here(&mut self, until: Option<TagEnd>) -> Vec<Block> {
         let mut blocks = Vec::new();
         while let Some(event) = self.peek() {
             let line = self.line_here();
@@ -223,6 +235,9 @@ impl<'a> Reader<'_, 'a> {
                     self.at += 1;
                     return blocks;
                 }
+                Event::Start(
+                    Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::FootnoteDefinition(_),
+                ) if self.depth > DEEPEST => self.at += 1,
                 Event::Start(Tag::Paragraph) => {
                     self.at += 1;
                     let (text, images) = self.inline(Some(TagEnd::Paragraph));
@@ -695,6 +710,25 @@ mod tests {
         assert_eq!(alts, ["License", "Rust"]);
         assert!(matches!(&blocks[1], Block::Image { source, .. } if source == "assets/shot.png"));
         assert_eq!(blocks.len(), 2, "{blocks:?}");
+    }
+
+    #[test]
+    fn a_hostile_nesting_stays_shallow() {
+        let source = format!("{}deep\n", "> ".repeat(20_000));
+        let blocks = parse_rich(&source);
+        fn depth(blocks: &[Block]) -> usize {
+            blocks
+                .iter()
+                .map(|block| match block {
+                    Block::Quote { blocks, .. } | Block::Callout { blocks, .. } => {
+                        1 + depth(blocks)
+                    }
+                    _ => 0,
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        assert!(depth(&blocks) <= 40, "{}", depth(&blocks));
     }
 
     #[test]

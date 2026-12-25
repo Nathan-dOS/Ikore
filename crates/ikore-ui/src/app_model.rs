@@ -1806,6 +1806,9 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.ws_may_close(cx) {
+            return false;
+        }
         if self.canvas_can_leave(cx) {
             self.canvas_close_requested = false;
             self.canvas_close_window = None;

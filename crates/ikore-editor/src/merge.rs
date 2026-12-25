@@ -83,9 +83,15 @@ pub fn merge3(base: &str, mine: &str, theirs: &str) -> Option<String> {
         at = change.end.max(at);
     }
     out.extend_from_slice(&base_lines[at..]);
-    let mut joined = out.join("\n");
+    // The line endings of the version on disk stay.
+    let ending = if theirs.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut joined = out.join(ending);
     if mine.ends_with('\n') || theirs.ends_with('\n') {
-        joined.push('\n');
+        joined.push_str(ending);
     }
     Some(joined)
 }
@@ -95,6 +101,17 @@ mod tests {
     use super::*;
 
     const BASE: &str = "one\ntwo\nthree\nfour\nfive\n";
+
+    #[test]
+    fn a_file_with_windows_line_endings_keeps_them_when_joined() {
+        let base = "one\r\ntwo\r\nthree\r\n";
+        let mine = "one!\r\ntwo\r\nthree\r\n";
+        let theirs = "one\r\ntwo\r\nthree!\r\n";
+        assert_eq!(
+            merge3(base, mine, theirs).as_deref(),
+            Some("one!\r\ntwo\r\nthree!\r\n")
+        );
+    }
 
     #[test]
     fn changes_in_different_places_join_both_ways() {

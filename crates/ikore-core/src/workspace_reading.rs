@@ -189,6 +189,24 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// A path of the project, never outside it and never into `.git`.
+/// The path as one spelling: separators as `/`, without `.`, empty parts or a step up.
+pub fn normalize_relative(relative: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in relative.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Where `relative` is on disk, only when it stays inside the project, links followed.
+pub fn resolve_in_project(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    inside(root, relative)
+}
+
 pub(crate) fn inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let normalized = relative.replace('\\', "/");
     let path = Path::new(&normalized);
@@ -766,15 +784,29 @@ impl AppCore {
         expected_revision: &str,
         content: &str,
     ) -> Result<String, SaveRefusal> {
-        let full = inside(root, relative).map_err(SaveRefusal::Failed)?;
         let failed = |error: String| SaveRefusal::Failed(error);
+        let relative =
+            normalize_relative(relative).ok_or_else(|| failed("Invalid path.".into()))?;
+        // The file behind links and other spellings: the same one an execution holds.
+        let full = inside(root, &relative).map_err(SaveRefusal::Failed)?;
+        let full = full
+            .canonicalize()
+            .map_err(|error| failed(error.to_string()))?;
+        let canonical_root = root
+            .canonicalize()
+            .map_err(|error| failed(error.to_string()))?;
+        let target = full
+            .strip_prefix(&canonical_root)
+            .ok()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| relative.clone());
         let held: Option<String> = self
             .persistence()
             .connection()
             .map_err(|error| failed(error.to_string()))?
             .query_row(
-                "SELECT execution FROM write_owners WHERE project=?1 AND path_key=?2",
-                params![project_id, relative.replace('\\', "/").to_lowercase()],
+                "SELECT execution FROM write_owners WHERE project=?1 AND path_key IN (?2, ?3)",
+                params![project_id, relative.to_lowercase(), target.to_lowercase()],
                 |row| row.get(0),
             )
             .optional()
@@ -796,6 +828,12 @@ impl AppCore {
         temporary
             .as_file()
             .sync_all()
+            .map_err(|error| failed(error.to_string()))?;
+        // The file keeps its permissions, such as being executable.
+        let permissions = fs::metadata(&full)
+            .map_err(|error| failed(error.to_string()))?
+            .permissions();
+        fs::set_permissions(temporary.path(), permissions)
             .map_err(|error| failed(error.to_string()))?;
         // The last look before the replacement.
         if fs::read(&full).map_err(|error| failed(error.to_string()))? != current {
