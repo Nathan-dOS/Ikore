@@ -46,10 +46,8 @@ const HIGH: [char; 32] = [
 #[must_use]
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     let wide = |of: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|pair| of([pair[0], pair[1]]))
-            .collect();
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| of(*pair)).collect();
         String::from_utf16_lossy(&units)
     };
     match Encoding::of_mark(bytes) {
