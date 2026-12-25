@@ -1,6 +1,8 @@
 //! The field of the top line (`R57`): files by name, in the order of what the developer uses
 //! and what agents work on; `@` symbols, `#` text of every file, `:` a line.
 
+use std::collections::HashMap;
+
 use gpui::{
     AnyElement, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, StyledText, Window,
     deferred, div, prelude::*, px,
@@ -8,7 +10,7 @@ use gpui::{
 
 use super::nav::Open;
 use super::tree::{frecency, key_of};
-use super::{Entrance, FileKey};
+use super::{Entrance, FileKey, Root};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::text_input::NativeTextInput;
@@ -65,6 +67,31 @@ pub(crate) fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<usize>)> {
     Some((score, matched))
 }
 
+/// [`fuzzy`]'s score for a lowercase query, without making anything for the usual ASCII names.
+fn score_of(query: &str, text: &str) -> Option<i64> {
+    if !text.is_ascii() || !query.is_ascii() {
+        return fuzzy(query, text).map(|(score, _)| score);
+    }
+    let text = text.as_bytes();
+    let (mut at, mut score, mut previous) = (0, 0i64, None);
+    for &wanted in query.as_bytes() {
+        let found = at
+            + text[at..]
+                .iter()
+                .position(|byte| byte.to_ascii_lowercase() == wanted)?;
+        score += 10;
+        if previous == Some(found.wrapping_sub(1)) {
+            score += 15;
+        }
+        if found == 0 || matches!(text[found - 1], b'/' | b'_' | b'-' | b'.' | b' ') {
+            score += 12;
+        }
+        previous = Some(found);
+        at = found + 1;
+    }
+    Some(score - text.len() as i64 / 6)
+}
+
 impl AppModel {
     pub(crate) fn ws_search_input(&mut self, cx: &mut Context<Self>) -> Entity<NativeTextInput> {
         if let Some(input) = &self.workspace_v4.search {
@@ -77,91 +104,106 @@ impl AppModel {
         });
         cx.observe(&input, |model, input, cx| {
             let query = input.read(cx).value().to_owned();
-            model.ws_look_for(query, cx);
+            // The field also notifies for its caret.
+            if query != model.workspace_v4.search_query {
+                model.ws_look_for(query, cx);
+            }
         })
         .detach();
         self.workspace_v4.search = Some(input.clone());
         input
     }
 
-    /// The files of every root, with what agents are doing on each.
-    fn ws_candidates(&self) -> Vec<(FileKey, String)> {
-        let listing = &self.workspace_v4.listing;
+    /// The best files for the words typed. Every file is scored without making anything; only
+    /// the ones shown are built.
+    fn ws_file_hits(&self, query: &str) -> Vec<Hit> {
+        let state = &self.workspace_v4;
+        let now = state.now();
+        let listing = &state.listing;
+        let used: HashMap<&str, i64> = state
+            .visits
+            .iter()
+            .map(|(id, visits)| (id.as_str(), (frecency(visits, now) / 20) as i64))
+            .collect();
+        let held: HashMap<&str, &str> = state
+            .agents
+            .holders
+            .iter()
+            .map(|holder| (holder.path.as_str(), holder.agent.as_str()))
+            .collect();
+        let needle = query.to_lowercase();
         let project = listing
             .entries
             .iter()
             .filter(|entry| !entry.folder && !entry.ignored)
-            .map(|entry| (FileKey::project(entry.path.clone()), String::new()));
+            .map(|entry| (Root::Project, "", entry.path.as_str()));
         let others = listing.roots.iter().flat_map(|extra| {
-            extra.files.iter().map(|path| {
-                (
-                    FileKey {
-                        root: extra.root,
-                        path: path.clone(),
-                    },
-                    extra.title.clone(),
-                )
-            })
+            extra
+                .files
+                .iter()
+                .map(|path| (extra.root, extra.title.as_str(), path.as_str()))
         });
-        project.chain(others).collect()
-    }
-
-    fn ws_file_hits(&self, query: &str) -> Vec<Hit> {
-        let state = &self.workspace_v4;
-        let now = state.now();
-        let mut scored: Vec<(i64, Hit)> = self
-            .ws_candidates()
-            .into_iter()
-            .filter_map(|(key, root)| {
-                let name = key.name().to_owned();
-                let (mut score, matched) = if query.is_empty() {
-                    (0, Vec::new())
+        let mut scored: Vec<(i64, &str, Root, &str, &str)> = project
+            .chain(others)
+            .filter_map(|(root, title, path)| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let mut score = if needle.is_empty() {
+                    0
                 } else {
-                    match fuzzy(query, &name) {
-                        Some(found) => found,
-                        None => {
-                            let (score, _) = fuzzy(query, &key.path)?;
-                            (score - 40, Vec::new())
-                        }
+                    match score_of(&needle, name) {
+                        Some(score) => score,
+                        None => score_of(&needle, path)? - 40,
                     }
                 };
-                let used = state
-                    .visits
-                    .get(&key.id())
-                    .map_or(0, |visits| frecency(visits, now));
-                score += (used / 20) as i64;
-                let live = state
-                    .holder(&key)
-                    .map(|holder| format!("{} writes it", holder.agent));
-                if live.is_some() {
-                    score += 30;
+                if root == Root::Project {
+                    score += used.get(path).copied().unwrap_or(0);
+                    if held.contains_key(path) {
+                        score += 30;
+                    }
                 }
+                Some((score, name, root, title, path))
+            })
+            .collect();
+        let better = |a: &(i64, &str, Root, &str, &str), b: &(i64, &str, Root, &str, &str)| {
+            b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
+        };
+        if scored.len() > MOST {
+            scored.select_nth_unstable_by(MOST - 1, better);
+            scored.truncate(MOST);
+        }
+        scored.sort_by(better);
+        scored
+            .into_iter()
+            .map(|(_, name, root, title, path)| {
+                let key = FileKey {
+                    root,
+                    path: path.to_owned(),
+                };
+                let live = held
+                    .get(path)
+                    .filter(|_| root == Root::Project)
+                    .map(|agent| format!("{agent} writes it"));
                 let folder = if key.folder().is_empty() {
-                    root.clone()
+                    title.to_owned()
                 } else {
                     key.folder().to_owned()
                 };
-                let detail = live.unwrap_or(folder);
+                let matched = fuzzy(&needle, name).map(|(_, matched)| matched);
                 let (glyph, _) = super::view::file_icon(&key);
-                Some((
-                    score,
-                    Hit {
-                        key,
-                        line: None,
-                        title: name,
-                        matched,
-                        detail,
-                        glyph,
-                    },
-                ))
+                Hit {
+                    title: name.to_owned(),
+                    matched: matched.unwrap_or_default(),
+                    detail: live.unwrap_or(folder),
+                    line: None,
+                    glyph,
+                    key,
+                }
             })
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-        scored.truncate(MOST);
-        scored.into_iter().map(|(_, hit)| hit).collect()
+            .collect()
     }
 
     pub(crate) fn ws_look_for(&mut self, query: String, cx: &mut Context<Self>) {
+        self.workspace_v4.search_query = query.clone();
         self.workspace_v4.search_open = !query.is_empty();
         self.workspace_v4.search_row = 0;
         self.workspace_v4.search_task = None;
@@ -417,6 +459,23 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quick_score_is_the_fuzzy_score() {
+        for (query, text) in [
+            ("ca", "camera.rs"),
+            ("cz", "observatory/components/canvas-zoom.md"),
+            ("frame_012", "bench/frames/part_00/frame_00123.json"),
+            ("x", "camera.rs"),
+            ("zoom", "Zoom.RS"),
+        ] {
+            assert_eq!(
+                score_of(query, text),
+                fuzzy(query, text).map(|(score, _)| score),
+                "{query} in {text}"
+            );
+        }
+    }
 
     #[test]
     fn letters_in_order_match_and_word_starts_score_higher() {

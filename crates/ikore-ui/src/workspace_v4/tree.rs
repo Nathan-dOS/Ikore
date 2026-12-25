@@ -16,6 +16,11 @@ pub(crate) const MOST_USED: usize = 6;
 /// Entries of a group of `Highlighted` before the rest is left out.
 const GROUP_ROWS: usize = 8;
 
+/// The letters of a name without case.
+fn lowercase(name: &str) -> impl Iterator<Item = char> {
+    name.chars().flat_map(char::to_lowercase)
+}
+
 /// The children of each folder of one root, folders first, names compared without case.
 #[derive(Debug, Default)]
 pub(crate) struct Index {
@@ -35,56 +40,66 @@ impl Index {
     /// An index of files and of folders listed without their content.
     pub(crate) fn new<'e>(entries: impl Iterator<Item = (&'e str, bool, bool)>) -> Self {
         let mut index = Self::default();
-        let mut folders: BTreeMap<String, bool> = BTreeMap::new();
+        let mut folders: HashSet<&str> = HashSet::new();
         for (path, folder, ignored) in entries {
-            let mut parts: Vec<&str> = path.split('/').collect();
-            let Some(name) = parts.pop() else {
-                continue;
-            };
-            let mut above = String::new();
-            for part in &parts {
-                let here = if above.is_empty() {
-                    (*part).to_owned()
-                } else {
-                    format!("{above}/{part}")
-                };
-                if !folders.contains_key(&here) {
-                    folders.insert(here.clone(), false);
-                    index
-                        .children
-                        .entry(above.clone())
-                        .or_default()
-                        .push(Child {
-                            name: (*part).to_owned(),
-                            path: here.clone(),
-                            folder: true,
-                            ignored: false,
-                        });
+            // Each folder above is added once, the first time a path goes through it.
+            let mut start = 0;
+            for (at, _) in path.match_indices('/') {
+                let here = &path[..at];
+                if folders.insert(here) {
+                    index.add(
+                        path[..start].trim_end_matches('/'),
+                        &path[start..at],
+                        here,
+                        true,
+                        false,
+                    );
                 }
-                above = here;
+                start = at + 1;
+            }
+            let name = &path[start..];
+            if name.is_empty() {
+                continue;
             }
             if folder {
-                folders.insert(path.to_owned(), ignored);
+                folders.insert(path);
             } else {
                 index.files += 1;
             }
-            index.children.entry(above).or_default().push(Child {
-                name: name.to_owned(),
-                path: path.to_owned(),
+            index.add(
+                path[..start].trim_end_matches('/'),
+                name,
+                path,
                 folder,
                 ignored,
-            });
+            );
         }
         for list in index.children.values_mut() {
+            // Without case, and without making a copy of each name for each comparison.
             list.sort_by(|a, b| {
                 b.folder
                     .cmp(&a.folder)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    .then_with(|| lowercase(&a.name).cmp(lowercase(&b.name)))
                     .then_with(|| a.name.cmp(&b.name))
             });
             list.dedup_by(|a, b| a.path == b.path);
         }
         index
+    }
+
+    fn add(&mut self, above: &str, name: &str, path: &str, folder: bool, ignored: bool) {
+        let child = Child {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            folder,
+            ignored,
+        };
+        match self.children.get_mut(above) {
+            Some(list) => list.push(child),
+            None => {
+                self.children.insert(above.to_owned(), vec![child]);
+            }
+        }
     }
 
     fn children(&self, folder: &str) -> &[Child] {
@@ -684,7 +699,22 @@ impl WorkspaceV4 {
             closed_roots: &self.closed_roots,
             nebula_folders: self.nebula_folders,
         };
-        let index = project_index(&shape);
+        // The index changes with the files, not with a folder opened or closed.
+        let lazy: Vec<(&String, usize)> = {
+            let mut lazy: Vec<_> = self
+                .folders
+                .iter()
+                .map(|(path, entries)| (path, entries.len()))
+                .collect();
+            lazy.sort_unstable();
+            lazy
+        };
+        let made_of = (
+            std::sync::Arc::as_ptr(&self.listing.entries) as *const u8 as usize,
+            lazy,
+            &only_there,
+        );
+        let index = self.memo.get("index", made_of, || project_index(&shape));
         self.rows = Rc::new(rows(&shape, &index));
         self.project_files = index.files;
         self.rows_stale = false;

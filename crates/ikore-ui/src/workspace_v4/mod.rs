@@ -88,11 +88,20 @@ pub(crate) const CHANGES_PATH: &str = "@changes";
 
 impl FileKey {
     pub(crate) fn project(path: impl Into<String>) -> Self {
-        let path = path.into();
+        let mut path = path.into();
+        // One spelling for one file, so a lock or a tab is found however it was written. Most
+        // paths already are, and the tree makes many keys.
+        if path.contains('\\')
+            || path.contains("//")
+            || path.contains("./")
+            || path.starts_with('/')
+            || path.ends_with('/')
+        {
+            path = ikore_core::workspace_reading::normalize_relative(&path).unwrap_or(path);
+        }
         Self {
             root: Root::Project,
-            // One spelling for one file, so a lock or a tab is found however it was written.
-            path: ikore_core::workspace_reading::normalize_relative(&path).unwrap_or(path),
+            path,
         }
     }
 
@@ -133,7 +142,7 @@ pub(crate) struct ExtraRoot {
     pub(crate) files: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Listing {
     pub(crate) entries: Arc<Vec<ProjectEntry>>,
     pub(crate) truncated: bool,
@@ -388,6 +397,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) search_open: bool,
     pub(crate) search_hits: Vec<search::Hit>,
     pub(crate) search_row: usize,
+    /// What the list shows the results of.
+    pub(crate) search_query: String,
     pub(crate) search_task: Option<Task<()>>,
     pub(crate) preferences_read: bool,
     pub(crate) load_task: Option<Task<()>>,

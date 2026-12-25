@@ -200,10 +200,14 @@ impl AppModel {
                 model.workspace_v4.listing_running = false;
                 model.workspace_v4.loading = false;
                 match reply {
-                    Ok(listing) => {
+                    Ok(mut listing) => {
+                        let same = model.workspace_v4.listing == listing;
+                        if model.workspace_v4.listing.entries == listing.entries {
+                            listing.entries = Arc::clone(&model.workspace_v4.listing.entries);
+                        }
                         model.workspace_v4.listing = listing;
                         model.workspace_v4.error = None;
-                        model.workspace_v4.rows_stale = true;
+                        model.workspace_v4.rows_stale |= !same;
                         model.ws_agents(cx);
                         model.ws_attention(cx);
                         match model.workspace_v4.current.clone() {

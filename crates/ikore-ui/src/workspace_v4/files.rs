@@ -295,6 +295,8 @@ pub(crate) struct Doc {
     pub(crate) text: Arc<String>,
     /// Where each line starts, in bytes of `text`.
     pub(crate) starts: Vec<usize>,
+    /// The longest line, which measures the width of a long source.
+    longest: usize,
     pub(crate) colors: Arc<Lines>,
     pub(crate) symbols: Arc<Vec<Symbol>>,
     pub(crate) blocks: Arc<Vec<Block>>,
@@ -330,9 +332,7 @@ impl Doc {
     }
 
     pub(crate) fn longest_line(&self) -> usize {
-        (0..self.line_count())
-            .max_by_key(|&at| self.line(at).len())
-            .unwrap_or(0)
+        self.longest
     }
 }
 
@@ -515,7 +515,11 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         Kind::Card(CardKind::Pdf) => pdf_facts(&bytes),
         _ => Vec::new(),
     };
+    let longest = (0..starts.len())
+        .max_by_key(|&at| starts.get(at + 1).copied().unwrap_or(text.len()) - starts[at])
+        .unwrap_or(0);
     Doc {
+        longest,
         key,
         kind,
         size,
