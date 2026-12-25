@@ -160,5 +160,6 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
         }
     }
     cx.notify();
-    1
+    // The three streams the gate counts: the wall, the panel and the status bar.
+    3
 }
