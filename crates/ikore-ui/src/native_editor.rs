@@ -29,6 +29,7 @@ actions!(
         MoveRight,
         MoveUp,
         MoveDown,
+        Newline,
         SelectLeft,
         SelectRight,
         SelectUp,
@@ -42,6 +43,9 @@ actions!(
 
 pub fn register_editor_keybindings(cx: &mut App) {
     cx.bind_keys([
+        // Only the source view: the other users of this editor give Enter their own meaning.
+        KeyBinding::new("enter", Newline, Some("SourceEditor")),
+        KeyBinding::new("shift-enter", Newline, Some("SourceEditor")),
         KeyBinding::new("backspace", Backspace, Some("NativeEditor")),
         KeyBinding::new("delete", Delete, Some("NativeEditor")),
         KeyBinding::new("ctrl-z", Undo, Some("NativeEditor")),
@@ -235,6 +239,17 @@ impl NativeEditor {
     #[cfg(test)]
     pub(crate) fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buffer.insert(text).unwrap();
+        self.after_edit(cx);
+    }
+
+    /// Breaks the line with the ending the file already uses. Windows gives Enter no
+    /// character, so no input handler would.
+    fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_marked_text() {
+            return;
+        }
+        let ending = self.buffer.line_ending();
+        let _ = self.buffer.replace_selection(ending);
         self.after_edit(cx);
     }
 
@@ -573,7 +588,11 @@ impl EntityInputHandler for NativeEditor {
 impl Render for NativeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .key_context("NativeEditor")
+            .key_context(if self.source.is_some() {
+                "NativeEditor SourceEditor"
+            } else {
+                "NativeEditor"
+            })
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .min_w_0()
@@ -582,6 +601,7 @@ impl Render for NativeEditor {
             // A source view stands on the ground of the pane that reads the file.
             .when(self.source.is_none(), |editor| editor.bg(theme::canvas()))
             .text_color(theme::text())
+            .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::undo))
@@ -1075,6 +1095,42 @@ mod tests {
             assert_eq!(f32::from(text.left()), SOURCE_GUTTER);
             // A click at the start of the text is at the start of the line.
             assert_eq!(editor.index_for_point(text.origin), Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn enter_breaks_the_line_of_a_source_view(cx: &mut TestAppContext) {
+        cx.update(register_editor_keybindings);
+        let (harness, visual) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(NativeEditor::new);
+            editor.read(cx).focus_handle.focus(window);
+            EditorHarness(editor)
+        });
+        let editor = harness.read_with(visual, |harness, _| harness.0.clone());
+        editor.update(visual, |editor, cx| {
+            editor.show_as_source(Language::Rust, ink);
+            editor.insert_text("ab", cx);
+        });
+        visual.run_until_parked();
+        // As Windows sends it: the key alone, with no character for the input handler.
+        visual.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                key: "enter".into(),
+                key_char: None,
+                modifiers: Default::default(),
+            },
+            is_held: false,
+        });
+        visual.run_until_parked();
+        editor.read_with(visual, |editor, _| assert_eq!(editor.buffer.text(), "ab\n"));
+        // A file of CRLF keeps its ending.
+        editor.update(visual, |editor, cx| {
+            editor.reset_plain_text("c\r\nd".into(), cx);
+        });
+        visual.run_until_parked();
+        visual.simulate_keystrokes("shift-enter");
+        editor.read_with(visual, |editor, _| {
+            assert_eq!(editor.buffer.text(), "\r\nc\r\nd");
         });
     }
 

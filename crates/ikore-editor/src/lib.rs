@@ -13,8 +13,8 @@ pub mod tables;
 
 pub use buffer::{EditorBuffer, EditorError, EditorSelection, EditorSnapshot, TextPosition};
 pub use diff::{
-    ChatContentPart, DiffMark, DiffRow, DiffSide, DiffStats, build_diff_rows, diff_stats,
-    parse_chat_content,
+    ChatContentPart, DiffMark, DiffRow, DiffSide, DiffStats, MiniLine, build_diff_rows, diff_stats,
+    mini_diff, parse_chat_content,
 };
 pub use markdown::{
     InlineKind, InlineMark, MarkdownBlock, parse_markdown, parse_markdown_marked,

@@ -624,6 +624,55 @@ fn reading_a_branch_shows_its_group_in_the_box(cx: &mut TestAppContext) {
     assert_eq!(f32::from(group.size.height), 22.0);
 }
 
+/// While a file is edited, the panel says what is not saved yet.
+#[gpui::test]
+fn the_panel_shows_what_is_not_saved_yet(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    assert!(visual.debug_bounds("ws-unsaved").is_none());
+    model.update_in(visual, |m, window, cx| m.ws_start_edit(window, cx));
+    visual.run_until_parked();
+    let editor = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .editing
+            .as_ref()
+            .expect("editing")
+            .editor
+            .clone()
+    });
+    // Nothing typed yet: no lines to show.
+    assert!(visual.debug_bounds("ws-unsaved").is_none());
+    editor.update(visual, |editor, cx| editor.insert_text("a new line\n", cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("ws-unsaved").is_some());
+    assert!(visual.debug_bounds("ws-theirs").is_none());
+}
+
+/// A save of the demonstration is kept: reading the file again gives it back.
+#[gpui::test]
+fn what_the_demonstration_saves_is_read_back(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    model.update_in(visual, |m, window, cx| m.ws_start_edit(window, cx));
+    visual.run_until_parked();
+    let (key, editor) = model.read_with(visual, |m, _| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        (editing.key.clone(), editing.editor.clone())
+    });
+    editor.update(visual, |editor, cx| editor.insert_text("Kept line\n", cx));
+    model.update(visual, |m, cx| m.ws_save(cx));
+    visual.run_until_parked();
+    // Read again from the backend, as a visit later would.
+    model.update(visual, |m, cx| {
+        m.workspace_v4.docs.remove(&key);
+        m.ws_open(key.clone(), Default::default(), cx);
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |m, _| {
+        assert!(m.workspace_v4.editing.is_none());
+        let doc = m.workspace_v4.doc().expect("read again");
+        assert!(doc.text.starts_with("Kept line\n"), "{}", &doc.text[..40]);
+    });
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {

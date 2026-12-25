@@ -121,6 +121,15 @@ impl EditorBuffer {
             .collect()
     }
 
+    /// The line ending of the first line, which a new line takes.
+    pub fn line_ending(&self) -> &'static str {
+        let mut chars = self.rope.line(0).chars_at(self.rope.line(0).len_chars());
+        match (chars.prev(), chars.prev()) {
+            (Some('\n'), Some('\r')) => "\r\n",
+            _ => "\n",
+        }
+    }
+
     /// Document length in characters, without materializing the text.
     pub fn len_chars(&self) -> usize {
         self.rope.len_chars()
@@ -282,8 +291,12 @@ impl EditorBuffer {
             return Ok(());
         }
         self.push_undo();
-        self.rope.remove(caret - 1..caret);
-        self.selection = EditorSelection::caret(self.char_to_position(caret - 1));
+        // A CRLF break is one break: half of it would still break the line.
+        let crlf =
+            caret >= 2 && self.rope.char(caret - 1) == '\n' && self.rope.char(caret - 2) == '\r';
+        let start = caret - if crlf { 2 } else { 1 };
+        self.rope.remove(start..caret);
+        self.selection = EditorSelection::caret(self.char_to_position(start));
         self.dirty = true;
         self.redo.clear();
         Ok(())
@@ -298,7 +311,10 @@ impl EditorBuffer {
             return Ok(());
         }
         self.push_undo();
-        self.rope.remove(caret..caret + 1);
+        let crlf = self.rope.char(caret) == '\r'
+            && caret + 1 < self.rope.len_chars()
+            && self.rope.char(caret + 1) == '\n';
+        self.rope.remove(caret..caret + if crlf { 2 } else { 1 });
         self.selection = EditorSelection::caret(self.char_to_position(caret));
         self.dirty = true;
         self.redo.clear();
@@ -473,6 +489,25 @@ mod tests {
             buffer.position_from_utf16(buffer.utf16_offset(position).unwrap()),
             position
         );
+    }
+
+    #[test]
+    fn a_crlf_break_is_one_break() {
+        let mut buffer = EditorBuffer::new("one\r\ntwo", "r1");
+        assert_eq!(buffer.line_ending(), "\r\n");
+        assert_eq!(EditorBuffer::new("one\ntwo", "r1").line_ending(), "\n");
+        assert_eq!(EditorBuffer::new("one", "r1").line_ending(), "\n");
+        buffer
+            .set_selection(EditorSelection::caret(TextPosition { line: 1, column: 0 }))
+            .unwrap();
+        buffer.backspace().unwrap();
+        assert_eq!(buffer.text(), "onetwo");
+        assert!(buffer.undo());
+        buffer
+            .set_selection(EditorSelection::caret(TextPosition { line: 0, column: 3 }))
+            .unwrap();
+        buffer.delete_forward().unwrap();
+        assert_eq!(buffer.text(), "onetwo");
     }
 
     #[test]
