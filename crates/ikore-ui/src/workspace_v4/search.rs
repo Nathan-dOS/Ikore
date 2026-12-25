@@ -450,7 +450,11 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .py(px(8.0))
                 .text_size(px(12.0))
                 .text_color(theme::text_subtle())
-                .child("Nothing matches."),
+                .child(if state.loading {
+                    "Reading the project…"
+                } else {
+                    "Nothing matches."
+                }),
         )
     })
     .children(rows)

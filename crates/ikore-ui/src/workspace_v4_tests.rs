@@ -773,6 +773,33 @@ fn the_tree_never_climbs_over_highlighted(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
     assert_eq!(height(visual), before);
+    // Neither do the first changes of a project, nor the first files opened in it.
+    model.update(visual, |m, cx| {
+        m.workspace_v4.visits.clear();
+        m.workspace_v4.listing.git.changes.clear();
+        m.workspace_v4.highlight_fit = Default::default();
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let few = height(visual);
+    let changes = [(
+        "a.md".to_owned(),
+        ikore_core::workspace_reading::Change::Modified,
+    )];
+    model.update(visual, |m, cx| {
+        m.workspace_v4.listing.git.changes = changes.into_iter().collect();
+        m.ws_visit(&FileKey::project("README.md"));
+        m.ws_visit(&FileKey::project("Cargo.toml"));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(height(visual), few);
+    model.update(visual, |m, cx| {
+        m.workspace_v4.highlight_fit = Default::default();
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let before = height(visual);
     // Dragged, it is where it was left; a double click fits it again.
     let line = visual.debug_bounds("ws-split").expect("the line").center();
     let to = point(line.x, line.y - px(140.0));
@@ -1276,6 +1303,67 @@ fn the_keys_and_the_pencil_answer_where_they_should(cx: &mut TestAppContext) {
     assert_eq!(line, 5, "the paragraph under the note");
     visual.simulate_keystrokes("ctrl-w");
     assert_eq!(tabs(visual), before - 1, "the tab of what is open closes");
+}
+
+/// The question about the Sky of a project does not take the room of what is read.
+#[gpui::test]
+fn the_question_about_the_sky_is_one_line_over_a_file(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    assert!(!there(visual, "ws-mapping-line"));
+    model.update(visual, |m, cx| {
+        m.workspace.update(cx, |workspace, _| {
+            workspace.brownfield.state = crate::workspace::BrownfieldOnboardingState::Pending;
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let line = visual.debug_bounds("ws-mapping-line").expect("one line");
+    assert!(line.size.height <= px(33.0));
+    assert!(!there(visual, "onboarding:workspace:whole"));
+    let choose = visual.debug_bounds("ws-mapping-choose").expect("a choice");
+    visual.simulate_click(choose.center(), Modifiers::default());
+    visual.run_until_parked();
+    assert!(there(visual, "onboarding:workspace:whole"));
+}
+
+/// Files of other programs are read as they are: a sheet parted by `;`, text of an old program
+/// or of PowerShell, and a page with the mark of its encoding, whose tasks are where they are.
+#[test]
+fn files_of_other_programs_are_read_as_they_are() {
+    use crate::workspace_v4::files::{Kind, read};
+    let read = |path: &str, bytes: &[u8]| {
+        read(
+            FileKey::project(path),
+            ikore_core::workspace_reading::ProjectFile {
+                size: bytes.len() as u64,
+                modified_ms: 0,
+                revision: "r".into(),
+                bytes: bytes.to_vec(),
+            },
+        )
+    };
+    let sheet = read("a.csv", b"nome;pre\xe7o\r\nP\xe3o;R$ 1.234,50\r\n");
+    let table = sheet.table.expect("a table");
+    assert_eq!(table.head, ["nome", "preço"]);
+    assert_eq!(table.rows[0], ["Pão", "R$ 1.234,50"]);
+    assert_eq!(table.numbers, [false, true]);
+    let wide: Vec<u8> = "\u{feff}ação\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let log = read("saida.txt", &wide);
+    assert_eq!((log.kind, log.text.as_str()), (Kind::Text, "ação\r\n"));
+    assert_eq!(log.encoding.label(), "UTF-16 LE");
+    let page = read("a.md", "\u{feff}# Plano\n\n- [ ] Um\n".as_bytes());
+    assert!(matches!(
+        &page.blocks[0],
+        ikore_editor::rich::Block::Heading { text, .. } if text.text == "Plano"
+    ));
+    let ikore_editor::rich::Block::List { items, .. } = &page.blocks[1] else {
+        panic!("{:?}", page.blocks);
+    };
+    let ticked = ikore_editor::rich::toggle_task(&page.text, items[0].at);
+    assert_eq!(ticked.as_deref(), Some("\u{feff}# Plano\n\n- [x] Um\n"));
 }
 
 /// Every capture opens without a panic.

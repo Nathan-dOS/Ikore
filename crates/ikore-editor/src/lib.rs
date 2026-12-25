@@ -1,6 +1,7 @@
 pub mod archive;
 mod buffer;
 pub mod data;
+pub mod decode;
 mod diff;
 pub mod font;
 pub mod highlight;

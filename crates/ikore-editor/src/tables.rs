@@ -9,6 +9,49 @@ pub struct Table {
     pub numbers: Vec<bool>,
 }
 
+/// What parts the columns of a file: a spreadsheet in a language that writes `1,5` parts them
+/// with `;`. It is the sign that comes as often in every one of the first lines.
+#[must_use]
+pub fn delimiter_of(text: &str) -> char {
+    let mut lines: Vec<[usize; 4]> = Vec::new();
+    let (mut counts, mut quoted, mut filled) = ([0; 4], false, false);
+    for character in text.chars().take(64 * 1024) {
+        match character {
+            '"' => quoted = !quoted,
+            '\n' if !quoted => {
+                if filled {
+                    lines.push(counts);
+                }
+                (counts, filled) = ([0; 4], false);
+                if lines.len() == 20 {
+                    break;
+                }
+            }
+            _ if quoted => {}
+            other => {
+                filled |= !other.is_whitespace();
+                if let Some(at) = SIGNS.iter().position(|sign| *sign == other) {
+                    counts[at] += 1;
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(counts);
+    }
+    let same = |at: usize| {
+        let first = lines[0][at];
+        let alike = lines.iter().filter(|line| line[at] == first).count();
+        (first > 0).then_some((alike, first))
+    };
+    (0..SIGNS.len())
+        .filter_map(|at| same(at).map(|best| (best, std::cmp::Reverse(at))))
+        .max()
+        .map_or(',', |(_, std::cmp::Reverse(at))| SIGNS[at])
+}
+
+const SIGNS: [char; 4] = [',', ';', '\t', '|'];
+
 pub fn parse_table(text: &str, delimiter: char, limit: usize) -> Table {
     let mut records = Vec::new();
     let mut record = Vec::new();
@@ -79,13 +122,7 @@ pub fn table_of(records: Vec<Vec<String>>) -> Table {
 
 /// The rows by one column: numbers as numbers, words without their case, the empty last.
 pub fn sorted(table: &Table, rows: &mut [usize], column: usize, down: bool) {
-    let value = |cell: &str| {
-        cell.trim()
-            .trim_end_matches('%')
-            .replace(',', ".")
-            .parse::<f64>()
-            .unwrap_or(f64::NAN)
-    };
+    let value = |cell: &str| number(cell).unwrap_or(f64::NAN);
     let numbers = table.numbers.get(column) == Some(&true);
     let cell = |row: usize| table.rows[row].get(column).map_or("", String::as_str);
     rows.sort_by(|&a, &b| {
@@ -107,8 +144,29 @@ pub fn sorted(table: &Table, rows: &mut [usize], column: usize, down: bool) {
 }
 
 fn is_number(cell: &str) -> bool {
-    let cell = cell.trim().trim_end_matches('%');
-    cell.replace(',', ".").parse::<f64>().is_ok()
+    number(cell).is_some()
+}
+
+/// The number of a cell, written as `1234.5`, `1,234.50` or `R$ 1.234,50`.
+fn number(cell: &str) -> Option<f64> {
+    let cell = cell.trim().trim_end_matches('%').trim_end();
+    let cell = ["R$", "US$", "$", "€", "£"]
+        .iter()
+        .find_map(|sign| cell.strip_prefix(sign))
+        .unwrap_or(cell)
+        .trim_start();
+    if !cell.contains([',', '.']) {
+        return cell.parse().ok();
+    }
+    // The last of the two signs parts the cents; the other groups the thousands.
+    let cents = cell.rfind([',', '.'])?;
+    let other = if cell[cents..].starts_with(',') {
+        '.'
+    } else {
+        ','
+    };
+    let whole = cell[..cents].replace(other, "");
+    format!("{whole}.{}", &cell[cents + 1..]).parse().ok()
 }
 
 /// A line of a `.env` file.
@@ -213,6 +271,27 @@ pub fn log_level(line: &str) -> LogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_tells_what_parts_its_columns() {
+        assert_eq!(delimiter_of("a,b\n1,2\n"), ',');
+        assert_eq!(delimiter_of("nome;valor\nAna;1,5\nBia;2,75\n"), ';');
+        assert_eq!(delimiter_of("nome;nota\n\"a, b, c\";1\n\"d, e\";2\n"), ';');
+        assert_eq!(delimiter_of("a\tb, c\n1\t2\n"), '\t');
+        assert_eq!(delimiter_of("a|b|c\n1|2|3"), '|');
+        assert_eq!(delimiter_of("one column\n1\n"), ',');
+        assert_eq!(delimiter_of(""), ',');
+    }
+
+    #[test]
+    fn money_and_thousands_are_numbers() {
+        assert_eq!(number("R$ 1.234,50"), Some(1234.5));
+        assert_eq!(number("1,234.50"), Some(1234.5));
+        assert_eq!(number("12,5 %"), Some(12.5));
+        assert_eq!(number("-3"), Some(-3.0));
+        assert_eq!(number("1.2.3"), None);
+        assert_eq!(number("v4.0"), None);
+    }
 
     #[test]
     fn rows_are_sorted_by_what_a_column_holds() {

@@ -276,7 +276,8 @@ pub(crate) fn block(
             None => code_block(id("code"), "mermaid", source, None, cx),
         },
         Block::List { start, items, .. } => div()
-            .pb(px(8.0))
+            // A list inside an item ends with it.
+            .when(!path.contains('.'), |list| list.pb(px(8.0)))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -379,7 +380,14 @@ fn list_item(
             .bg(theme::text_subtle())
             .into_any_element(),
     };
-    let done = item.task == Some(true);
+    // Only the words of the item are done, not the tasks inside it.
+    let ink = item.task.map(|done| {
+        if done {
+            theme::text_muted()
+        } else {
+            theme::text()
+        }
+    });
     div()
         .flex()
         .gap(px(6.0))
@@ -392,7 +400,7 @@ fn list_item(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .when(done, |c| c.text_color(theme::text_muted()))
+                .when_some(ink, Styled::text_color)
                 .children(item.blocks.iter().enumerate().map(|(at, inner)| {
                     match inner {
                         // The words of a tight item sit on the line of its marker.

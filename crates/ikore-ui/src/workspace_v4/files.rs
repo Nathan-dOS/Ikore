@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use ikore_core::workspace_reading::ProjectFile;
 use ikore_editor::data::{DataError, DataFormat, Value, parse_data};
+use ikore_editor::decode::{Encoding, decode};
 use ikore_editor::highlight::{Language, Lines, highlight};
 use ikore_editor::mermaid::{Diagram, layout};
 use ikore_editor::outline::{Symbol, outline};
 use ikore_editor::rich::{Block, parse_rich};
-use ikore_editor::tables::{EnvLine, Table, parse_env, parse_table};
+use ikore_editor::tables::{EnvLine, Table, delimiter_of, parse_env, parse_table};
 use ikore_editor::{archive, office, tables};
 
 use super::{FileKey, Mode, Root};
@@ -339,6 +340,7 @@ pub(crate) struct Doc {
     pub(crate) bytes: Arc<Vec<u8>>,
     /// The text of a text file; empty for the rest.
     pub(crate) text: Arc<String>,
+    pub(crate) encoding: Encoding,
     /// Where each line starts, in bytes of `text`.
     pub(crate) starts: Vec<usize>,
     /// The longest line, which measures the width of a long source.
@@ -435,7 +437,12 @@ pub(crate) fn kind_of(key: &FileKey, bytes: &[u8]) -> Kind {
         "exe" | "dll" | "msi" | "so" | "dylib" => return Kind::Card(CardKind::Program),
         _ => {}
     }
-    if bytes.iter().take(8_000).any(|&byte| byte == 0) {
+    // Text in UTF-16 is full of zeros and says what it is.
+    let wide = matches!(
+        Encoding::of_mark(bytes),
+        Some(Encoding::Utf16Le | Encoding::Utf16Be)
+    );
+    if !wide && bytes.iter().take(8_000).any(|&byte| byte == 0) {
         return Kind::Binary;
     }
     match ext.as_str() {
@@ -495,11 +502,14 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         revision,
     } = file;
     let binary = kind.binary();
-    let text = if binary {
-        String::new()
+    let (text, encoding) = if binary {
+        (String::new(), Encoding::default())
     } else {
-        String::from_utf8_lossy(&bytes).into_owned()
+        decode(&bytes)
     };
+    // What is read of the text does not see the mark of its encoding: spaces of its size for a
+    // page, whose places count, and nothing for the others.
+    let plain = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let starts = line_starts(&text);
     let language = match kind {
         Kind::Code(language) => language,
@@ -520,6 +530,7 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
     };
     let page = matches!(kind, Kind::Markdown | Kind::Note | Kind::Wiki) && text.len() <= PAGE_BYTES;
     let blocks = match kind {
+        _ if page && encoding == Encoding::Utf8Bom => parse_rich(&format!("   {plain}")),
         _ if page => parse_rich(&text),
         Kind::Document if !truncated => office::document(&bytes).unwrap_or_default(),
         Kind::Slides if !truncated => office::slides(&bytes).unwrap_or_default(),
@@ -551,14 +562,14 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
     };
     let (value, broken) = match kind {
         Kind::Data(_) if key.path.ends_with(".jsonl") || key.path.ends_with(".ndjson") => {
-            (Some(ikore_editor::data::parse_json_lines(&text)), None)
+            (Some(ikore_editor::data::parse_json_lines(plain)), None)
         }
-        Kind::Data(format) | Kind::OpenApi(format) => match parse_data(format, &text) {
+        Kind::Data(format) | Kind::OpenApi(format) => match parse_data(format, plain) {
             Ok(value) => (Some(value), None),
             Err(error) => (None, Some(error)),
         },
         Kind::Schema | Kind::Drawing | Kind::Notebook => {
-            match parse_data(DataFormat::Json, &text) {
+            match parse_data(DataFormat::Json, plain) {
                 Ok(value) => (Some(value), None),
                 Err(error) => (None, Some(error)),
             }
@@ -569,12 +580,12 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         let delimiter = if key.path.ends_with(".tsv") {
             '\t'
         } else {
-            ','
+            delimiter_of(plain)
         };
-        Arc::new(parse_table(&text, delimiter, TABLE_ROWS))
+        Arc::new(parse_table(plain, delimiter, TABLE_ROWS))
     });
     let env: Vec<tables::EnvLine> = if kind == Kind::Env {
-        parse_env(&text)
+        parse_env(plain)
     } else {
         Vec::new()
     };
@@ -605,6 +616,7 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         truncated,
         bytes: Arc::new(bytes),
         text: Arc::new(text),
+        encoding,
         starts,
         colors: Arc::new(colors),
         symbols: Arc::new(symbols),

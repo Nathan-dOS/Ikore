@@ -133,6 +133,7 @@ impl AppModel {
         self.ws_set_aside(cx);
         let state = &mut self.workspace_v4;
         state.epoch += 1;
+        state.answered = Default::default();
         state.listing_running = false;
         state.listing_dirty = false;
         state.stale = false;
@@ -210,6 +211,7 @@ impl AppModel {
                 model.workspace_v4.loading = false;
                 match reply {
                     Ok(mut listing) => {
+                        model.workspace_v4.answered[0] = true;
                         let same = model.workspace_v4.listing == listing;
                         if model.workspace_v4.listing.entries == listing.entries {
                             listing.entries = Arc::clone(&model.workspace_v4.listing.entries);
@@ -342,6 +344,7 @@ impl AppModel {
             if let Ok(agents) = reply.await {
                 let _ = this.update(cx, |model, cx| {
                     if model.workspace_v4.epoch == epoch {
+                        model.workspace_v4.answered[1] = true;
                         model.ws_take_agents(agents, cx);
                     }
                 });
@@ -408,6 +411,7 @@ impl AppModel {
                     return;
                 }
                 use ikore_core::sky_ui::SkyStarState;
+                model.workspace_v4.answered[2] = true;
                 model.workspace_v4.coverage = survey.coverage;
                 model.workspace_v4.attention = survey
                     .notes
@@ -913,10 +917,10 @@ impl AppModel {
                             }
                         } else {
                             let key = FileKey::project(path.clone());
-                            model.workspace_v4.heads.insert(
-                                path,
-                                Arc::new(String::from_utf8_lossy(&bytes).into_owned()),
-                            );
+                            model
+                                .workspace_v4
+                                .heads
+                                .insert(path, Arc::new(ikore_editor::decode::decode(&bytes).0));
                             model.ws_follow_writer(&key);
                         }
                         cx.notify();
@@ -1564,7 +1568,7 @@ impl AppModel {
                         key,
                         left_label: current,
                         right_label: branch,
-                        left: Arc::new(String::from_utf8_lossy(&base).into_owned()),
+                        left: Arc::new(ikore_editor::decode::decode(&base).0),
                         right: Arc::clone(&doc.text),
                         open: HashSet::new(),
                     });
@@ -1615,8 +1619,8 @@ impl AppModel {
                     key,
                     left_label: format!("before {sha}"),
                     right_label: sha.clone(),
-                    left: Arc::new(String::from_utf8_lossy(&before).into_owned()),
-                    right: Arc::new(String::from_utf8_lossy(&after).into_owned()),
+                    left: Arc::new(ikore_editor::decode::decode(&before).0),
+                    right: Arc::new(ikore_editor::decode::decode(&after).0),
                     open: HashSet::new(),
                 });
                 cx.notify();
@@ -1667,7 +1671,7 @@ impl AppModel {
                     model
                         .workspace_v4
                         .heads
-                        .insert(path, Arc::new(String::from_utf8_lossy(&bytes).into_owned()));
+                        .insert(path, Arc::new(ikore_editor::decode::decode(&bytes).0));
                     cx.notify();
                 });
             })

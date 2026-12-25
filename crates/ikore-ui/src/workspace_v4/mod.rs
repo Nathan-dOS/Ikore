@@ -320,6 +320,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) listed: Option<PathBuf>,
     pub(crate) listing: Listing,
     pub(crate) loading: bool,
+    /// How the Sky of a project with code begins is asked in full over the file that is open.
+    pub(crate) mapping_open: bool,
     pub(crate) error: Option<String>,
     /// What an ignored folder holds, once opened.
     pub(crate) folders: HashMap<String, Vec<ProjectEntry>>,
@@ -356,6 +358,8 @@ pub(crate) struct WorkspaceV4 {
     /// The height it needed when the developer last changed what it shows, with what it was
     /// made of: work that goes on by itself never moves the tree under it.
     pub(crate) highlight_fit: (u64, f32),
+    /// Which sources of `Highlighted` answered since the project opened: files, agents and Sky.
+    pub(crate) answered: [bool; 3],
     /// When the rows of `Highlighted` last changed, so they slide.
     pub(crate) highlight_order: Vec<String>,
     /// The rows that are new or in another place, the only ones that slide.

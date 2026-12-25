@@ -95,11 +95,9 @@ fn fit_highlight(state: &mut WorkspaceV4) {
         &state.listed,
         &state.view_branch,
         state.branch_files.is_some(),
-        // What each source brings the first time it answers.
-        state.visits.is_empty(),
-        state.attention.is_empty(),
-        state.agents.touches.is_empty(),
-        state.listing.git.changes.is_empty(),
+        // What each source brings the first time it answers. What it brings later, such as the
+        // first file changed, comes in without the line moving.
+        state.answered,
     );
     let stamp =
         std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
@@ -114,13 +112,24 @@ fn fit_highlight(state: &mut WorkspaceV4) {
             Mark::Group { .. } | Mark::Empty { .. } => HIGHLIGHT_GROUP,
         })
         .sum();
+    // The first files opened in a project have their room from the start, or they would come in
+    // out of sight: the line does not move to show them.
+    let used = state.visits.len();
+    let kept = if state.closed_groups.contains(&Group::MostUsed) || used >= HIGHLIGHT_KEPT {
+        0.0
+    } else {
+        let empty = if used == 0 { HIGHLIGHT_GROUP } else { 0.0 };
+        (HIGHLIGHT_KEPT - used) as f32 * HIGHLIGHT_ROW - empty
+    };
     // The title, the room under the last row and the border.
-    state.highlight_fit = (stamp, HIGHLIGHT_TITLE + rows + 5.0);
+    state.highlight_fit = (stamp, HIGHLIGHT_TITLE + rows + kept + 5.0);
 }
 
 const HIGHLIGHT_TITLE: f32 = 28.0;
 const HIGHLIGHT_GROUP: f32 = 22.0;
 const HIGHLIGHT_ROW: f32 = 36.0;
+/// Rows of the most used files that always have their room.
+const HIGHLIGHT_KEPT: usize = 4;
 
 fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
@@ -191,7 +200,8 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .child(highlight_box(model, cx));
     let count = state.rows.len();
     let failed = state.error.is_some() && state.listing.entries.is_empty();
-    if count == 0 || failed {
+    let waiting = state.loading && state.listing.entries.is_empty();
+    if count == 0 || failed || waiting {
         let words = if state.loading {
             "Reading the project…".to_owned()
         } else if let Some(error) = &state.error {
@@ -1066,17 +1076,63 @@ fn file_tree_row(
 // ------------------------------------------------------------------ center
 
 /// A project with code asks once how its Sky begins (`I96`, `N262`); after the answer it lives
-/// in the panel.
+/// in the panel. Over a file that is open it is one line, and the reading keeps its room.
 fn mapping_question(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     use crate::workspace::BrownfieldOnboardingState;
-    let onboarding = model.workspace.read(cx).brownfield.clone();
-    (onboarding.state == BrownfieldOnboardingState::Pending).then(|| {
+    if model.workspace.read(cx).brownfield.state != BrownfieldOnboardingState::Pending {
+        return None;
+    }
+    let card = |cx: &mut Context<AppModel>| {
         div()
             .flex_shrink_0()
             .p(px(8.0))
             .child(mapping_card(model, cx))
-            .into_any_element()
-    })
+    };
+    if model.workspace_v4.current.is_none() {
+        return Some(card(cx).into_any_element());
+    }
+    let open = model.workspace_v4.mapping_open;
+    let line = div()
+        .debug_selector(|| "ws-mapping-line".into())
+        .flex_shrink_0()
+        .h(px(32.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .border_b_1()
+        .border_color(theme::border())
+        .text_size(px(12.0))
+        .text_color(theme::text_muted())
+        .child(icon(Icon::Star, px(13.0), theme::accent()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child("This project already has code, and the app can make its Sky from it."),
+        )
+        .child(
+            super::view_bars::action(
+                "ws-mapping-choose",
+                None,
+                if open { "Close" } else { "Choose how" },
+                false,
+            )
+            .on_click(cx.listener(move |model, _, _, cx| {
+                model.workspace_v4.mapping_open = !open;
+                cx.notify();
+            })),
+        );
+    Some(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child(line)
+            .children(open.then(|| card(cx)))
+            .into_any_element(),
+    )
 }
 
 pub(crate) fn mapping_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
@@ -1652,7 +1708,7 @@ pub(crate) fn status_right(model: &AppModel, cx: &gpui::App) -> Vec<AnyElement> 
     caret
         .into_iter()
         .chain([
-            readout("status-ws-encoding", "UTF-8".into()),
+            readout("status-ws-encoding", doc.encoding.label().into()),
             readout("status-ws-endings", endings.into()),
             readout("status-ws-type", doc.kind.label().to_owned()),
         ])
