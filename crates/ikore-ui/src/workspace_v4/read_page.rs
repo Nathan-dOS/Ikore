@@ -589,7 +589,9 @@ pub(crate) fn code_block(
                 .right(px(5.0))
                 .rounded(px(6.0))
                 .bg(theme::bg())
-                .occlude()
+                // Not over a drag of what is under it; it does not cover it either, which would
+                // end the hover that shows it.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .invisible()
                 .group_hover("ws-code-block", |button| button.visible())
                 .child(
@@ -1050,12 +1052,9 @@ fn diagram_view(
     let look = super::lens::Look::Painted(diagram_painter(diagram));
     let stage = super::lens::Stage::Diagram(key.clone(), line);
     let open = stage.clone();
-    div()
+    let frame = div()
         .id(SharedString::from(format!("ws-diagram:{line}")))
         .debug_selector(move || format!("ws-diagram:{line}"))
-        .group("ws-diagram")
-        .relative()
-        .mb(px(14.0))
         .p(px(8.0))
         .h(px(content.1 * scale + 18.0))
         .rounded(px(8.0))
@@ -1067,19 +1066,29 @@ fn diagram_view(
                 model.ws_stage(Some(open.clone()), cx);
             }
         }))
-        .child(super::lens::lens(model, &id, content, &look, false, cx))
+        .child(super::lens::lens(model, &id, content, &look, false, cx));
+    div()
+        .group("ws-diagram")
+        .relative()
+        .mb(px(14.0))
+        // The bar sits on the edge of the frame, and its room is part of what shows it.
+        .mt(px(-13.0))
+        .pt(px(13.0))
+        .child(frame)
         .child(
             div()
                 .absolute()
-                .top(px(5.0))
-                .right(px(5.0))
+                .top_0()
+                .right(px(8.0))
                 .flex()
                 .items_center()
                 .rounded(px(7.0))
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::surface())
-                .occlude()
+                // Not over a drag of what is under it; it does not cover it either, which would
+                // end the hover that shows it.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .invisible()
                 .group_hover("ws-diagram", |bar| bar.visible())
                 .child(super::lens::controls(model, &id, content, cx))
@@ -1142,11 +1151,15 @@ fn editing_by(
     div()
         .group("ws-block")
         .relative()
+        .debug_selector(move || format!("ws-block:{at}"))
+        // The room of the pencil is part of the block, or it would go as the pointer comes.
+        .ml(px(-28.0))
+        .pl(px(28.0))
         .child(element)
         .child(
             div()
                 .absolute()
-                .left(px(-26.0))
+                .left(px(2.0))
                 .top(px(1.0))
                 .invisible()
                 .group_hover("ws-block", |pencil| pencil.visible())

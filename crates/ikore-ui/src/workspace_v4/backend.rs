@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ikore_core::AppCore;
 use ikore_core::sky_survey::{NoteRecord, SkySurvey};
 use ikore_core::workspace_reading::{
-    AgentsInFiles, BranchFiles, DatabaseTable, FileCommit, LineWriter, NoteProblem, ProjectEntry,
+    AgentsInFiles, BranchFiles, DatabaseFile, FileCommit, LineWriter, NoteProblem, ProjectEntry,
     ProjectFile, SaveRefusal, list_folder, read_database, read_project_file,
 };
 
@@ -34,7 +34,7 @@ pub(crate) trait ReadingBackend: Send + Sync {
     /// The file as it is on disk, or on `branch` without going there.
     fn read(&self, root: PathBuf, key: FileKey, branch: Option<String>) -> Reply<ProjectFile>;
     /// The tables of a database file, read where it is.
-    fn tables(&self, root: PathBuf, key: FileKey) -> Reply<Vec<DatabaseTable>>;
+    fn tables(&self, root: PathBuf, key: FileKey) -> Reply<DatabaseFile>;
     /// The text at a revision, for diffs.
     fn at(&self, root: PathBuf, revision: String, path: String) -> Reply<Option<Vec<u8>>>;
     fn branch_files(&self, root: PathBuf, branch: String) -> Reply<BranchFiles>;
@@ -213,7 +213,7 @@ impl ReadingBackend for CoreReadingBackend {
         })
     }
 
-    fn tables(&self, root: PathBuf, key: FileKey) -> Reply<Vec<DatabaseTable>> {
+    fn tables(&self, root: PathBuf, key: FileKey) -> Reply<DatabaseFile> {
         self.run(move |_| {
             let base = extra_base(&root, key.root).ok_or("This root is not here.")?;
             read_database(&base, &key.path, DATABASE_ROWS)

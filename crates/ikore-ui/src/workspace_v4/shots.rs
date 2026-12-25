@@ -482,7 +482,7 @@ impl super::backend::ReadingBackend for FailingBackend {
         &self,
         _: std::path::PathBuf,
         _: FileKey,
-    ) -> super::backend::Reply<Vec<ikore_core::workspace_reading::DatabaseTable>> {
+    ) -> super::backend::Reply<ikore_core::workspace_reading::DatabaseFile> {
         Box::pin(std::future::ready(Err("unavailable".into())))
     }
     fn at(

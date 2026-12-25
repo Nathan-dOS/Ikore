@@ -873,7 +873,7 @@ fn tabs_are_alike_and_close_under_a_still_pointer(cx: &mut TestAppContext) {
     assert_eq!(tab_name("LICENSE"), ("LICENSE", ""));
     let cut = |name: &str| crate::workspace_v4::view::cut_name(name, 100.0, |_| 10.0);
     assert_eq!(cut("lanes.rs"), "lanes.rs");
-    assert_eq!(cut("presentation-v4.pptx"), "pres….pptx");
+    assert_eq!(cut("presentation-v4.pptx"), "pre…\u{200a}.pptx");
 }
 
 /// The tasks of the read me, by where each `[ ]` is, and whether it is done.
@@ -1035,16 +1035,34 @@ fn a_diagram_is_looked_at_closely(cx: &mut TestAppContext) {
         kept,
         "the page scrolls, the diagram stays"
     );
-    // Large.
-    model.update(visual, |m, cx| {
-        let key = FileKey::project("README.md");
-        m.ws_stage(
-            Some(crate::workspace_v4::lens::Stage::Diagram(key, line)),
-            cx,
-        );
-    });
-    visual.run_until_parked();
+    // The bar that comes with the pointer stays under it and answers: larger, then large.
+    let press = |visual: &mut VisualTestContext, name: &str| {
+        let button = visual
+            .debug_bounds(leak(format!("{name}:{id}")))
+            .expect("a button")
+            .center();
+        // From outside, as a hand comes: the bar shows because of where it is.
+        visual.simulate_mouse_move(point(px(2.0), px(2.0)), None, Modifiers::default());
+        visual.run_until_parked();
+        for _ in 0..3 {
+            visual.simulate_mouse_move(button, None, Modifiers::default());
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+        }
+        visual.simulate_click(button, Modifiers::default());
+        visual.run_until_parked();
+    };
+    press(visual, "ws-zoom-in");
+    assert!(scale(visual, &id) > kept, "the button zooms");
+    press(visual, "ws-enlarge");
     assert!(there(visual, "ws-stage"));
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.stage.clone()),
+        Some(crate::workspace_v4::lens::Stage::Diagram(
+            FileKey::project("README.md"),
+            line
+        ))
+    );
     let large = model.read_with(visual, |m, _| {
         m.workspace_v4
             .lenses
@@ -1085,6 +1103,7 @@ fn words_are_picked_found_and_copied(cx: &mut TestAppContext) {
             key: key.clone(),
             from: spot(5, 0, 4),
             to: spot(3, 0, 4),
+            dragging: false,
         });
     });
     assert_eq!(
@@ -1199,6 +1218,64 @@ fn a_table_is_sorted_by_its_columns(cx: &mut TestAppContext) {
     assert_eq!(sort(visual), None);
     click(visual, "ws-sheet:1");
     assert_eq!(model.read_with(visual, |m, _| m.workspace_v4.sheet), 1);
+}
+
+/// The keys of the reading are not taken from a field that has the keyboard, and the pencil of a
+/// block opens the editor on its line.
+#[gpui::test]
+fn the_keys_and_the_pencil_answer_where_they_should(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    model.update_in(visual, |m, window, _| m.shell_focus.focus(window));
+    visual.run_until_parked();
+    let tabs =
+        |visual: &mut VisualTestContext| model.read_with(visual, |m, _| m.workspace_v4.tabs.len());
+    let before = tabs(visual);
+    visual.simulate_keystrokes("ctrl-tab");
+    assert_ne!(current(&model, visual).as_deref(), Some("README.md"));
+    visual.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(current(&model, visual).as_deref(), Some("README.md"));
+    // The field of something else, as a terminal or a chat would have.
+    for key in ["w", "a", "c", "f"] {
+        let taken = model.update_in(visual, |m, window, cx| {
+            let other = cx.focus_handle();
+            other.focus(window);
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(&format!("ctrl-{key}")).expect("a key"),
+                is_held: false,
+            };
+            m.ws_ctrl_key(&event, window, cx)
+        });
+        assert!(!taken, "ctrl-{key} was taken");
+    }
+    assert_eq!(tabs(visual), before);
+    model.update_in(visual, |m, window, _| m.shell_focus.focus(window));
+    visual.simulate_keystrokes("ctrl-f");
+    visual.run_until_parked();
+    assert!(there(visual, "ws-seek-line"));
+    model.update_in(visual, |m, window, cx| m.ws_seek_close(window, cx));
+    visual.run_until_parked();
+    // The pencil stays as the pointer comes to it from the block.
+    let block = visual.debug_bounds("ws-block:2").expect("a paragraph");
+    visual.simulate_mouse_move(block.center(), None, Modifiers::default());
+    visual.run_until_parked();
+    let pencil = visual
+        .debug_bounds("ws-edit-here:2")
+        .expect("a pencil")
+        .center();
+    for x in [60.0, 20.0, 0.0] {
+        let to = point(pencil.x + px(x), pencil.y);
+        visual.simulate_mouse_move(to, None, Modifiers::default());
+        visual.run_until_parked();
+    }
+    visual.simulate_click(pencil, Modifiers::default());
+    visual.run_until_parked();
+    let line = model.read_with(visual, |m, cx| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        editing.editor.read(cx).buffer.selection().head.line
+    });
+    assert_eq!(line, 5, "the paragraph under the note");
+    visual.simulate_keystrokes("ctrl-w");
+    assert_eq!(tabs(visual), before - 1, "the tab of what is open closes");
 }
 
 /// Every capture opens without a panic.

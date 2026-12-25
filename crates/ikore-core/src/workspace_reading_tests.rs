@@ -101,7 +101,9 @@ fn a_database_is_read_without_touching_it() {
         names
     };
     let before = (names(folder.path()), std::fs::read(&path).unwrap());
-    let tables = read_database(folder.path(), "notes #1 50%.db", 2).unwrap();
+    let read = read_database(folder.path(), "notes #1 50%.db", 2).unwrap();
+    assert!(!read.pending);
+    let tables = read.tables;
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].name, "odd \"name");
     assert_eq!(tables[0].columns, ["id", "title", "weight", "raw"]);
@@ -111,6 +113,12 @@ fn a_database_is_read_without_touching_it() {
     assert_eq!(
         before,
         (names(folder.path()), std::fs::read(&path).unwrap())
+    );
+    std::fs::write(folder.path().join("notes #1 50%.db-wal"), "changes").unwrap();
+    assert!(
+        read_database(folder.path(), "notes #1 50%.db", 2)
+            .unwrap()
+            .pending
     );
     std::fs::write(folder.path().join("no.db"), "words").unwrap();
     assert!(read_database(folder.path(), "no.db", 2).is_err());

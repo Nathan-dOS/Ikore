@@ -64,6 +64,30 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A terminal, a chat or any other field with the keyboard keeps every one of them.
+        let state = &self.workspace_v4;
+        let focused = window.focused(cx);
+        let free = focused
+            .as_ref()
+            .is_none_or(|focus| *focus == self.shell_focus);
+        let own = [
+            state.seek.as_ref().map(|seek| seek.input.clone()),
+            state.search.clone(),
+            state.data_filter.as_ref().map(|(_, input)| input.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|input| gpui::Focusable::focus_handle(input.read(cx), cx))
+        .chain(
+            state
+                .editing
+                .as_ref()
+                .map(|editing| gpui::Focusable::focus_handle(editing.editor.read(cx), cx)),
+        )
+        .any(|focus| Some(&focus) == focused.as_ref());
+        if !free && !own {
+            return false;
+        }
         let back = event.keystroke.modifiers.shift;
         match event.keystroke.key.as_str() {
             "tab" => return self.ws_turn_tab(!back, cx),
@@ -79,12 +103,7 @@ impl AppModel {
             "f" => return self.ws_seek_open(window, cx),
             _ => {}
         }
-        // A field with the keyboard keeps its own.
-        if window
-            .context_stack()
-            .iter()
-            .any(|context| context.contains("NativeTextInput"))
-        {
+        if !free {
             return false;
         }
         match event.keystroke.key.as_str() {

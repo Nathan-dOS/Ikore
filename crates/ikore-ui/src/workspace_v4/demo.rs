@@ -781,8 +781,11 @@ impl ReadingBackend for DemoBackend {
         &self,
         _root: PathBuf,
         _key: FileKey,
-    ) -> Reply<Vec<ikore_core::workspace_reading::DatabaseTable>> {
-        ready(Ok(super::demo_files::tables()))
+    ) -> Reply<ikore_core::workspace_reading::DatabaseFile> {
+        ready(Ok(ikore_core::workspace_reading::DatabaseFile {
+            tables: super::demo_files::tables(),
+            pending: false,
+        }))
     }
 
     fn at(&self, _root: PathBuf, revision: String, path: String) -> Reply<Option<Vec<u8>>> {

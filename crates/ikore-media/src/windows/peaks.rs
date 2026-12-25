@@ -114,7 +114,7 @@ impl Foundation {
 /// The loudest sample of each of `count` stretches, from 0 to 1. `stop` ends it early.
 pub fn peaks(source: &Source, count: usize, stop: &AtomicBool) -> Result<Vec<f32>, String> {
     let foundation = Foundation::load().ok_or("This Windows has no media features")?;
-    read(&foundation, source, count, stop).map_err(|error| told(&error))
+    read(&foundation, &source.clone().settled(), count, stop).map_err(|error| told(&error))
 }
 
 fn read(

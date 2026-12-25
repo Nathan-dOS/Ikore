@@ -11,10 +11,69 @@ use crate::rich::{Align, Block, Link, ListItem, Rich, Style, anchor_of};
 use crate::tables::{Table, table_of};
 
 /// The largest part of a document that is opened.
-const PART: u64 = 32 * 1024 * 1024;
+const PART: u64 = 16 * 1024 * 1024;
 /// Blocks, rows and slides read at most.
 const MOST_BLOCKS: usize = 20_000;
 const MOST_COLUMNS: usize = 400;
+/// Parts inside one another past this are left out.
+const DEEPEST: usize = 32;
+
+/// Whether the parts of an XML text are few enough inside one another to be read. The parser
+/// goes one call deeper for each, and a text made for it would end the whole app.
+#[must_use]
+pub fn shallow(text: &str) -> bool {
+    // Entities open inside one another, up to ten.
+    let most = if text.contains("<!ENTITY") { 24 } else { 192 };
+    let mut deep = 0_usize;
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        let skipped = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")]
+            .into_iter()
+            .find(|(start, _)| rest.starts_with(start));
+        if let Some((_, end)) = skipped {
+            let Some(at) = rest.find(end) else {
+                return true;
+            };
+            rest = &rest[at + end.len()..];
+        } else if rest.starts_with('/') {
+            deep = deep.saturating_sub(1);
+        } else if !rest.starts_with('!') {
+            let mut quote = None;
+            let end = rest.bytes().position(|c| match quote {
+                Some(open) => {
+                    if c == open {
+                        quote = None;
+                    }
+                    false
+                }
+                None if c == b'"' || c == b'\'' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c == b'>',
+            });
+            let Some(end) = end else {
+                return true;
+            };
+            if !rest[..end].ends_with('/') {
+                deep += 1;
+                if deep > most {
+                    return false;
+                }
+            }
+            rest = &rest[end..];
+        }
+    }
+    true
+}
+
+fn parsed(text: &str) -> Option<Document<'_>> {
+    if !shallow(text) {
+        return None;
+    }
+    Document::parse(text).ok()
+}
 
 struct Package<'b> {
     bytes: &'b [u8],
@@ -39,7 +98,7 @@ impl<'b> Package<'b> {
         let Some(text) = self.part(name) else {
             return HashMap::new();
         };
-        let Ok(xml) = Document::parse(&text) else {
+        let Some(xml) = parsed(&text) else {
             return HashMap::new();
         };
         xml.root_element()
@@ -83,7 +142,7 @@ struct Word {
 pub fn document(bytes: &[u8]) -> Option<Vec<Block>> {
     let package = Package::open(bytes)?;
     let text = package.part("word/document.xml")?;
-    let xml = Document::parse(&text).ok()?;
+    let xml = parsed(&text)?;
     let word = Word {
         relations: package.relations("word/_rels/document.xml.rels"),
         levels: styles(&package),
@@ -93,7 +152,7 @@ pub fn document(bytes: &[u8]) -> Option<Vec<Block>> {
         .descendants()
         .find(|node| node.tag_name().name() == "body")?;
     let mut blocks = Vec::new();
-    word.blocks(body, &mut blocks);
+    word.blocks(body, 0, &mut blocks);
     Some(blocks)
 }
 
@@ -102,7 +161,7 @@ fn styles(package: &Package<'_>) -> HashMap<String, u8> {
     let Some(text) = package.part("word/styles.xml") else {
         return levels;
     };
-    let Ok(xml) = Document::parse(&text) else {
+    let Some(xml) = parsed(&text) else {
         return levels;
     };
     for style in xml
@@ -135,7 +194,7 @@ fn numbering(package: &Package<'_>) -> HashMap<(String, String), bool> {
     let Some(text) = package.part("word/numbering.xml") else {
         return numbered;
     };
-    let Ok(xml) = Document::parse(&text) else {
+    let Some(xml) = parsed(&text) else {
         return numbered;
     };
     let mut kinds: HashMap<(&str, &str), bool> = HashMap::new();
@@ -178,7 +237,7 @@ fn numbering(package: &Package<'_>) -> HashMap<(String, String), bool> {
 }
 
 impl Word {
-    fn blocks(&self, body: Node<'_, '_>, blocks: &mut Vec<Block>) {
+    fn blocks(&self, body: Node<'_, '_>, deep: usize, blocks: &mut Vec<Block>) {
         for node in body.children() {
             if blocks.len() >= MOST_BLOCKS {
                 return;
@@ -188,8 +247,10 @@ impl Word {
                 "tbl" => blocks.push(self.table(node)),
                 // Content controls hold paragraphs of their own.
                 "sdt" => {
-                    if let Some(content) = child(node, "sdtContent") {
-                        self.blocks(content, blocks);
+                    if deep < DEEPEST
+                        && let Some(content) = child(node, "sdtContent")
+                    {
+                        self.blocks(content, deep + 1, blocks);
                     }
                 }
                 _ => {}
@@ -235,11 +296,14 @@ impl Word {
 
     fn text(&self, paragraph: Node<'_, '_>) -> Rich {
         let mut out = Rich::default();
-        self.runs(paragraph, &mut out);
+        self.runs(paragraph, 0, &mut out);
         out
     }
 
-    fn runs(&self, node: Node<'_, '_>, out: &mut Rich) {
+    fn runs(&self, node: Node<'_, '_>, deep: usize, out: &mut Rich) {
+        if deep > DEEPEST {
+            return;
+        }
         for part in node.children() {
             match part.tag_name().name() {
                 "r" => {
@@ -267,7 +331,7 @@ impl Word {
                 }
                 "hyperlink" => {
                     let from = out.text.len();
-                    self.runs(part, out);
+                    self.runs(part, deep + 1, out);
                     let target = attribute(part, "id")
                         .and_then(|id| self.relations.get(id))
                         .cloned();
@@ -283,7 +347,7 @@ impl Word {
                 }
                 // Deleted text is not in the document any more.
                 "del" | "pPr" => {}
-                "ins" | "smartTag" | "sdt" | "sdtContent" => self.runs(part, out),
+                "ins" | "smartTag" | "sdt" | "sdtContent" => self.runs(part, deep + 1, out),
                 _ => {}
             }
         }
@@ -326,7 +390,7 @@ impl Word {
             if !out.text.is_empty() {
                 out.text.push('\n');
             }
-            self.runs(paragraph, &mut out);
+            self.runs(paragraph, 0, &mut out);
         }
         out
     }
@@ -376,7 +440,7 @@ pub fn slides(bytes: &[u8]) -> Option<Vec<Block>> {
     let mut blocks = Vec::new();
     for (at, (number, name)) in names.iter().enumerate() {
         let text = package.part(name)?;
-        let xml = Document::parse(&text).ok()?;
+        let xml = parsed(&text)?;
         let mut lines = paragraphs(&xml).into_iter();
         let title = lines
             .next()
@@ -395,7 +459,7 @@ pub fn slides(bytes: &[u8]) -> Option<Vec<Block>> {
         }
         let notes = package.part(&format!("ppt/notesSlides/notesSlide{number}.xml"));
         if let Some(notes) = notes
-            && let Ok(xml) = Document::parse(&notes)
+            && let Some(xml) = parsed(&notes)
         {
             let said: Vec<String> = paragraphs(&xml)
                 .into_iter()
@@ -450,7 +514,7 @@ fn paragraphs(xml: &Document<'_>) -> Vec<(usize, String)> {
 pub fn sheets(bytes: &[u8], limit: usize) -> Option<Vec<(String, Table)>> {
     let package = Package::open(bytes)?;
     let book = package.part("xl/workbook.xml")?;
-    let book = Document::parse(&book).ok()?;
+    let book = parsed(&book)?;
     let relations = package.relations("xl/_rels/workbook.xml.rels");
     let shared = shared_words(&package);
     let dates = date_styles(&package);
@@ -470,7 +534,7 @@ pub fn sheets(bytes: &[u8], limit: usize) -> Option<Vec<(String, Table)>> {
         let Some(text) = package.part(&part) else {
             continue;
         };
-        let Ok(xml) = Document::parse(&text) else {
+        let Some(xml) = parsed(&text) else {
             continue;
         };
         out.push((name, sheet_table(&xml, &shared, &dates, limit)));
@@ -482,7 +546,7 @@ fn shared_words(package: &Package<'_>) -> Vec<String> {
     let Some(text) = package.part("xl/sharedStrings.xml") else {
         return Vec::new();
     };
-    let Ok(xml) = Document::parse(&text) else {
+    let Some(xml) = parsed(&text) else {
         return Vec::new();
     };
     xml.root_element()
@@ -506,7 +570,7 @@ fn date_styles(package: &Package<'_>) -> Vec<bool> {
     let Some(text) = package.part("xl/styles.xml") else {
         return Vec::new();
     };
-    let Ok(xml) = Document::parse(&text) else {
+    let Some(xml) = parsed(&text) else {
         return Vec::new();
     };
     let own: HashMap<&str, bool> = xml
@@ -696,6 +760,30 @@ mod tests {
         assert!(matches!(&blocks[3], Block::Table { head, rows, .. }
             if head[1].text == "B" && rows[0].len() == 2));
         assert_eq!(document(b"not a zip"), None);
+        // One made to be endless is refused, and a deep one is read as far as it makes sense.
+        let nested = |times: usize| {
+            let text = format!(
+                "<w:document {W}><w:body>{}<w:p><w:r><w:t>deep</w:t></w:r></w:p>{}</w:body></w:document>",
+                "<w:sdt><w:sdtContent>".repeat(times),
+                "</w:sdtContent></w:sdt>".repeat(times)
+            );
+            document(&pack(&[("word/document.xml", text.as_bytes())]))
+        };
+        assert_eq!(nested(30_000), None);
+        assert_eq!(nested(60), Some(Vec::new()));
+        assert_eq!(nested(4).map(|blocks| blocks.len()), Some(1));
+    }
+
+    #[test]
+    fn only_what_is_open_counts_as_deep() {
+        let wide = "<a b='>'><!-- <c> --><c/><![CDATA[<c>]]></a>".repeat(400);
+        assert!(shallow(&format!("<?xml version='1.0'?><r>{wide}</r>")));
+        assert!(!shallow(&"<g>".repeat(193)));
+        assert!(!shallow(&format!(
+            "<!DOCTYPE s [<!ENTITY a \"{}\">]><s/>",
+            "<g>".repeat(30)
+        )));
+        assert!(shallow("<a <b \"no end"));
     }
 
     #[test]

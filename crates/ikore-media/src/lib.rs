@@ -29,6 +29,31 @@ pub enum Source {
     Memory { bytes: Arc<Vec<u8>>, name: String },
 }
 
+/// Files up to this size are read whole, so what is open here can be written again meanwhile.
+const HELD: u64 = 64 * 1024 * 1024;
+
+impl Source {
+    /// The bytes of a file that is not too large, in its place: a player that reads from the
+    /// disk keeps others from writing the file for as long as it is open.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn settled(self) -> Self {
+        let Self::File(path) = &self else {
+            return self;
+        };
+        let small = std::fs::metadata(path).is_ok_and(|about| about.len() <= HELD);
+        match small.then(|| std::fs::read(path)) {
+            Some(Ok(bytes)) => Self::Memory {
+                bytes: Arc::new(bytes),
+                name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            },
+            _ => self,
+        }
+    }
+}
+
 /// Where the playing is.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {

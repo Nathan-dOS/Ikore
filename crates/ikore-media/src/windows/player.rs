@@ -76,7 +76,7 @@ impl Player {
     /// Opens it, stopped at its start. `wake` is called from other threads each time there is
     /// something new to show.
     pub fn open(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
-        Self::make(source, Box::new(wake)).map_err(|error| told(&error))
+        Self::make(source.settled(), Box::new(wake)).map_err(|error| told(&error))
     }
 
     fn make(source: Source, wake: Box<dyn Fn() + Send + Sync>) -> windows::core::Result<Self> {
@@ -152,6 +152,14 @@ impl Player {
         };
         player.SetSource(&media)?;
         let session = player.PlaybackSession()?;
+        // It starts and stops a moment after it is told to.
+        let weak = Arc::downgrade(&shared);
+        session.PlaybackStateChanged(&TypedEventHandler::new(move |_, _| {
+            if let Some(shared) = weak.upgrade() {
+                (shared.wake)();
+            }
+            Ok(())
+        }))?;
         Ok(Self {
             player,
             session,

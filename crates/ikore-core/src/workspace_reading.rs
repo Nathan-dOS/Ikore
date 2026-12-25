@@ -420,6 +420,14 @@ pub struct DatabaseTable {
     pub more: bool,
 }
 
+/// What a database file holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DatabaseFile {
+    pub tables: Vec<DatabaseTable>,
+    /// Changes wait in the journal beside the file, which is not read.
+    pub pending: bool,
+}
+
 /// Tables of a database read at most, and the letters of a cell.
 const MOST_TABLES: usize = 200;
 const MOST_CELL: usize = 400;
@@ -427,11 +435,7 @@ const MOST_CELL: usize = 400;
 /// The tables of a `SQLite` file of the project. The file is opened as one that cannot change:
 /// nothing is written, no journal is made beside it, and an app that has it open is not held.
 /// Views and virtual tables, which run code of the file, are left out.
-pub fn read_database(
-    root: &Path,
-    relative: &str,
-    limit: usize,
-) -> Result<Vec<DatabaseTable>, String> {
+pub fn read_database(root: &Path, relative: &str, limit: usize) -> Result<DatabaseFile, String> {
     use rusqlite::types::ValueRef;
     use rusqlite::{Connection, OpenFlags};
     let full = inside(root, relative)?;
@@ -470,28 +474,40 @@ pub fn read_database(
         .map_err(told)?;
     let mut tables = Vec::with_capacity(names.len());
     for name in names {
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let columns: Vec<String> = db
+            .prepare(&format!("SELECT * FROM {} LIMIT 0", quoted(&name)))
+            .map_err(told)?
+            .column_names()
+            .map(str::to_owned)
+            .collect();
+        // Only what is shown of a cell is read: a picture kept in a row is told by its size.
+        let cells: Vec<String> = columns
+            .iter()
+            .map(|column| {
+                let column = quoted(column);
+                format!(
+                    "CASE typeof({column}) WHEN 'blob' THEN length({column}) || ' bytes' \
+                     ELSE substr({column}, 1, {MOST_CELL}) END"
+                )
+            })
+            .collect();
         let mut statement = db
             .prepare(&format!(
-                "SELECT * FROM \"{}\" LIMIT {}",
-                name.replace('"', "\"\""),
+                "SELECT {} FROM {} LIMIT {}",
+                cells.join(", "),
+                quoted(&name),
                 limit + 1
             ))
             .map_err(told)?;
-        let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
         let count = columns.len();
         let mut rows: Vec<Vec<String>> = statement
             .query_map([], |row| {
                 (0..count)
                     .map(|at| {
                         Ok(match row.get_ref(at)? {
-                            ValueRef::Null => String::new(),
-                            ValueRef::Integer(value) => value.to_string(),
-                            ValueRef::Real(value) => value.to_string(),
-                            ValueRef::Text(text) => String::from_utf8_lossy(text)
-                                .chars()
-                                .take(MOST_CELL)
-                                .collect(),
-                            ValueRef::Blob(bytes) => format!("{} bytes", bytes.len()),
+                            ValueRef::Text(text) => String::from_utf8_lossy(text).into_owned(),
+                            _ => String::new(),
                         })
                     })
                     .collect()
@@ -507,7 +523,14 @@ pub fn read_database(
             more,
         });
     }
-    Ok(tables)
+    let journal = full.with_file_name(format!(
+        "{}-wal",
+        full.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    Ok(DatabaseFile {
+        tables,
+        pending: fs::metadata(journal).is_ok_and(|about| about.len() > 0),
+    })
 }
 
 fn status_of(git: &dyn GitRunner, root: &Path) -> BTreeMap<String, Change> {

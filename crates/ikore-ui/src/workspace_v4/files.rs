@@ -660,7 +660,7 @@ fn svg_picture(bytes: &[u8]) -> (Option<Arc<gpui::Image>>, Option<(u32, u32)>) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return (None, None);
     };
-    if !svg_is_self_contained(text) {
+    if !svg_is_self_contained(text) || !ikore_editor::office::shallow(text) {
         return (None, None);
     }
     let size = text

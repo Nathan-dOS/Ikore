@@ -19,7 +19,7 @@ pub struct Document {
 impl Document {
     /// Opens a document and reads the size of each page. One closed by a password is refused.
     pub fn open(source: &Source) -> Result<Self, String> {
-        Self::read(source).map_err(|error| told(&error))
+        Self::read(&source.clone().settled()).map_err(|error| told(&error))
     }
 
     fn read(source: &Source) -> windows::core::Result<Self> {

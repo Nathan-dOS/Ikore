@@ -113,7 +113,6 @@ impl AppModel {
         let wake = Arc::new(Notify::new());
         let stop = Arc::new(AtomicBool::new(false));
         let volume = self.workspace_v4.volume.unwrap_or(FIRST_VOLUME);
-        let still = self.workspace_v4.fixed_now.is_some();
         let task = cx.spawn({
             let (wake, stop) = (Arc::clone(&wake), Arc::clone(&stop));
             async move |this, cx| {
@@ -166,7 +165,7 @@ impl AppModel {
                     let Ok(playing) = this.update(cx, |model, cx| model.ws_media_beat(cx)) else {
                         return;
                     };
-                    if playing && !still {
+                    if playing {
                         // The clock of a recording; the pictures of a video come by themselves.
                         let tick = cx
                             .background_executor()
@@ -574,6 +573,11 @@ pub(crate) fn player(
     let frame = div()
         .id("ws-media")
         .debug_selector(|| "ws-media".into())
+        // The keys of what is here answer after a click on it.
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|model, _, window, _| model.shell_focus.focus(window)),
+        )
         .flex_1()
         .min_h_0()
         .flex()

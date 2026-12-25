@@ -23,6 +23,8 @@ pub(crate) struct Database {
     pub(crate) tables: Option<Result<files::Sheets, String>>,
     /// Tables with more rows than were read.
     more: Vec<bool>,
+    /// Changes the app that writes it did not put in the file yet.
+    pending: bool,
     _read: Task<()>,
 }
 
@@ -50,7 +52,9 @@ impl AppModel {
                 let Some(database) = &mut model.workspace_v4.database else {
                     return;
                 };
-                database.tables = Some(answer.map(|tables| {
+                database.tables = Some(answer.map(|file| {
+                    let tables = file.tables;
+                    database.pending = file.pending;
                     database.more = tables.iter().map(|table| table.more).collect();
                     Arc::new(
                         tables
@@ -72,6 +76,7 @@ impl AppModel {
             revision: doc.revision.clone(),
             tables: None,
             more: Vec::new(),
+            pending: false,
             _read: read,
         });
     }
@@ -96,7 +101,32 @@ pub(crate) fn database(
         Some(Ok(tables)) => {
             let at = model.workspace_v4.sheet.min(tables.len() - 1);
             let more = database.more.get(at) == Some(&true);
-            sheets(model, doc, &tables, more, window, cx)
+            let pending = database.pending;
+            let tables = sheets(model, doc, &tables, more, window, cx);
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when(pending, |view| {
+                    view.child(
+                        div()
+                            .debug_selector(|| "ws-database-pending".into())
+                            .flex_shrink_0()
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .border_b_1()
+                            .border_color(theme::border())
+                            .text_size(px(12.0))
+                            .text_color(theme::text_muted())
+                            .child(
+                                "The app that writes this database keeps its last changes beside \
+                                 the file. They are not shown here yet.",
+                            ),
+                    )
+                })
+                .child(tables)
+                .into_any_element()
         }
     }
 }

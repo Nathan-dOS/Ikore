@@ -189,3 +189,22 @@ fn a_pdf_gives_its_pages_as_pictures() {
     assert!(width.abs_diff(600) < 6, "{width}");
     assert!(document.page(9, 600).is_err());
 }
+
+/// What is open here can be written and taken away meanwhile, as an agent or Git does.
+#[test]
+fn an_open_file_is_not_held() {
+    let folder = std::env::temp_dir().join(format!("ikore-media-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let path = folder.join("camera fly #1.mp4");
+    std::fs::write(&path, VIDEO).expect("a video");
+    if let Ok(player) = Player::open(Source::File(path.clone()), || {}) {
+        player.volume(0.0);
+        let state = until(&player, |state| state.opened);
+        if state.error.is_none() {
+            assert_eq!(state.picture, Some((640, 360)));
+        }
+        std::fs::write(&path, b"another").expect("it is written again");
+    }
+    std::fs::remove_file(&path).expect("it is taken away");
+    std::fs::remove_dir(&folder).expect("and its folder");
+}

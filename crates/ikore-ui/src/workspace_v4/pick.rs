@@ -39,6 +39,8 @@ pub(crate) struct Picked {
     pub(crate) key: FileKey,
     pub(crate) from: Spot,
     pub(crate) to: Spot,
+    /// The button that began it is still down.
+    pub(crate) dragging: bool,
 }
 
 impl Picked {
@@ -304,9 +306,8 @@ pub(crate) fn pickable<E: InteractiveElement + Styled>(
             }),
         )
         .on_mouse_move(cx.listener(move |model, event: &MouseMoveEvent, _, cx| {
-            if event.pressed_button == Some(MouseButton::Left) {
-                model.ws_pick_to(to(event.position), cx);
-            }
+            let held = event.pressed_button == Some(MouseButton::Left) && !cx.has_active_drag();
+            model.ws_pick_to(held.then(|| to(event.position)), cx);
         }))
 }
 
@@ -328,9 +329,12 @@ impl AppModel {
         let state = &mut self.workspace_v4;
         if extend && let Some(picked) = state.picked.as_mut().filter(|picked| picked.key == key) {
             picked.to = spot;
+            picked.dragging = true;
             cx.notify();
             return;
         }
+        // What is being picked stays under the pointer.
+        state.follow = false;
         let range = match clicks {
             0 | 1 => spot.at..spot.at,
             2 => word_at(text, spot.at),
@@ -346,18 +350,25 @@ impl AppModel {
                 at: range.end,
                 ..spot
             },
+            // A word or a line picked by its clicks stays as it is.
+            dragging: clicks < 2,
         });
         cx.notify();
     }
 
-    fn ws_pick_to(&mut self, spot: Spot, cx: &mut Context<Self>) {
+    /// The pointer moved over the words: with its button down, they are picked up to there.
+    fn ws_pick_to(&mut self, spot: Option<Spot>, cx: &mut Context<Self>) {
         let state = &mut self.workspace_v4;
-        if let Some(picked) = &mut state.picked
-            && state.current.as_ref() == Some(&picked.key)
-            && picked.to != spot
-        {
-            picked.to = spot;
-            cx.notify();
+        let Some(picked) = state.picked.as_mut().filter(|picked| picked.dragging) else {
+            return;
+        };
+        match spot {
+            None => picked.dragging = false,
+            Some(spot) if state.current.as_ref() == Some(&picked.key) && picked.to != spot => {
+                picked.to = spot;
+                cx.notify();
+            }
+            Some(_) => {}
         }
     }
 
@@ -386,6 +397,7 @@ impl AppModel {
                 piece: usize::MAX,
                 at: usize::MAX,
             },
+            dragging: false,
         });
         cx.notify();
         true

@@ -1310,7 +1310,8 @@ pub(crate) fn cut_name(name: &str, room: f32, wide: impl Fn(char) -> f32) -> Str
         return name.to_owned();
     }
     let (stem, kind) = tab_name(name);
-    let mut left = room - measure(kind) - wide('…');
+    // A hair of room, or the cut and the dot of the type read as four dots.
+    let mut left = room - measure(kind) - wide('…') - 1.5;
     let kept: String = stem
         .chars()
         .take_while(|&c| {
@@ -1318,7 +1319,7 @@ pub(crate) fn cut_name(name: &str, room: f32, wide: impl Fn(char) -> f32) -> Str
             left >= 0.0
         })
         .collect();
-    format!("{}…{kind}", kept.trim_end())
+    format!("{}…\u{200a}{kind}", kept.trim_end())
 }
 
 fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {

@@ -307,6 +307,11 @@ pub(crate) fn pages(
     div()
         .id("ws-pdf")
         .debug_selector(|| "ws-pdf".into())
+        // The keys of what is here answer after a click on it.
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|model, _, window, _| model.shell_focus.focus(window)),
+        )
         .flex_1()
         .min_h_0()
         .flex()

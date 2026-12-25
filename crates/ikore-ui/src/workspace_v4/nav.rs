@@ -620,6 +620,10 @@ impl AppModel {
             state.entrance_serial += 1;
         }
         state.current = Some(key.clone());
+        // Going back never means staying.
+        while state.back.last() == Some(&key) {
+            state.back.pop();
+        }
         if changed && let Some(at) = state.tabs.iter().position(|tab| tab.key == key) {
             state.tab_strip.scroll_to_item(at);
         }
