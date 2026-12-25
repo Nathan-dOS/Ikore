@@ -1,13 +1,15 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point, ScrollWheelEvent,
-    ShapedLine, Style, TextRun, UTF16Selection, Window, actions, div, fill, point, prelude::*, px,
-    relative, rgba, size,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point, Rgba,
+    ScrollWheelEvent, ShapedLine, Style, TextRun, UTF16Selection, Window, actions, div, fill,
+    point, prelude::*, px, relative, rgba, size,
 };
 use ikore_editor::EditorBuffer;
+use ikore_editor::highlight::{Language, Lines, Token, highlight};
 use ikore_editor::{EditorError, EditorSnapshot, MarkdownSyntax, MarkdownSyntaxSnapshot};
 
 use crate::theme;
@@ -78,7 +80,24 @@ pub struct NativeEditor {
     syntax: Option<MarkdownSyntax>,
     /// Sorted, deduplicated 1-based line numbers underlined like a linter (`4-Q100`).
     error_lines: Vec<u32>,
+    source: Option<SourceView>,
 }
+
+type Ink = fn(Token) -> Rgba;
+
+/// The editor of a source file: line numbers beside the text, and its colours.
+struct SourceView {
+    language: Language,
+    ink: Ink,
+    /// Of the whole text, kept until it changes.
+    colors: Option<Arc<Lines>>,
+}
+
+/// Where the text of a source view starts, and where its line numbers end (`Prototipo-v4`).
+const SOURCE_GUTTER: f32 = 66.0;
+const SOURCE_NUMBER_END: f32 = 42.0;
+/// Past this size a source view stays in one colour, so typing never stalls on it.
+const SOURCE_COLOR_MAX_CHARS: usize = 256 * 1024;
 
 impl NativeEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -96,7 +115,37 @@ impl NativeEditor {
             autosave_generation: 0,
             syntax: None,
             error_lines: Vec::new(),
+            source: None,
         }
+    }
+
+    /// Shows the text as source: line numbers beside it and the colours of its language.
+    pub(crate) fn show_as_source(&mut self, language: Language, ink: fn(Token) -> Rgba) {
+        self.source = Some(SourceView {
+            language,
+            ink,
+            colors: None,
+        });
+    }
+
+    /// The text changed: the colours are of the text before.
+    fn forget_colors(&mut self) {
+        if let Some(source) = self.source.as_mut() {
+            source.colors = None;
+        }
+    }
+
+    fn source_colors(&mut self) -> Option<(Arc<Lines>, Ink)> {
+        let source = self.source.as_mut()?;
+        if self.buffer.len_chars() > SOURCE_COLOR_MAX_CHARS {
+            return None;
+        }
+        let buffer = &self.buffer;
+        let language = source.language;
+        let colors = source
+            .colors
+            .get_or_insert_with(|| Arc::new(highlight(language, &buffer.text())));
+        Some((colors.clone(), source.ink))
     }
 
     pub fn restore_session_snapshot(
@@ -104,6 +153,7 @@ impl NativeEditor {
         snapshot: EditorSnapshot,
     ) -> Result<(), EditorError> {
         self.buffer.restore_snapshot(snapshot)?;
+        self.forget_colors();
         self.marked_range = None;
         self.last_lines.clear();
         self.scroll_x = px(0.0);
@@ -163,6 +213,7 @@ impl NativeEditor {
 
     pub(crate) fn reset_plain_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.buffer = EditorBuffer::new(text, "canvas-label");
+        self.forget_colors();
         self.marked_range = None;
         self.last_lines.clear();
         self.scroll_x = px(0.);
@@ -382,6 +433,7 @@ impl NativeEditor {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.forget_colors();
         self.marked_range = None;
         self.reveal_cursor = true;
         self.autosave_generation = self.autosave_generation.saturating_add(1);
@@ -527,7 +579,8 @@ impl Render for NativeEditor {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(theme::canvas())
+            // A source view stands on the ground of the pane that reads the file.
+            .when(self.source.is_none(), |editor| editor.bg(theme::canvas()))
             .text_color(theme::text())
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -570,6 +623,9 @@ struct EditorPaintState {
     selections: Vec<PaintQuad>,
     error_line_tints: Vec<PaintQuad>,
     error_underlines: Vec<PaintQuad>,
+    /// Where the text is: the element, less the gutter of a source view.
+    text_bounds: Bounds<Pixels>,
+    numbers: Vec<(ShapedLine, Point<Pixels>)>,
 }
 
 impl IntoElement for EditorElement {
@@ -614,7 +670,18 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let colors = self.editor.update(cx, |editor, _| editor.source_colors());
         let editor = self.editor.read(cx);
+        let element_bounds = bounds;
+        let gutter = if editor.source.is_some() {
+            px(SOURCE_GUTTER)
+        } else {
+            px(0.0)
+        };
+        let bounds = Bounds::from_corners(
+            point(bounds.left() + gutter, bounds.top()),
+            bounds.bottom_right(),
+        );
         let line_height = window.line_height().max(px(1.0));
         let reveal_cursor = editor.reveal_cursor
             || editor
@@ -656,12 +723,55 @@ impl Element for EditorElement {
                 underline: None,
                 strikethrough: None,
             };
+            let runs = match &colors {
+                Some((colors, ink)) => source_runs(
+                    &display,
+                    colors.get(line_number).map(Vec::as_slice).unwrap_or(&[]),
+                    *ink,
+                    &run,
+                ),
+                None => vec![run],
+            };
             lines.push((
                 window
                     .text_system()
-                    .shape_line(display.into(), font_size, &[run], None),
+                    .shape_line(display.into(), font_size, &runs, None),
                 first_line_y + line_height * visible_index,
             ));
+        }
+
+        let mut numbers = Vec::new();
+        if editor.source.is_some() {
+            for (visible_index, (_, y)) in lines.iter().enumerate() {
+                let number = visible_start + visible_index + 1;
+                let wrong = editor.error_lines.binary_search(&(number as u32)).is_ok();
+                let mut font = style.font();
+                if wrong {
+                    font.weight = gpui::FontWeight::BOLD;
+                }
+                let label = number.to_string();
+                let run = TextRun {
+                    len: label.len(),
+                    font,
+                    color: if wrong {
+                        theme::danger()
+                    } else {
+                        theme::text_subtle()
+                    }
+                    .into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window
+                    .text_system()
+                    .shape_line(label.into(), font_size, &[run], None);
+                let at = point(
+                    element_bounds.left() + px(SOURCE_NUMBER_END) - shaped.width,
+                    bounds.top() + *y,
+                );
+                numbers.push((shaped, at));
+            }
         }
 
         let visible_width = (bounds.size.width - px(2.0)).max(px(0.0));
@@ -786,6 +896,8 @@ impl Element for EditorElement {
             selections,
             error_line_tints,
             error_underlines,
+            text_bounds: bounds,
+            numbers,
         }
     }
 
@@ -799,7 +911,19 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let element_bounds = bounds;
+        let bounds = state.text_bounds;
         let focus_handle = self.editor.read(cx).focus_handle.clone();
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: element_bounds,
+            }),
+            |window| {
+                for (number, at) in &state.numbers {
+                    let _ = number.paint(*at, state.line_height, window, cx);
+                }
+            },
+        );
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -840,6 +964,44 @@ impl Element for EditorElement {
     }
 }
 
+/// One line in the colours of its words; what has none keeps the colour of the text.
+fn source_runs(
+    line: &str,
+    colors: &[(Range<usize>, Token)],
+    ink: fn(Token) -> Rgba,
+    plain: &TextRun,
+) -> Vec<TextRun> {
+    let mut runs = Vec::with_capacity(colors.len() * 2 + 1);
+    let stretch = |len: usize| TextRun {
+        len,
+        ..plain.clone()
+    };
+    let mut at = 0;
+    for (range, token) in colors {
+        if range.start < at
+            || range.is_empty()
+            || !line.is_char_boundary(range.start)
+            || !line.is_char_boundary(range.end)
+        {
+            continue;
+        }
+        if range.start > at {
+            runs.push(stretch(range.start - at));
+        }
+        let mut run = stretch(range.len());
+        run.color = ink(*token).into();
+        if *token == Token::Comment {
+            run.font.style = gpui::FontStyle::Italic;
+        }
+        runs.push(run);
+        at = range.end;
+    }
+    if at < line.len() || runs.is_empty() {
+        runs.push(stretch(line.len() - at));
+    }
+    runs
+}
+
 fn byte_offset_for_column(text: &str, column: usize) -> usize {
     text.char_indices()
         .nth(column)
@@ -863,6 +1025,57 @@ mod tests {
                 .child(div().w(relative(0.5)).h_full().child(self.0.clone()))
                 .child(div().flex_1().h_full().child("Markdown Preview"))
         }
+    }
+
+    fn ink(_: Token) -> Rgba {
+        theme::accent()
+    }
+
+    #[test]
+    fn the_runs_of_a_source_line_cover_it_whole() {
+        let plain = TextRun {
+            len: 0,
+            font: gpui::font("Consolas"),
+            color: theme::text().into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        for line in ["let x = \"é\"; // note", "plain words", ""] {
+            let colors = highlight(Language::Rust, line);
+            let runs = source_runs(line, &colors[0], ink, &plain);
+            assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), line.len());
+        }
+        // Stretches that are empty, pass the end or cut a letter are left in the plain colour.
+        let odd = [
+            (0..0, Token::Text),
+            (0..99, Token::Text),
+            (1..2, Token::Text),
+        ];
+        let runs = source_runs("é!", &odd, ink, &plain);
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), 3);
+    }
+
+    #[gpui::test]
+    fn a_source_view_keeps_its_text_beside_the_line_numbers(cx: &mut TestAppContext) {
+        cx.update(register_editor_keybindings);
+        let (harness, visual) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(NativeEditor::new);
+            editor.read(cx).focus_handle.focus(window);
+            EditorHarness(editor)
+        });
+        let editor = harness.read_with(visual, |harness, _| harness.0.clone());
+        editor.update(visual, |editor, cx| {
+            editor.show_as_source(Language::Rust, ink);
+            editor.insert_text("fn a() {}\nfn b() {}", cx);
+        });
+        visual.run_until_parked();
+        editor.read_with(visual, |editor, _| {
+            let text = editor.last_bounds.expect("drawn");
+            assert_eq!(f32::from(text.left()), SOURCE_GUTTER);
+            // A click at the start of the text is at the start of the line.
+            assert_eq!(editor.index_for_point(text.origin), Some(0));
+        });
     }
 
     #[gpui::test]

@@ -5,6 +5,7 @@
 
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
 use ikore_core::workspace_reading::SaveRefusal;
+use ikore_editor::highlight::Language;
 use ikore_editor::merge::merge3;
 
 use super::view_bars::{action, edit_block};
@@ -71,6 +72,7 @@ impl AppModel {
             .unwrap_or_default();
         editor.update(cx, |editor, cx| {
             let _ = editor.restore_workspace_snapshot(&path, snapshot);
+            editor.show_as_source(Language::of(&path), super::read_code::token_ink);
             editor.set_error_lines(errors, cx);
         });
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
@@ -351,6 +353,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .gap(px(8.0))
         .border_b_1()
         .border_color(theme::border())
+        .bg(theme::surface())
         .child(icon(Icon::Pencil, px(13.0), theme::accent()))
         .child(
             div()
@@ -471,9 +474,10 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .px(px(8.0))
+                .pt(px(8.0))
                 .font_family(theme::FONT_MONO)
-                .text_size(px(13.0))
+                .text_size(px(12.5))
+                .line_height(px(20.0))
                 .child(editor),
         )
         .into_any_element()
