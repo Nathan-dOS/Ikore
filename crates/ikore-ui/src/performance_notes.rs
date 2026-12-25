@@ -84,7 +84,8 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
         }
         // The search a letter at a time over every note.
         4 => {
-            let words = ["pulsa\u{e7}\u{f5}es", "tooltip", "zoom"][(frame / ACT / ACTS) as usize % 3];
+            let words =
+                ["pulsa\u{e7}\u{f5}es", "tooltip", "zoom"][(frame / ACT / ACTS) as usize % 3];
             if at.is_multiple_of(4) {
                 let length = (at / 4) as usize;
                 let typed: String = words.chars().take(length).collect();
