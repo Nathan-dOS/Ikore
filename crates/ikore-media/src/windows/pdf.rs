@@ -1,0 +1,85 @@
+//! PDF pages drawn by `Windows.Data.Pdf`, the renderer Windows itself uses.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+
+use super::{storage, stream, told};
+use crate::Source;
+
+pub struct Document {
+    document: PdfDocument,
+    pages: Vec<(f32, f32)>,
+    /// How many thousandths of the width asked for the system gives: it multiplies it by the
+    /// scale of the screen, which only the first page tells.
+    given: AtomicU32,
+}
+
+impl Document {
+    /// Opens a document and reads the size of each page. One closed by a password is refused.
+    pub fn open(source: &Source) -> Result<Self, String> {
+        Self::read(source).map_err(|error| told(&error))
+    }
+
+    fn read(source: &Source) -> windows::core::Result<Self> {
+        let document = match source {
+            Source::File(path) => PdfDocument::LoadFromFileAsync(&storage(path)?)?.get()?,
+            Source::Memory { bytes, .. } => {
+                PdfDocument::LoadFromStreamAsync(&stream(bytes)?)?.get()?
+            }
+        };
+        let count = document.PageCount()?;
+        let mut pages = Vec::with_capacity(count as usize);
+        for at in 0..count {
+            let page = document.GetPage(at)?;
+            let size = page.Size()?;
+            pages.push((size.Width.max(1.0), size.Height.max(1.0)));
+            page.Close()?;
+        }
+        Ok(Self {
+            document,
+            pages,
+            given: AtomicU32::new(1000),
+        })
+    }
+
+    /// The width and height of each page.
+    pub fn pages(&self) -> &[(f32, f32)] {
+        &self.pages
+    }
+
+    /// A page as a PNG about `width` pixels wide.
+    pub fn page(&self, at: usize, width: u32) -> Result<Vec<u8>, String> {
+        let width = width.clamp(64, 4_096);
+        let given = self.given.load(Ordering::Relaxed);
+        let asked = (width * 1000 / given.max(1)).max(1);
+        let png = self.draw(at, asked).map_err(|error| told(&error))?;
+        if given == 1000
+            && let Some(real) = png_width(&png)
+        {
+            self.given.store(real * 1000 / asked, Ordering::Relaxed);
+        }
+        Ok(png)
+    }
+
+    fn draw(&self, at: usize, width: u32) -> windows::core::Result<Vec<u8>> {
+        let page = self.document.GetPage(at as u32)?;
+        let options = PdfPageRenderOptions::new()?;
+        options.SetDestinationWidth(width)?;
+        let out = InMemoryRandomAccessStream::new()?;
+        page.RenderWithOptionsToStreamAsync(&out, &options)?.get()?;
+        page.Close()?;
+        let length = out.Size()? as u32;
+        let reader = DataReader::CreateDataReader(&out.GetInputStreamAt(0)?)?;
+        reader.LoadAsync(length)?.get()?;
+        let mut png = vec![0; length as usize];
+        reader.ReadBytes(&mut png)?;
+        Ok(png)
+    }
+}
+
+/// The width a PNG says it has, in its header.
+fn png_width(png: &[u8]) -> Option<u32> {
+    Some(u32::from_be_bytes(png.get(16..20)?.try_into().ok()?))
+}

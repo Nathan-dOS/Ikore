@@ -230,6 +230,7 @@ canvas example runs on its own with
 | `crates/ikore-contracts` | Shared execution, stage, timeout, usage and redaction types |
 | `crates/ikore-editor` | Rope text model, selection, undo, diff, Markdown and Tree-sitter |
 | `crates/ikore-voice` | Local dictation: pinned speech runtimes, microphone capture and push-to-talk |
+| `crates/ikore-media` | Audio, video and PDF in the Workspace, by the player, decoders and renderer Windows already has |
 | `crates/ikore-test-support` | Isolated harnesses, test doubles and the demo fixtures |
 | `third_party/gpui` | Vendored GPUI 0.2.2 and its [patch ledger](third_party/gpui/IKORE-PATCHES.md) |
 | `docs/` | Architecture, testing guide and design summaries |

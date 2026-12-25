@@ -3007,6 +3007,13 @@ name = "ikore-mcp"
 version = "0.1.0"
 
 [[package]]
+name = "ikore-media"
+version = "0.1.0"
+dependencies = [
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "ikore-sky"
 version = "0.1.0"
 dependencies = [

@@ -76,6 +76,14 @@ try {
             throw "ikore-voice has a forbidden dependency on $($dependency.name), including build/dev edges."
         }
     }
+    # Media is a leaf too, over what Windows already has: nothing but its bindings.
+    $media = @($metadata.packages | Where-Object { $_.name -eq 'ikore-media' -and $null -eq $_.source })
+    if ($media.Count -ne 1) { throw 'The workspace must contain exactly one ikore-media package.' }
+    foreach ($dependency in $media[0].dependencies) {
+        if ($dependency.name -ne 'windows') {
+            throw "ikore-media may depend only on the windows bindings; found $($dependency.name)."
+        }
+    }
     # The test database template (ikore-core feature `test-db-template`) must never
     # reach a shipped build: only [dev-dependencies] may enable it.
     foreach ($package in $metadata.packages) {

@@ -10,6 +10,7 @@ The terminal and shared-contract boundaries were separated in ADR-031 (2026-10-2
 | [ikore-contracts](../crates/ikore-contracts/src/lib.rs) | Shared execution, stage, timeout, usage and redaction values |
 | [ikore-terminal](../crates/ikore-terminal/src/lib.rs) | CLI services, repository, adapters, process isolation, discovery and subscription quota |
 | [ikore-voice](../crates/ikore-voice/src/lib.rs) | Pinned speech runtime install, microphone capture, global push-to-talk and earcons |
+| [ikore-media](../crates/ikore-media/src/lib.rs) | Audio, video and PDF by the player, decoders and renderer of Windows; other systems answer with an error the reader shows as a card |
 | [ikore-core](../crates/ikore-core/src/lib.rs) | Domain, migrations, workspace, provider routing, orchestration and terminal host integration |
 | [ikore-ui](../crates/ikore-ui/src/lib.rs) | Native views, review controls and design system |
 | [ikore-editor](../crates/ikore-editor/src/lib.rs) | Text model, selection, undo, diff and Markdown support |
