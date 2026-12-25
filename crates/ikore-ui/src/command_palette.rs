@@ -640,6 +640,8 @@ impl AppModel {
             div()
                 .id("command-palette-backdrop")
                 .debug_selector(|| "command-palette-backdrop".into())
+                // What is behind neither scrolls nor zooms while the palette is open.
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(theme::scrim())

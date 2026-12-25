@@ -914,7 +914,8 @@ pub(crate) fn place_words(model: &AppModel) -> Vec<String> {
 pub(crate) fn line(id: String) -> gpui::Stateful<Div> {
     let selector = id.clone();
     div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(id.clone()))
+        .child(crate::steady::mark(id))
         .debug_selector(move || selector.clone())
         .tab_index(0)
         .mx(px(-7.0))

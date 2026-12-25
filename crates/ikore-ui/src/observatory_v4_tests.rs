@@ -495,6 +495,104 @@ fn the_other_screens_keep_their_own_words_in_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_panel_holds_still_while_the_agent_goes_on_reading(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Reading, 1440.0, 900.0);
+    let top = |visual: &mut VisualTestContext, selector: &str| {
+        f32::from(
+            visual
+                .debug_bounds(leak(selector.to_owned()))
+                .unwrap()
+                .top(),
+        )
+    };
+    let read_one_more = |visual: &mut VisualTestContext| {
+        model.update(visual, |model, cx| {
+            let state = &mut model.observatory_v4;
+            let galaxy = state.galaxy.clone().unwrap();
+            let id = state.reader().unwrap().id.clone();
+            let readers = std::rc::Rc::make_mut(&mut state.readers);
+            let reader = readers.iter_mut().find(|reader| reader.id == id).unwrap();
+            let new = galaxy
+                .notes
+                .iter()
+                .find(|note| reader.marks.iter().all(|mark| mark.note != note.id))
+                .unwrap();
+            let mut mark = reader.marks.last().unwrap().clone();
+            mark.note = new.id.clone();
+            reader.marks.push(mark);
+            state.read_again();
+            cx.notify();
+        });
+        settle(&model, visual);
+    };
+    // The pointer rests on what is under the list.
+    let place = visual.debug_bounds("sky-load-rest").unwrap().center();
+    visual.simulate_mouse_move(place, None, Modifiers::default());
+    settle(&model, visual);
+    let before = top(visual, "sky-load-rest");
+    let rows = sky(&model, visual, |state| state.reader().unwrap().marks.len());
+    for _ in 0..6 {
+        read_one_more(visual);
+        assert_eq!(top(visual, "sky-load-rest"), before);
+    }
+    let after = sky(&model, visual, |state| state.reader().unwrap().marks.len());
+    assert_eq!(after, rows + 6, "and the list did grow");
+    // The tenth is as tall as the first: its number does not break in two.
+    let height = |visual: &mut VisualTestContext, place: usize| {
+        let note = sky(&model, visual, |state| {
+            let reader = state.reader().unwrap();
+            reader.marks[place].note.clone()
+        });
+        let row = visual.debug_bounds(leak(format!("sky-read:{note}")));
+        f32::from(row.unwrap().size.height)
+    };
+    assert!(after > 10);
+    assert_eq!(height(visual, after - 1), height(visual, 0));
+    // Back over the Sky, the place is still kept.
+    visual.simulate_mouse_move(point(px(700.0), px(400.0)), None, Modifiers::default());
+    settle(&model, visual);
+    read_one_more(visual);
+    assert_eq!(top(visual, "sky-load-rest"), before);
+}
+
+#[gpui::test]
+fn the_wheel_over_the_palette_never_moves_the_sky(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    let wheel = |visual: &mut VisualTestContext, y: f32| {
+        visual.simulate_event(ScrollWheelEvent {
+            position: point(px(720.0), px(y)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        settle(&model, visual);
+    };
+    let goal = |visual: &VisualTestContext| sky(&model, visual, |state| state.goal().k);
+    let before = goal(visual);
+    model.update_in(visual, |model, window, cx| {
+        model.open_command_palette(window, cx);
+    });
+    settle(&model, visual);
+    let list = visual.debug_bounds("command-palette-list").unwrap();
+    // Over the list, past its end, and beside the palette.
+    for y in [
+        f32::from(list.center().y),
+        f32::from(list.center().y),
+        820.0,
+    ] {
+        wheel(visual, y);
+        assert_eq!(goal(visual), before);
+    }
+    model.update_in(visual, |model, window, cx| {
+        model.close_command_palette(true, window, cx);
+    });
+    settle(&model, visual);
+    wheel(visual, 500.0);
+    assert!(goal(visual) < before, "without it, the wheel zooms again");
+}
+
+#[gpui::test]
 fn another_branch_is_only_looked_at(cx: &mut TestAppContext) {
     let _motion = moving(false);
     let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);

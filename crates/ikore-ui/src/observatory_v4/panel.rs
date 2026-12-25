@@ -70,6 +70,17 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
             frame.opacity(0.35).cursor_default().into_any_element()
         }
     });
+    // Another thing on the panel is another page: only what grows by itself is held still.
+    let page = match (tab, note, star) {
+        (PanelTab::Star, _, Some(star)) => format!("star:{}", star.id),
+        (PanelTab::Note, Some(note), _) => format!("note:{}", note.id),
+        _ => format!(
+            "sky:{:?}:{:?}:{:?}",
+            state.project_id,
+            state.branch,
+            state.reading.as_ref().map(|reading| &reading.reader),
+        ),
+    };
     let (top, body) = match (tab, galaxy, note, star) {
         (PanelTab::Star, Some(galaxy), Some(note), Some(star)) => (
             star_head(state, note, star),
@@ -107,17 +118,21 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .child(hide),
         )
         .child(
-            div()
-                .id("sky-panel-scroll")
-                .debug_selector(|| "sky-panel-scroll".into())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&state.panel_scroll)
-                .flex()
-                .flex_col()
-                .child(top)
-                .children(body),
+            crate::steady::steady(
+                "sky-panel-steady",
+                page,
+                div()
+                    .id("sky-panel-scroll")
+                    .debug_selector(|| "sky-panel-scroll".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(top)
+                    .children(body),
+            )
+            .scroll(&state.panel_scroll),
         )
         .into_any_element()
 }
@@ -178,6 +193,7 @@ fn head(
 }
 
 fn section(title: impl Into<SharedString>, aside: Vec<AnyElement>) -> gpui::Div {
+    let title: SharedString = title.into();
     div()
         .flex_shrink_0()
         .px(px(14.0))
@@ -187,6 +203,7 @@ fn section(title: impl Into<SharedString>, aside: Vec<AnyElement>) -> gpui::Div 
         .flex()
         .flex_col()
         .gap(px(3.0))
+        .child(crate::steady::mark(title.clone()))
         .child(
             div()
                 .pb(px(4.0))
@@ -196,7 +213,7 @@ fn section(title: impl Into<SharedString>, aside: Vec<AnyElement>) -> gpui::Div 
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
-                .child(title.into())
+                .child(title.clone())
                 .children(aside),
         )
 }
@@ -317,7 +334,8 @@ fn entry(
     let selector = line.id.clone();
     let points = line.points;
     div()
-        .id(SharedString::from(line.id))
+        .id(SharedString::from(line.id.clone()))
+        .child(crate::steady::mark(line.id))
         .debug_selector(move || selector.clone())
         .tab_index(0)
         .mx(px(-7.0))
@@ -716,6 +734,8 @@ fn reading_section(
         move |model, _, cx| model.toggle_sky_reading(&id, cx),
     );
     let several = reader.agents.len() > 1;
+    let digits = count.max(1).ilog10() as f32 + 1.0;
+    let numbers = 20.0 + 7.0 * (digits - 1.0);
     let rows = reader
         .marks
         .iter()
@@ -726,9 +746,11 @@ fn reading_section(
             entry(
                 Entry {
                     id: format!("sky-read:{}", known.id),
+                    // Room for the longest number: one line for each note, however many they are.
                     mark: div()
-                        .w(px(20.0))
+                        .w(px(numbers))
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(11.5))
                         .text_color(theme::text_subtle())

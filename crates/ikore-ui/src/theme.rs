@@ -93,7 +93,6 @@ pub(crate) mod night {
         line_tip = 0xe3eeff;
         line_text = 0xa9bde4;
         border = 0x8ea3d0;
-        rim = 0x5d6f99;
         region = 0xb4c6ea;
         region_part = 0x7f93bd;
         region_inside = 0x93a8d4;

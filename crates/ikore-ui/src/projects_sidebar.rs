@@ -675,7 +675,11 @@ pub(crate) fn projects_sidebar(
                         .child(error),
                 )
             })
-            .child(list)
+            .child(crate::steady::steady(
+                "projects-sidebar-steady",
+                "projects",
+                list,
+            ))
             .into_any_element(),
     )
 }
@@ -745,6 +749,7 @@ fn branch_row(
     };
     div()
         .id(SharedString::from(selector.clone()))
+        .child(crate::steady::mark(selector.clone()))
         .debug_selector(move || selector.clone())
         .tab_index(0)
         .min_w_0()
@@ -893,6 +898,7 @@ fn project_row(
     };
     div()
         .id(SharedString::from(selector.clone()))
+        .child(crate::steady::mark(selector.clone()))
         .debug_selector(move || selector.clone())
         .tab_index(0)
         .min_w_0()
@@ -1028,7 +1034,8 @@ fn project_row(
 fn selectable_row(selector: String, selected: bool) -> gpui::Stateful<gpui::Div> {
     let debug = selector.clone();
     div()
-        .id(SharedString::from(selector))
+        .id(SharedString::from(selector.clone()))
+        .child(crate::steady::mark(selector))
         .debug_selector(move || debug.clone())
         .tab_index(0)
         .min_w_0()

@@ -94,16 +94,20 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .child(hide),
         )
         .child(
-            div()
-                .id("home-panel-scroll")
-                .debug_selector(|| "home-panel-scroll".into())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&state.panel_scroll)
-                .flex()
-                .flex_col()
-                .children(sections),
+            crate::steady::steady(
+                "home-panel-steady",
+                format!("{:?}:{:?}:{:?}", state.tab, state.picked, state.open),
+                div()
+                    .id("home-panel-scroll")
+                    .debug_selector(|| "home-panel-scroll".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(sections),
+            )
+            .scroll(&state.panel_scroll),
         )
         .into_any_element()
 }
@@ -111,6 +115,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
 // ------------------------------------------------------------------ pieces
 
 fn section(name: impl Into<SharedString>, about: Option<AnyElement>) -> Div {
+    let title: SharedString = name.into();
     div()
         .flex_shrink_0()
         .px(px(14.0))
@@ -120,6 +125,7 @@ fn section(name: impl Into<SharedString>, about: Option<AnyElement>) -> Div {
         .flex()
         .flex_col()
         .gap(px(5.0))
+        .child(crate::steady::mark(title.clone()))
         .child(
             div()
                 .pb(px(3.0))
@@ -129,7 +135,7 @@ fn section(name: impl Into<SharedString>, about: Option<AnyElement>) -> Div {
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_muted())
-                .child(name.into())
+                .child(title)
                 .children(about),
         )
 }

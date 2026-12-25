@@ -15,7 +15,7 @@ use ikore_core::sky_ui::SkyStarState;
 
 use super::chart::{Galaxy, Note, RegionId, broken, percent};
 use super::flight::Camera;
-use super::land::{Backdrop, FAR_TILE};
+use super::land::{AROUND, Backdrop, FAR_TILE};
 use super::{
     APPEARS, BEAT, Ease, FOCUS_LINES, Focus, HOVER_LINES, Hover, Label, MARK_AFTER, MOST_LINES,
     ObservatoryV4, Reading, STAR_AFTER, STAR_LINE, STAR_TAKES, STARS_LEAVE, Seen, part, radius,
@@ -113,14 +113,26 @@ impl ObservatoryV4 {
             let zoom = camera.k / Camera::fit(size, screen);
             let [x, y] = camera.to_screen(away, screen);
             let area = [x, y, size[0] * camera.k, size[1] * camera.k];
-            if x > screen[0] || y > screen[1] || x + area[2] < 0.0 || y + area[3] < 0.0 {
+            // The light goes past the edge of the Sky.
+            let [wide, high] = [area[2] * AROUND, area[3] * AROUND];
+            let around = [
+                x - wide,
+                y - high,
+                area[2] + wide * 2.0,
+                area[3] + high * 2.0,
+            ];
+            if around[0] > screen[0]
+                || around[1] > screen[1]
+                || around[0] + around[2] < 0.0
+                || around[1] + around[3] < 0.0
+            {
                 continue;
             }
             let light = (1.0 - ramp(4.0, 14.0, zoom) * 0.8) * dim;
             let borders = (1.0 - ramp(1.6, 2.6, zoom)) * 0.95 * dim;
-            for (picture, alpha) in [
-                (&galaxy.pictures.light, light),
-                (&galaxy.pictures.borders, borders),
+            for (picture, alpha, area) in [
+                (&galaxy.pictures.light, light, around),
+                (&galaxy.pictures.borders, borders, area),
             ] {
                 if alpha > 0.02 {
                     plates.push(Plate {
@@ -427,15 +439,11 @@ impl Scene {
         if alpha <= 0.02 || self.traveling {
             return;
         }
-        for (kind, strength, side, color) in [
-            (1, 0.24, 1.1, night::border()),
-            (0, 0.55, 1.7, night::border()),
-            (2, 0.32, 1.3, night::rim()),
-        ] {
-            let color = faded(color, strength * alpha);
-            for at in &self.galaxy.land.borders[kind] {
+        for (kind, strength, side) in [(1, 0.24, 1.1), (0, 0.55, 1.7)] {
+            for (at, here) in &self.galaxy.land.borders[kind] {
                 let [x, y] = self.place(*at);
-                if self.inside([x, y], 4.0) {
+                if *here > 0.0 && self.inside([x, y], 4.0) {
+                    let color = faded(night::border(), strength * alpha * here);
                     pen.fill(Rect::new(x - side * 0.5, y - side * 0.5, side, side), color);
                 }
             }

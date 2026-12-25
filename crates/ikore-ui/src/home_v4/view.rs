@@ -81,7 +81,6 @@ pub(crate) fn home_panel(
         .debug_selector(|| "home-scroll".into())
         .size_full()
         .overflow_y_scroll()
-        .track_scroll(&state.scroll)
         .flex()
         .flex_col()
         .items_center()
@@ -119,6 +118,8 @@ pub(crate) fn home_panel(
                         )
                 }),
         );
+    let page = crate::steady::steady("home-steady", format!("{:?}", state.filter), page)
+        .scroll(&state.scroll);
     div()
         .id("home")
         .debug_selector(|| "home".into())
@@ -203,7 +204,9 @@ fn band(model: &AppModel, place: u32, at: Instant, content: Div) -> Div {
 }
 
 fn title(words: impl Into<SharedString>, about: Vec<String>) -> Div {
+    let words: SharedString = words.into();
     div()
+        .child(crate::steady::mark(words.clone()))
         .flex_shrink_0()
         .pb(px(9.0))
         .flex()
@@ -218,7 +221,7 @@ fn title(words: impl Into<SharedString>, about: Vec<String>) -> Div {
                 .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text())
-                .child(words.into()),
+                .child(words),
         )
         .children(
             about
@@ -242,15 +245,20 @@ fn surface() -> Div {
 /// Remembers where something is on the window: a trip grows from it, and folds into it.
 fn placed(model: &AppModel, key: String) -> AnyElement {
     let places = model.home_v4.places.clone();
-    canvas(
+    let kept = key.clone();
+    let place = canvas(
         move |area, _, _| {
-            places.borrow_mut().insert(key.clone(), area);
+            places.borrow_mut().insert(kept.clone(), area);
         },
         |_, _, _, _| {},
     )
-    .absolute()
-    .size_full()
-    .into_any_element()
+    .size_full();
+    div()
+        .absolute()
+        .inset_0()
+        .child(crate::steady::mark(key))
+        .child(place)
+        .into_any_element()
 }
 
 /// The light on what the developer comes back to, or was sent to.
@@ -994,7 +1002,8 @@ fn pulses(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                 })
                 .children(state.error.clone().map(|error| trouble(&error)))
                 .children(busy.iter().enumerate().map(|(index, project)| {
-                    let lane = lane(model, project, index, narrow, at, cx);
+                    let lane = lane(model, project, index, narrow, at, cx)
+                        .child(crate::steady::mark(format!("lane:{}", project.id)));
                     arriving(model, lane, first + 1 + index, at)
                 }))
                 .when(any, |list| list.child(axis(now, narrow)))

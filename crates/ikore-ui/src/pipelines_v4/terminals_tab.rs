@@ -273,7 +273,7 @@ pub(crate) fn terminals_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
         .map(|(run, tiles)| group(run, urgency(&tiles), &tiles, selected_run, cx))
         .collect();
 
-    div()
+    let page = div()
         .id("pipelines-terminals-tab")
         .debug_selector(|| "pipelines-terminals-tab".into())
         .size_full()
@@ -345,8 +345,8 @@ pub(crate) fn terminals_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
                             }),
                     ),
             )
-        })
-        .into_any_element()
+        });
+    crate::steady::steady("terminals-steady", "terminals", page).into_any_element()
 }
 
 fn group(
@@ -373,6 +373,7 @@ fn group(
     };
     div()
         .id(SharedString::from(selector.clone()))
+        .child(crate::steady::mark(selector.clone()))
         .debug_selector(move || selector.clone())
         .flex_shrink_0()
         .flex()

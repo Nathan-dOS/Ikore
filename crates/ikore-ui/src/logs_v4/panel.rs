@@ -91,17 +91,25 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
             .children(content)
             .into_any_element()
     } else {
-        div()
-            .id("logs-panel-scroll")
-            .debug_selector(|| "logs-panel-scroll".into())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&state.panel_scroll)
-            .flex()
-            .flex_col()
-            .children(content)
-            .into_any_element()
+        crate::steady::steady(
+            "logs-panel-steady",
+            match tab {
+                PanelTab::Logs => "logs".to_owned(),
+                PanelTab::Block => format!("block:{:?}:{:?}", state.open, state.selected),
+                PanelTab::Run | PanelTab::Agent => format!("{tab:?}:{:?}", state.open),
+            },
+            div()
+                .id("logs-panel-scroll")
+                .debug_selector(|| "logs-panel-scroll".into())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(content),
+        )
+        .scroll(&state.panel_scroll)
+        .into_any_element()
     };
     div()
         .id("logs-panel")
@@ -136,6 +144,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
 // ------------------------------------------------------------------ pieces
 
 fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> gpui::Div {
+    let title: SharedString = title.into();
     div()
         .flex_shrink_0()
         .px(px(14.0))
@@ -145,6 +154,7 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> gpui::D
         .flex()
         .flex_col()
         .gap(px(3.0))
+        .child(crate::steady::mark(title.clone()))
         .child(
             div()
                 .pb(px(4.0))
@@ -154,7 +164,7 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> gpui::D
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_muted())
-                .child(title.into())
+                .child(title.clone())
                 .children(aside),
         )
 }
@@ -273,7 +283,8 @@ fn entry(
 ) -> AnyElement {
     let selector = line.id.clone();
     div()
-        .id(SharedString::from(line.id))
+        .id(SharedString::from(line.id.clone()))
+        .child(crate::steady::mark(line.id))
         .debug_selector(move || selector.clone())
         .tab_index(0)
         .mx(px(-6.0))

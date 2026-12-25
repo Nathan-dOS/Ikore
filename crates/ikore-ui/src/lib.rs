@@ -135,6 +135,7 @@ mod sizing;
 mod sky;
 mod sky_view;
 mod split_pane;
+mod steady;
 #[cfg(test)]
 mod test_support;
 mod text_input;

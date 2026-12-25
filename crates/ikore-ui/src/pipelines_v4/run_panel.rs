@@ -77,6 +77,7 @@ pub(crate) fn state_chip(text: impl Into<SharedString>, urgency: TileUrgency) ->
 
 /// A titled block of the panel. Blocks are divided by a hairline, not boxed.
 pub(crate) fn section(title: &'static str, tip: Option<&'static str>) -> gpui::Div {
+    let title: SharedString = title.into();
     div()
         .flex_shrink_0()
         .px(px(14.0))
@@ -86,6 +87,7 @@ pub(crate) fn section(title: &'static str, tip: Option<&'static str>) -> gpui::D
         .flex()
         .flex_col()
         .gap(px(7.0))
+        .child(crate::steady::mark(title.clone()))
         .child(
             div()
                 .flex()
@@ -94,7 +96,7 @@ pub(crate) fn section(title: &'static str, tip: Option<&'static str>) -> gpui::D
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_muted())
-                .child(title)
+                .child(title.clone())
                 .when_some(tip, |row, tip| {
                     row.child(info_tip(format!("panel-{title}"), tip))
                 }),
@@ -654,6 +656,7 @@ pub(crate) fn execution(
     let row = |selector: String| {
         div()
             .id(SharedString::from(selector.clone()))
+            .child(crate::steady::mark(selector.clone()))
             .debug_selector(move || selector.clone())
             .tab_index(0)
             .mx(px(-6.0))
@@ -669,7 +672,12 @@ pub(crate) fn execution(
             .focus_visible(|style| style.bg(theme::accent_soft()))
     };
 
-    div()
+    let page = format!(
+        "run:{}:{:?}",
+        tile.id,
+        shown.run.map(|run| &run.execution_id)
+    );
+    let content = div()
         .id("context-rail-scroll")
         .flex_1()
         .min_h_0()
@@ -785,8 +793,8 @@ pub(crate) fn execution(
                 |section| section.child(quiet("No agent yet.")),
             ),
         )
-        .children(after)
-        .into_any_element()
+        .children(after);
+    crate::steady::steady("run-panel-steady", page, content).into_any_element()
 }
 
 /// The jumps from an agent's tab (`N186`): the same three the block offers.
