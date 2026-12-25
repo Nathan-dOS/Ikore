@@ -209,7 +209,7 @@ pub(crate) fn font(
     };
     const LINES: [(&str, f32); 9] = [
         ("Aa Gg Qq Rr & 0123", 56.0),
-        ("The quick brown fox jumps over the lazy dog", 30.0),
+        ("The quick brown fox jumps over", 30.0),
         (
             "À noite, vovô Kowalsky vê o ímã cair no pé do pinguim",
             22.0,
