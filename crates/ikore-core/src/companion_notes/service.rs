@@ -14,7 +14,11 @@ pub struct CompanionNotesService {
     pub(crate) persistence: PersistenceService,
 }
 
-const NOTE_COLUMNS: &str = "id,project_id,revision,status,source_type,raw_input,raw_redactions,title,summary,content_markdown,tags_json,output_language,created_at,updated_at,is_new,pinned,archived";
+/// A note and its marks. A note without marks is seen, unpinned and not archived.
+const NOTE_SELECT: &str = "SELECT n.id,n.project_id,n.revision,n.status,n.source_type,n.raw_input,
+    n.raw_redactions,n.title,n.summary,n.content_markdown,n.tags_json,n.output_language,
+    n.created_at,n.updated_at,COALESCE(m.is_new,0),COALESCE(m.pinned,0),COALESCE(m.archived,0)
+    FROM companion_notes n LEFT JOIN companion_note_marks m ON m.note_id=n.id";
 
 impl CompanionNotesService {
     pub fn new(persistence: PersistenceService) -> Self {
@@ -98,8 +102,8 @@ impl CompanionNotesService {
 fn read(db: &Connection, project: Option<&str>) -> Result<NotesSnapshot, Error> {
     let mut notes = db
         .prepare(&format!(
-            "SELECT {NOTE_COLUMNS} FROM companion_notes WHERE ?1 IS NULL OR project_id=?1
-             ORDER BY created_at DESC, id DESC LIMIT ?2"
+            "{NOTE_SELECT} WHERE ?1 IS NULL OR n.project_id=?1
+             ORDER BY n.created_at DESC, n.id DESC LIMIT ?2"
         ))?
         .query_map(params![project, LIST_LIMIT as i64 + 1], map_note)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -138,7 +142,7 @@ fn read(db: &Connection, project: Option<&str>) -> Result<NotesSnapshot, Error> 
 
 pub(crate) fn note(db: &Connection, project: &str, note_id: &str) -> Result<CompanionNote, Error> {
     db.query_row(
-        &format!("SELECT {NOTE_COLUMNS} FROM companion_notes WHERE id=?1 AND project_id=?2"),
+        &format!("{NOTE_SELECT} WHERE n.id=?1 AND n.project_id=?2"),
         params![note_id, project],
         map_note,
     )
@@ -161,12 +165,14 @@ pub(crate) fn history(db: &Connection, note_id: &str) -> Result<Vec<NoteTurn>, E
         .prepare(
             "SELECT t.id,t.note_id,t.note_revision,t.ordinal,t.kind,t.status,t.user_message,
                     t.user_redactions,t.assistant_message,t.failure_json,t.notices_json,t.calls,
-                    t.created_at,t.previous_json,t.undone_at,
+                    t.created_at,v.previous_json,v.undone_at,
                     (SELECT e.id FROM pipeline_executions e
                        JOIN companion_notes n ON n.id=t.note_id
                       WHERE e.project_id=n.project_id AND e.pipeline_id=?2
                         AND e.trigger_key='note-turn:'||t.id)
-             FROM companion_note_turns t WHERE t.note_id=?1 ORDER BY t.ordinal",
+             FROM companion_note_turns t
+             LEFT JOIN companion_note_versions v ON v.turn_id=t.id
+             WHERE t.note_id=?1 ORDER BY t.ordinal",
         )?
         .query_map(
             params![

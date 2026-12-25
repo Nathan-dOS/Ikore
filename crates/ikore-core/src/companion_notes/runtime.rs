@@ -124,8 +124,8 @@ impl NoteScribeRuntime {
         let note_id = id();
         let at = now();
         tx.execute(
-            "INSERT INTO companion_notes(id,project_id,capture_request_id,source_type,raw_input,raw_redactions,created_at,updated_at,is_new)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?7,1)",
+            "INSERT INTO companion_notes(id,project_id,capture_request_id,source_type,raw_input,raw_redactions,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
             params![
                 note_id,
                 request.project_id,
@@ -135,6 +135,11 @@ impl NoteScribeRuntime {
                 redactions,
                 at
             ],
+        )?;
+        // A fresh capture has its dot.
+        tx.execute(
+            "INSERT INTO companion_note_marks(note_id,is_new) VALUES(?1,1)",
+            [&note_id],
         )?;
         let turn_id = insert_turn(
             &tx,
@@ -298,14 +303,18 @@ impl NoteScribeRuntime {
 
     /// A mark is not a new version of the text, so the Scribe's answer on its way still lands.
     fn mark(&self, project: &str, note_id: &str, assignment: &'static str) -> Result<(), Error> {
-        let db = self.persistence.connection()?;
-        let changed = db.execute(
-            &format!("UPDATE companion_notes SET {assignment} WHERE id=?1 AND project_id=?2"),
-            params![note_id, project],
+        let mut db = self.persistence.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        note(&tx, project, note_id)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO companion_note_marks(note_id) VALUES(?1)",
+            [note_id],
         )?;
-        if changed == 0 {
-            return Err(Error::NotFound("Note".into()));
-        }
+        tx.execute(
+            &format!("UPDATE companion_note_marks SET {assignment} WHERE note_id=?1"),
+            [note_id],
+        )?;
+        tx.commit()?;
         self.announce(project, note_id);
         Ok(())
     }
@@ -347,7 +356,7 @@ impl NoteScribeRuntime {
             ],
         )?;
         tx.execute(
-            "UPDATE companion_note_turns SET undone_at=?2 WHERE id=?1",
+            "UPDATE companion_note_versions SET undone_at=?2 WHERE turn_id=?1",
             params![turn.id, at],
         )?;
         record_turn_end(
@@ -591,7 +600,7 @@ impl NoteScribeRuntime {
         {
             // What this answer replaced, for Undo.
             tx.execute(
-                "UPDATE companion_note_turns SET previous_json=?2 WHERE id=?1",
+                "INSERT INTO companion_note_versions(turn_id,previous_json) VALUES(?1,?2)",
                 params![
                     turn.turn_id,
                     json(&NoteVersion {

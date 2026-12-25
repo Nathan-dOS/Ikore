@@ -70,17 +70,6 @@ fn tables(path: &std::path::Path) -> Vec<(String, String)> {
     .unwrap()
 }
 
-fn columns(path: &std::path::Path, table: &str) -> Vec<String> {
-    Connection::open(path)
-        .unwrap()
-        .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
 fn assert_upgraded(service: &PersistenceService) {
     let notes = CompanionNotesService::new(service.clone());
     let all = notes.all().unwrap();
@@ -129,22 +118,14 @@ fn v115_to_v116_adds_the_notes_marks_and_keeps_every_row() {
         .unwrap();
     assert_eq!(applied, 1);
 
-    // Only the two Notes tables changed, and only by gaining columns.
+    // No table changed shape: the marks and versions are in tables of their own.
     let after = tables(&path);
     for (table, sql) in &before {
-        if table == "companion_notes" || table == "companion_note_turns" {
-            continue;
-        }
         let kept = after.iter().find(|(name, _)| name == table);
         assert_eq!(kept.map(|(_, sql)| sql), Some(sql), "V116 keeps {table}");
     }
-    let note_columns = columns(&path, "companion_notes");
-    for column in ["raw_input", "title", "is_new", "pinned", "archived"] {
-        assert!(note_columns.iter().any(|c| c == column), "{column}");
-    }
-    let turn_columns = columns(&path, "companion_note_turns");
-    for column in ["user_message", "previous_json", "undone_at"] {
-        assert!(turn_columns.iter().any(|c| c == column), "{column}");
+    for table in ["companion_note_marks", "companion_note_versions"] {
+        assert!(after.iter().any(|(name, _)| name == table), "{table}");
     }
 }
 
@@ -156,16 +137,16 @@ fn an_interrupted_v116_rolls_back_cleanly_and_applies_on_reopen() {
         let mut db = Connection::open(&path).unwrap();
         let tx = db.transaction().unwrap();
         tx.execute_batch(
-            "ALTER TABLE companion_notes ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE companion_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+            "CREATE TABLE companion_note_marks (note_id TEXT PRIMARY KEY);
+             CREATE TABLE companion_note_versions (turn_id TEXT PRIMARY KEY);",
         )
         .unwrap();
         drop(tx);
     }
     assert!(
-        !columns(&path, "companion_notes")
+        !tables(&path)
             .iter()
-            .any(|c| c == "is_new")
+            .any(|(name, _)| name.starts_with("companion_note_marks"))
     );
 
     let service = PersistenceService::initialize(data.path()).unwrap();
