@@ -28,8 +28,8 @@ fn git(root: &Path, args: &[&str]) {
 
 fn write(root: &Path, path: &str, content: &str) {
     let full = root.join(path);
-    fs::create_dir_all(full.parent().unwrap()).unwrap();
-    fs::write(full, content).unwrap();
+    fs::create_dir_all(full.parent().expect("a file has a folder")).expect("folder");
+    fs::write(full, content).expect("file");
 }
 
 #[test]

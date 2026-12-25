@@ -20,6 +20,15 @@ use crate::app_core::AppCore;
 use crate::sky_host::app::sky_app;
 use crate::sky_ui::read_git_head_branch_fast;
 
+/// A recorded write: who, the text before and after, and when.
+type WriteRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
 /// Files listed at most; past it the listing says so.
 pub const MOST_PROJECT_FILES: usize = 100_000;
 /// Bytes of one file read for the reader. A larger one is shown from its start.
@@ -700,13 +709,7 @@ impl AppCore {
                    AND state='applied' ORDER BY seq DESC LIMIT 200",
             )
             .ok()?;
-        let mut rows: Vec<(
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            String,
-        )> = statement
+        let mut rows: Vec<WriteRow> = statement
             .query_map(params![project_id, relative], |row| {
                 Ok((
                     row.get(0)?,
@@ -835,7 +838,7 @@ pub fn check_note(root: &Path, relative: &str, content: &str) -> Vec<NoteProblem
         Err(errors) => errors
             .into_iter()
             .map(|error| {
-                let code = serde_json::to_value(&error.code)
+                let code = serde_json::to_value(error.code)
                     .ok()
                     .and_then(|value| value.as_str().map(str::to_owned))
                     .unwrap_or_else(|| format!("{:?}", error.code));
