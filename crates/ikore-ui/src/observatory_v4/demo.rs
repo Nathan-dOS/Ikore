@@ -1440,6 +1440,8 @@ pub(crate) struct DemoBackend {
     sky: Sky,
     /// The checkout is not on the main branch, which a load warns about first (`N264`).
     aside: Option<&'static str>,
+    /// How charted its project is, in the list of projects. A Sky with nothing was not measured.
+    charted: Option<f64>,
 }
 
 fn done<T: Send + 'static>(value: T) -> Reply<T> {
@@ -1488,6 +1490,7 @@ impl DemoBackend {
             goes_on,
             sky: Sky::Nothing,
             aside: None,
+            charted: None,
         }
     }
 
@@ -1499,6 +1502,14 @@ impl DemoBackend {
     pub(crate) fn aside(self, branch: &'static str) -> Self {
         Self {
             aside: Some(branch),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn charted(self, part: f64) -> Self {
+        Self {
+            charted: Some(part),
             ..self
         }
     }
@@ -1576,8 +1587,9 @@ impl ObservatoryBackend for DemoBackend {
             // The folder of the project is not there any more.
             return Box::pin(async { Err("The project could not be read.".into()) });
         }
-        let changed = branches.into_iter().map(|branch| (branch, 1)).collect();
-        done(SkyStanding::of(Some(0.314), changed))
+        let notes = u32::from(self.charted.is_some());
+        let changed = branches.into_iter().map(|branch| (branch, notes));
+        done(SkyStanding::of(self.charted, changed.collect()))
     }
 
     fn reading(&self, _: String, _: String) -> Reply<Vec<SkyReader>> {

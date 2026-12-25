@@ -448,6 +448,8 @@ fn the_list_is_read_from_the_core_and_again_when_it_changes(cx: &mut TestAppCont
         "nobody asks for a list that is not on screen"
     );
     model.update(visual, |model, cx| {
+        let backend = DemoBackend::new(Loading::Ready, false).charted(0.314);
+        model.observatory_v4.backend = Some(Arc::new(backend));
         model.projects_sidebar.open = true;
         cx.notify();
     });
