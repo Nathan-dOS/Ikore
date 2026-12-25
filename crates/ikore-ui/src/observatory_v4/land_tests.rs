@@ -175,3 +175,55 @@ fn a_region_with_stars_shines_more_than_a_dark_one() {
     };
     assert!(light(&bright) > light(&dark) * 3);
 }
+
+#[test]
+fn the_sky_thins_out_around_its_edge_instead_of_ending() {
+    let land = land(&workspace());
+    let reach = |at: Point2| {
+        let x = at[0] / land.size[0] * 2.0 - 1.0;
+        let y = at[1] / land.size[1] * 2.0 - 1.0;
+        x.hypot(y)
+    };
+    // How much dust there is on a ring, on average.
+    let ring = |from: f32, to: f32| {
+        let within = (0..land.owner.len())
+            .filter(|cell| land.owner[*cell] >= 0)
+            .map(|cell| {
+                let x = (cell % land.columns) as f32 * CELL + CELL * 0.5;
+                let y = (cell / land.columns) as f32 * CELL + CELL * 0.5;
+                ([x, y], land.thick[cell])
+            });
+        let all: Vec<f32> = within
+            .chain(land.past.iter().map(|(at, _, left)| (*at, *left)))
+            .filter(|(at, _)| (from..to).contains(&reach(*at)))
+            .map(|(_, left)| left)
+            .collect();
+        all.iter().sum::<f32>() / all.len().max(1) as f32
+    };
+    let rings = [0.0, 0.6, 0.75, 0.85, 0.95, 1.05, 1.15];
+    let dust: Vec<f32> = rings
+        .windows(2)
+        .map(|pair| ring(pair[0], pair[1]))
+        .collect();
+    assert!(dust[0] > 0.99, "{dust:?}");
+    assert!(
+        dust.windows(2).all(|pair| pair[1] < pair[0] + 0.01),
+        "less and less: {dust:?}"
+    );
+    assert!(
+        dust.windows(2).all(|pair| pair[0] - pair[1] < 0.45),
+        "and never at once: {dust:?}"
+    );
+    assert!(land.past.iter().all(|(at, _, _)| reach(*at) < 1.35));
+
+    // The borders of the regions are gone by the time they get there.
+    let strongest = |from: f32| {
+        land.borders
+            .iter()
+            .flatten()
+            .filter(|(at, _)| reach(*at) > from)
+            .map(|(_, strength)| *strength)
+            .fold(0.0, f32::max)
+    };
+    assert!(strongest(0.0) == 1.0 && strongest(0.99) < 0.35);
+}

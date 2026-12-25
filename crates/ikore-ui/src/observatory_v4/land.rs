@@ -20,6 +20,8 @@ use crate::pipelines_v4::world::Point2;
 pub(crate) const FULL: Point2 = [4000.0, 2600.0];
 /// The side of a cell of the grid the regions are worked out on.
 pub(crate) const CELL: f32 = 10.0;
+/// The side of the squares past the edge.
+const PAST: f32 = CELL * 2.0;
 /// Regions seen from far away, and inside each of them.
 const MOST_TOPS: usize = 14;
 const MOST_LEAVES: usize = 10;
@@ -673,6 +675,19 @@ pub(crate) struct Region {
     cells: Vec<u32>,
 }
 
+/// How much of the dust and the light there is at `reach` of the way from the middle to the edge
+/// of the Sky: all of it inside, less and less around the edge, and none a little past it.
+fn share(reach: f32) -> f32 {
+    let part = ((reach - THINS) / (GONE - THINS)).clamp(0.0, 1.0);
+    1.0 - part * part * (3.0 - 2.0 * part)
+}
+
+/// Where the Sky begins to thin out, and where nothing of it is left: its edge is at 1.
+const THINS: f32 = 0.74;
+const GONE: f32 = 1.17;
+/// The room around the Sky for what goes past its edge, as a part of its size.
+pub(crate) const AROUND: f32 = 0.09;
+
 /// The Sky of a project without its notes.
 #[derive(Debug, Default)]
 pub(crate) struct Land {
@@ -682,8 +697,16 @@ pub(crate) struct Land {
     pub(crate) leaves: Vec<Region>,
     columns: usize,
     owner: Vec<i16>,
-    /// The points of the borders: between regions, inside them, and of the whole Sky.
-    pub(crate) borders: [Vec<Point2>; 3],
+    /// How much of the dust and the light each cell has.
+    thick: Vec<f32>,
+    /// Past the edge, where the dust of the region beside it still goes: the place, the region
+    /// inside and how much of it there is.
+    past: Vec<(Point2, usize, f32)>,
+    /// The points of the borders between regions and inside them, and how strong each is. They
+    /// fade before the edge, which has no line of its own.
+    pub(crate) borders: [Vec<(Point2, f32)>; 2],
+    /// The edge itself, which is not drawn: a Sky of one region has no other border.
+    edge: Vec<Point2>,
 }
 
 impl Land {
@@ -703,37 +726,65 @@ impl Land {
             let room = site.reach * site.reach;
             dx * dx + dy * dy - room + sway * room
         };
+        // How far a place is from the middle, where 1 is the edge.
+        let reach = |at: Point2| {
+            let x = at[0] / size[0] * 2.0 - 1.0;
+            let y = at[1] / size[1] * 2.0 - 1.0;
+            ((x * x + y * y) / (0.9 + noise.at(at[0] * 0.0011, at[1] * 0.0011) * 0.13)).sqrt()
+        };
+        // The dust ends in wisps, not in a circle.
+        let thickness = |at: Point2, reach: f32| {
+            share(reach + noise.at(at[0] * 0.0042 + 57.0, at[1] * 0.0042 + 13.0) * 0.13)
+        };
+        let leaf_at = |at: Point2| {
+            let sway = noise.at(at[0] * 0.0019 + 31.0, at[1] * 0.0019 + 7.0) * 0.5;
+            let top = (0..plan.tops.len())
+                .filter(|top| !inside[*top].is_empty())
+                .min_by(|a, b| {
+                    near(&plan.tops[*a], at, sway).total_cmp(&near(&plan.tops[*b], at, sway))
+                })?;
+            let sway = noise.at(at[0] * 0.004 + 3.0, at[1] * 0.004 + 41.0) * 0.55;
+            inside[top].iter().copied().min_by(|a, b| {
+                near(&plan.leaves[*a].1, at, sway).total_cmp(&near(&plan.leaves[*b].1, at, sway))
+            })
+        };
+        let mut thick = vec![0.0_f32; columns * rows];
         for row in 0..rows {
             for column in 0..columns {
                 let at = [(column as f32 + 0.5) * CELL, (row as f32 + 0.5) * CELL];
-                let x = at[0] / size[0] * 2.0 - 1.0;
-                let y = at[1] / size[1] * 2.0 - 1.0;
-                if x * x + y * y > 0.9 + noise.at(at[0] * 0.0011, at[1] * 0.0011) * 0.13 {
+                let reach = reach(at);
+                if reach > 1.0 {
                     continue;
                 }
-                let sway = noise.at(at[0] * 0.0019 + 31.0, at[1] * 0.0019 + 7.0) * 0.5;
-                let top = (0..plan.tops.len())
-                    .filter(|top| !inside[*top].is_empty())
-                    .min_by(|a, b| {
-                        near(&plan.tops[*a], at, sway).total_cmp(&near(&plan.tops[*b], at, sway))
-                    });
-                let Some(top) = top else {
-                    continue;
-                };
-                let sway = noise.at(at[0] * 0.004 + 3.0, at[1] * 0.004 + 41.0) * 0.55;
-                let leaf = inside[top].iter().copied().min_by(|a, b| {
-                    near(&plan.leaves[*a].1, at, sway).total_cmp(&near(
-                        &plan.leaves[*b].1,
-                        at,
-                        sway,
-                    ))
-                });
-                if let Some(leaf) = leaf {
+                if let Some(leaf) = leaf_at(at) {
                     let cell = row * columns + column;
                     owner[cell] = leaf as i16;
+                    thick[cell] = thickness(at, reach);
                     cells[leaf].push(cell as u32);
                 }
             }
+        }
+        // Past the edge, and past the room of the regions, only as fine as dust needs.
+        let mut past = Vec::new();
+        let (wide, high) = (size[0] * AROUND, size[1] * AROUND);
+        let mut y = -high + PAST * 0.5;
+        while y < size[1] + high {
+            let mut x = -wide + PAST * 0.5;
+            while x < size[0] + wide {
+                let at = [x, y];
+                let reach = reach(at);
+                let outside = x < 0.0 || y < 0.0 || x >= size[0] || y >= size[1];
+                if reach > 1.0 || outside {
+                    let left = thickness(at, reach);
+                    if left > 0.02
+                        && let Some(leaf) = leaf_at(at)
+                    {
+                        past.push((at, leaf, left));
+                    }
+                }
+                x += PAST;
+            }
+            y += PAST;
         }
         // A region the borders of its neighbours covered still has its corner of the Sky.
         for leaf in 0..cells.len() {
@@ -820,19 +871,20 @@ impl Land {
             }
         }
 
-        let mut borders: [Vec<Point2>; 3] = Default::default();
+        let mut borders: [Vec<(Point2, f32)>; 2] = Default::default();
+        let mut edge = Vec::new();
         let mut meet = |a: i16, b: i16, at: Point2| {
             if a == b {
                 return;
             }
-            let kind = if a < 0 || b < 0 {
-                2
-            } else if plan.leaves[a as usize].0 == plan.leaves[b as usize].0 {
-                1
-            } else {
-                0
-            };
-            borders[kind].push(at);
+            if a < 0 || b < 0 {
+                edge.push(at);
+                return;
+            }
+            let same = plan.leaves[a as usize].0 == plan.leaves[b as usize].0;
+            let strength = ((1.0 - reach(at)) / 0.2).clamp(0.0, 1.0);
+            // In steps: the renderer pays by colour.
+            borders[usize::from(same)].push((at, (strength * 6.0).round() / 6.0));
         };
         for row in 0..rows {
             for column in 0..columns {
@@ -855,7 +907,10 @@ impl Land {
             leaves,
             columns,
             owner,
+            thick,
+            past,
             borders,
+            edge,
         }
     }
 
@@ -922,17 +977,20 @@ impl Land {
     /// The place of a decision or of a word of the glossary: by the border of its region, since
     /// it is about more than one.
     pub(crate) fn place_by_the_border(&self, leaf: usize, note: &str) -> Point2 {
-        let borders = if self.borders[0].is_empty() {
-            &self.borders[2]
+        let borders = &self.borders[0];
+        let count = if borders.is_empty() {
+            self.edge.len()
         } else {
-            &self.borders[0]
+            borders.len()
         };
         let mut dice = Dice::of(note);
         let from = self.leaves[leaf].label;
         let far = |at: &Point2| (at[0] - from[0]).hypot(at[1] - from[1]);
         let mut best: Option<Point2> = None;
         for _ in 0..18 {
-            let Some(at) = borders.get(dice.below(borders.len())) else {
+            let place = dice.below(count);
+            let known = borders.get(place).map(|(at, _)| at);
+            let Some(at) = known.or_else(|| self.edge.get(place)) else {
                 break;
             };
             if best.is_none_or(|known| far(at) < far(&known)) {
@@ -972,7 +1030,6 @@ pub(crate) const DETAIL: f32 = if cfg!(test) { 0.05 } else { 0.5 };
 const GLOW: [f32; 3] = [118.0, 146.0, 214.0];
 const SPECK: [f32; 3] = [200.0, 214.0, 245.0];
 const BORDER: [f32; 3] = [142.0, 163.0, 208.0];
-const RIM: [f32; 3] = [93.0, 111.0, 153.0];
 
 /// A picture in memory. Its colour is written even where nothing shows: the renderer blends
 /// neighbours, and a black one would leave a dark edge.
@@ -1059,48 +1116,96 @@ impl Pictures {
             ]
         };
 
-        let mut light = Sheet::new(width, height, GLOW);
-        let mut dice = Dice::new(hash("light"));
-        for leaf in land.leaves.iter().filter(|leaf| !leaf.cells.is_empty()) {
-            let charted = leaf.charted.unwrap_or(0.0);
-            for _ in 0..(leaf.cells.len() / 240).max(1) {
-                let [x, y] = middle(leaf.cells[dice.below(leaf.cells.len())]);
-                let (x, y) = ((x + CELL * 0.5) * detail, (y + CELL * 0.5) * detail);
-                let reach = (70.0 + dice.roll() * 120.0) * detail;
-                let strength = 0.03 + 0.15 * charted;
-                let rows = (y - reach).max(0.0) as usize..=(y + reach).max(0.0) as usize;
-                for row in rows {
-                    for column in (x - reach).max(0.0) as usize..=(x + reach).max(0.0) as usize {
-                        let away = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y) / reach;
-                        if away < 1.0 {
-                            light.over(column, row, GLOW, strength * (1.0 - away));
-                        }
+        // The light goes a little past the edge, so its picture is larger than the Sky.
+        let [wide, high] = land.size.map(|side| side * AROUND * detail);
+        let mut light = Sheet::new(
+            width + (wide * 2.0).ceil() as usize,
+            height + (high * 2.0).ceil() as usize,
+            GLOW,
+        );
+        let mut past: Vec<Vec<(Point2, f32)>> = vec![Vec::new(); land.leaves.len()];
+        for (at, leaf, left) in &land.past {
+            past[*leaf].push((*at, *left));
+        }
+        // A cell past the edge stands for as many as it covers.
+        let several = (PAST / CELL).powi(2);
+        let glow = |light: &mut Sheet, [x, y]: Point2, reach: f32, strength: f32| {
+            let (x, y) = (x * detail + wide, y * detail + high);
+            let reach = reach * detail;
+            for row in (y - reach).max(0.0) as usize..=(y + reach).max(0.0) as usize {
+                for column in (x - reach).max(0.0) as usize..=(x + reach).max(0.0) as usize {
+                    let away = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y) / reach;
+                    if away < 1.0 {
+                        light.over(column, row, GLOW, strength * (1.0 - away));
                     }
                 }
             }
-        }
-        for leaf in &land.leaves {
+        };
+        let lit = |leaf: &Region| 0.03 + 0.15 * leaf.charted.unwrap_or(0.0);
+        // As many as in the prototype, whatever the detail of the picture.
+        let specks = |leaf: &Region, cells: f32| {
             let charted = leaf.charted.unwrap_or(0.0);
-            // As many as in the prototype, whatever the detail of the picture.
-            let specks = leaf.cells.len() as f32 * (0.1 + 1.1 * charted) * (detail / 0.5).powi(2);
-            for _ in 0..specks as usize {
-                let [x, y] = middle(leaf.cells[dice.below(leaf.cells.len())]);
-                let x = (x + dice.roll() * CELL) * detail;
-                let y = (y + dice.roll() * CELL) * detail;
-                let alpha = 0.06 + dice.roll() * dice.roll() * 0.6 * (0.3 + charted);
-                let side = if dice.roll() < 0.93 { 0.9 } else { 1.6 };
-                light.dot(x, y, side, SPECK, alpha);
+            (cells * (0.1 + 1.1 * charted) * (detail / 0.5).powi(2)) as usize
+        };
+        let speck = |dice: &mut Dice, leaf: &Region, from: Point2, side: f32| {
+            let charted = leaf.charted.unwrap_or(0.0);
+            let x = (from[0] + dice.roll() * side) * detail + wide;
+            let y = (from[1] + dice.roll() * side) * detail + high;
+            let alpha = 0.06 + dice.roll() * dice.roll() * 0.6 * (0.3 + charted);
+            let size = if dice.roll() < 0.93 { 0.9 } else { 1.6 };
+            ([x, y], size, alpha)
+        };
+        // Towards the edge they are fewer, and the ones that are left are fainter.
+        let fainter = |left: f32| 0.45 + 0.55 * left;
+        let mut dice = Dice::new(hash("light"));
+        // What is only about the edge has dice of its own: the middle never changes with it.
+        let mut thin = Dice::new(hash("edge"));
+        let within = land.leaves.iter().filter(|leaf| !leaf.cells.is_empty());
+        for leaf in within.clone() {
+            for _ in 0..(leaf.cells.len() / 240).max(1) {
+                let cell = leaf.cells[dice.below(leaf.cells.len())];
+                let [x, y] = middle(cell);
+                let reach = 70.0 + dice.roll() * 120.0;
+                let strength = lit(leaf) * land.thick[cell as usize];
+                glow(
+                    &mut light,
+                    [x + CELL * 0.5, y + CELL * 0.5],
+                    reach,
+                    strength,
+                );
+            }
+        }
+        for (leaf, past) in land.leaves.iter().zip(&past) {
+            for _ in 0..(past.len() as f32 * several / 240.0) as usize {
+                let (at, left) = past[thin.below(past.len())];
+                glow(&mut light, at, 70.0 + thin.roll() * 120.0, lit(leaf) * left);
+            }
+        }
+        for leaf in within {
+            for _ in 0..specks(leaf, leaf.cells.len() as f32) {
+                let cell = leaf.cells[dice.below(leaf.cells.len())];
+                let left = land.thick[cell as usize];
+                let ([x, y], size, alpha) = speck(&mut dice, leaf, middle(cell), CELL);
+                if left >= 1.0 || thin.roll() < left {
+                    light.dot(x, y, size, SPECK, alpha * fainter(left));
+                }
+            }
+        }
+        for (leaf, past) in land.leaves.iter().zip(&past) {
+            for _ in 0..specks(leaf, past.len() as f32 * several) {
+                let ([x, y], left) = past[thin.below(past.len())];
+                let from = [x - PAST * 0.5, y - PAST * 0.5];
+                if thin.roll() < left {
+                    let ([x, y], size, alpha) = speck(&mut thin, leaf, from, PAST);
+                    light.dot(x, y, size, SPECK, alpha * fainter(left));
+                }
             }
         }
 
         let mut borders = Sheet::new(width, height, BORDER);
-        for (kind, side, color, alpha) in [
-            (1, 0.95, BORDER, 0.2),
-            (0, 1.4, BORDER, 0.62),
-            (2, 1.15, RIM, 0.34),
-        ] {
-            for [x, y] in &land.borders[kind] {
-                borders.dot(x * detail, y * detail, side, color, alpha);
+        for (kind, side, alpha) in [(1, 0.95, 0.2), (0, 1.4, 0.62)] {
+            for ([x, y], strength) in &land.borders[kind] {
+                borders.dot(x * detail, y * detail, side, BORDER, alpha * strength);
             }
         }
         Self {
