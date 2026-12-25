@@ -50,6 +50,7 @@ mod terminals_host;
 pub mod toolbox;
 pub mod usage;
 pub mod voice;
+pub mod workspace_reading;
 pub mod workspace_service;
 
 pub use agent_timeout::{AgentTimeoutPolicy, ProgressWatchdog, TimeoutReason};
