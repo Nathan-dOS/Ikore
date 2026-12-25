@@ -1344,15 +1344,18 @@ fn files_of_other_programs_are_read_as_they_are() {
     };
     let sheet = read("a.csv", b"nome;pre\xe7o\r\nP\xe3o;R$ 1.234,50\r\n");
     let table = sheet.table.expect("a table");
-    assert_eq!(table.head, ["nome", "preço"]);
-    assert_eq!(table.rows[0], ["Pão", "R$ 1.234,50"]);
+    assert_eq!(table.head, ["nome", "pre\u{e7}o"]);
+    assert_eq!(table.rows[0], ["P\u{e3}o", "R$ 1.234,50"]);
     assert_eq!(table.numbers, [false, true]);
-    let wide: Vec<u8> = "\u{feff}ação\r\n"
+    let wide: Vec<u8> = "\u{feff}a\u{e7}\u{e3}o\r\n"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
     let log = read("saida.txt", &wide);
-    assert_eq!((log.kind, log.text.as_str()), (Kind::Text, "ação\r\n"));
+    assert_eq!(
+        (log.kind, log.text.as_str()),
+        (Kind::Text, "a\u{e7}\u{e3}o\r\n")
+    );
     assert_eq!(log.encoding.label(), "UTF-16 LE");
     let page = read("a.md", "\u{feff}# Plano\n\n- [ ] Um\n".as_bytes());
     assert!(matches!(
