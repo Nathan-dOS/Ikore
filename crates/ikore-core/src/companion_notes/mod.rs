@@ -15,6 +15,9 @@ mod runtime;
 mod service;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "v4_tests.rs"]
+mod v4_tests;
 
 pub use contract::{NoteScribeReplyV1, reply_schema, system_prompt};
 pub use failure::explain_note_failure;
@@ -204,6 +207,30 @@ pub struct CompanionNote {
     pub output_language: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Not opened or kept yet: it has a dot and waits in "Review new" (`N244`).
+    pub is_new: bool,
+    pub pinned: bool,
+    /// Off the wall, not deleted.
+    pub archived: bool,
+}
+
+/// The text of a note before an adjustment replaced it, which Undo brings back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteVersion {
+    pub title: String,
+    pub summary: String,
+    pub content_markdown: String,
+    pub tags: Vec<NoteTag>,
+    pub output_language: String,
+}
+
+/// The feature a note became (`N244`): the first one started from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteFeature {
+    pub feature_id: String,
+    pub title: String,
 }
 
 impl CompanionNote {
@@ -240,6 +267,12 @@ pub struct NoteTurn {
     pub notices: Vec<String>,
     pub calls: u32,
     pub created_at: String,
+    /// What this adjustment replaced.
+    pub previous: Option<NoteVersion>,
+    /// The developer took this adjustment back.
+    pub undone: bool,
+    /// The run of the `Notes` pipeline this turn is in Logs (`N227`).
+    pub execution_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +284,9 @@ pub struct NotesSnapshot {
     pub running: HashMap<String, String>,
     /// More notes exist than the snapshot carries.
     pub truncated: bool,
+    /// The feature each note became, by note id.
+    #[serde(default)]
+    pub features: HashMap<String, NoteFeature>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,10 +1,11 @@
 //! Reading and deleting notes. Everything that starts a Scribe turn lives in
 //! the runtime, which owns admission and cancellation.
 use super::{
-    CompanionNote, LIST_LIMIT, NoteSource, NoteStatus, NoteTag, NoteTurn, NoteTurnKind,
-    NotesSnapshot,
+    CompanionNote, LIST_LIMIT, NoteFeature, NoteSource, NoteStatus, NoteTag, NoteTurn,
+    NoteTurnKind, NoteVersion, NotesSnapshot,
 };
 use crate::feature_forge::service::{check_project, decode, invalid};
+use crate::llm::AgentRole;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -13,7 +14,7 @@ pub struct CompanionNotesService {
     pub(crate) persistence: PersistenceService,
 }
 
-const NOTE_COLUMNS: &str = "id,project_id,revision,status,source_type,raw_input,raw_redactions,title,summary,content_markdown,tags_json,output_language,created_at,updated_at";
+const NOTE_COLUMNS: &str = "id,project_id,revision,status,source_type,raw_input,raw_redactions,title,summary,content_markdown,tags_json,output_language,created_at,updated_at,is_new,pinned,archived";
 
 impl CompanionNotesService {
     pub fn new(persistence: PersistenceService) -> Self {
@@ -24,28 +25,33 @@ impl CompanionNotesService {
     pub fn snapshot(&self, project: &str) -> Result<NotesSnapshot, Error> {
         let db = self.persistence.connection()?;
         check_project(&db, project)?;
-        let mut notes = db
-            .prepare(&format!(
-                "SELECT {NOTE_COLUMNS} FROM companion_notes WHERE project_id=?1
-                 ORDER BY created_at DESC, id DESC LIMIT ?2"
-            ))?
-            .query_map(params![project, LIST_LIMIT as i64 + 1], map_note)?
-            .collect::<Result<Vec<_>, _>>()?;
-        let truncated = notes.len() > LIST_LIMIT;
-        notes.truncate(LIST_LIMIT);
-        let running = db
-            .prepare(
-                "SELECT t.note_id,t.id FROM companion_note_turns t
-                 JOIN companion_notes n ON n.id=t.note_id
-                 WHERE n.project_id=?1 AND t.status='running'",
-            )?
-            .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(NotesSnapshot {
-            notes,
-            running,
-            truncated,
-        })
+        read(&db, Some(project))
+    }
+
+    /// The same, for every project: the wall of the Notes screen (`N244`).
+    pub fn all(&self) -> Result<NotesSnapshot, Error> {
+        read(&*self.persistence.connection()?, None)
+    }
+
+    /// The model the Scribe runs on this project at a command line: its own, or the Feature
+    /// Agent's, which it inherits until one is chosen (ADR-029 decision 3). `None` in API mode,
+    /// where the route is resolved on each call.
+    pub fn scribe_model(&self, project: &str) -> Result<Option<String>, Error> {
+        let db = self.persistence.connection()?;
+        for role in [AgentRole::NotesScribe, AgentRole::FeatureAgent] {
+            let found: Option<(String, Option<String>)> = db
+                .query_row(
+                    "SELECT execution_mode, COALESCE(model, backend) FROM cli_agent_configs
+                      WHERE project_id=?1 AND agent_role=?2",
+                    params![project, role.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((mode, model)) = found {
+                return Ok((mode == "cli_process").then_some(model).flatten());
+            }
+        }
+        Ok(None)
     }
 
     pub fn get(&self, project: &str, note_id: &str) -> Result<CompanionNote, Error> {
@@ -79,9 +85,55 @@ impl CompanionNotesService {
             ));
         }
         tx.execute("DELETE FROM companion_notes WHERE id=?1", [note_id])?;
+        tx.execute(
+            "DELETE FROM companion_note_feature_links WHERE note_id=?1",
+            [note_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The newest notes of one project, or of all of them.
+fn read(db: &Connection, project: Option<&str>) -> Result<NotesSnapshot, Error> {
+    let mut notes = db
+        .prepare(&format!(
+            "SELECT {NOTE_COLUMNS} FROM companion_notes WHERE ?1 IS NULL OR project_id=?1
+             ORDER BY created_at DESC, id DESC LIMIT ?2"
+        ))?
+        .query_map(params![project, LIST_LIMIT as i64 + 1], map_note)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let truncated = notes.len() > LIST_LIMIT;
+    notes.truncate(LIST_LIMIT);
+    let running = db
+        .prepare(
+            "SELECT t.note_id,t.id FROM companion_note_turns t
+             JOIN companion_notes n ON n.id=t.note_id
+             WHERE (?1 IS NULL OR n.project_id=?1) AND t.status='running'",
+        )?
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut features = std::collections::HashMap::new();
+    let mut links = db.prepare(
+        "SELECT l.note_id,l.feature_id,f.title FROM companion_note_feature_links l
+         JOIN forge_features f ON f.id=l.feature_id AND f.project_id=l.project_id
+         WHERE ?1 IS NULL OR l.project_id=?1 ORDER BY l.linked_at, l.feature_id",
+    )?;
+    let mut rows = links.query([project])?;
+    while let Some(row) = rows.next()? {
+        features
+            .entry(row.get::<_, String>(0)?)
+            .or_insert(NoteFeature {
+                feature_id: row.get(1)?,
+                title: row.get(2)?,
+            });
+    }
+    Ok(NotesSnapshot {
+        notes,
+        running,
+        truncated,
+        features,
+    })
 }
 
 pub(crate) fn note(db: &Connection, project: &str, note_id: &str) -> Result<CompanionNote, Error> {
@@ -107,31 +159,47 @@ pub(crate) fn running_turn(db: &Connection, note_id: &str) -> Result<Option<Stri
 pub(crate) fn history(db: &Connection, note_id: &str) -> Result<Vec<NoteTurn>, Error> {
     Ok(db
         .prepare(
-            "SELECT id,note_id,note_revision,ordinal,kind,status,user_message,user_redactions,
-                    assistant_message,failure_json,notices_json,calls,created_at
-             FROM companion_note_turns WHERE note_id=?1 ORDER BY ordinal",
+            "SELECT t.id,t.note_id,t.note_revision,t.ordinal,t.kind,t.status,t.user_message,
+                    t.user_redactions,t.assistant_message,t.failure_json,t.notices_json,t.calls,
+                    t.created_at,t.previous_json,t.undone_at,
+                    (SELECT e.id FROM pipeline_executions e
+                       JOIN companion_notes n ON n.id=t.note_id
+                      WHERE e.project_id=n.project_id AND e.pipeline_id=?2
+                        AND e.trigger_key='note-turn:'||t.id)
+             FROM companion_note_turns t WHERE t.note_id=?1 ORDER BY t.ordinal",
         )?
-        .query_map([note_id], |r| {
-            let failure: Option<String> = r.get(9)?;
-            let notices: Option<String> = r.get(10)?;
-            Ok(NoteTurn {
-                id: r.get(0)?,
-                note_id: r.get(1)?,
-                note_revision: r.get(2)?,
-                ordinal: r.get(3)?,
-                kind: NoteTurnKind::from_db(&r.get::<_, String>(4)?),
-                status: r.get(5)?,
-                user_message: r.get(6)?,
-                user_redactions: r.get(7)?,
-                assistant_message: r.get(8)?,
-                failure: failure.and_then(|raw| serde_json::from_str(&raw).ok()),
-                notices: notices
-                    .and_then(|raw| serde_json::from_str(&raw).ok())
-                    .unwrap_or_default(),
-                calls: r.get(11)?,
-                created_at: r.get(12)?,
-            })
-        })?
+        .query_map(
+            params![
+                note_id,
+                crate::persistence_service::pipeline_defaults::NOTES
+            ],
+            |r| {
+                let failure: Option<String> = r.get(9)?;
+                let notices: Option<String> = r.get(10)?;
+                Ok(NoteTurn {
+                    id: r.get(0)?,
+                    note_id: r.get(1)?,
+                    note_revision: r.get(2)?,
+                    ordinal: r.get(3)?,
+                    kind: NoteTurnKind::from_db(&r.get::<_, String>(4)?),
+                    status: r.get(5)?,
+                    user_message: r.get(6)?,
+                    user_redactions: r.get(7)?,
+                    assistant_message: r.get(8)?,
+                    failure: failure.and_then(|raw| serde_json::from_str(&raw).ok()),
+                    notices: notices
+                        .and_then(|raw| serde_json::from_str(&raw).ok())
+                        .unwrap_or_default(),
+                    calls: r.get(11)?,
+                    created_at: r.get(12)?,
+                    previous: r
+                        .get::<_, Option<String>>(13)?
+                        .and_then(|raw| serde_json::from_str::<NoteVersion>(&raw).ok()),
+                    undone: r.get::<_, Option<String>>(14)?.is_some(),
+                    execution_id: r.get(15)?,
+                })
+            },
+        )?
         .collect::<Result<_, _>>()?)
 }
 
@@ -158,5 +226,8 @@ fn map_note(r: &Row<'_>) -> rusqlite::Result<CompanionNote> {
         output_language: r.get(11)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
+        is_new: r.get(14)?,
+        pinned: r.get(15)?,
+        archived: r.get(16)?,
     })
 }
