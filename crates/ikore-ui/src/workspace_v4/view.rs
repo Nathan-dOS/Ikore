@@ -1427,6 +1427,12 @@ fn body(
             .child(words)
             .into_any_element();
     };
+    if let Some(stage) = state.stage.clone().filter(|stage| stage.of() == key)
+        && let Some(large) = super::lens::stage(model, &doc, &stage, cx)
+    {
+        return large;
+    }
+    let state = &model.workspace_v4;
     let mode = state.mode_of(&doc);
     if mode == Mode::Source && !matches!(doc.kind, files::Kind::Image) {
         return super::read_code::source(model, &doc, cx);

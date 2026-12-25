@@ -138,6 +138,9 @@ impl AppModel {
         state.stale = false;
         state.read_errors.clear();
         state.revealed.clear();
+        state.lenses.clear();
+        state.stage = None;
+        state.ticking.clear();
         // A search of the project left does not answer in this one.
         state.search_task = None;
         state.search_hits.clear();
@@ -556,6 +559,7 @@ impl AppModel {
             state.zip_selected = None;
             state.symbol_menu = false;
             state.selected_star = None;
+            state.stage = None;
             state.swipe = 0.5;
             if state.diff.as_ref().is_some_and(|diff| diff.key != key) {
                 state.diff = None;
@@ -730,9 +734,62 @@ impl AppModel {
         self.ws_take(doc, cx);
     }
 
+    /// Reads the file from the disk again, whatever is shown of it.
+    pub(crate) fn ws_read_again(&mut self, key: &FileKey, cx: &mut Context<Self>) {
+        self.ws_load(key.clone(), cx);
+    }
+
+    /// Shows a text of a file that is on its way to the disk.
+    pub(crate) fn ws_show_text(&mut self, doc: files::Doc, cx: &mut Context<Self>) {
+        self.ws_keep_doc(Arc::new(doc), cx);
+    }
+
+    pub(crate) fn ws_put_back(&mut self, doc: Arc<files::Doc>, cx: &mut Context<Self>) {
+        self.ws_keep_doc(doc, cx);
+    }
+
+    fn ws_keep_doc(&mut self, doc: Arc<files::Doc>, cx: &mut Context<Self>) {
+        let state = &mut self.workspace_v4;
+        let key = doc.key.clone();
+        // The page stays where it was read, whatever changed in it.
+        if let Some((of, count, list)) = &mut state.page_list
+            && *of == key
+            && let Some(before) = state.docs.get(&key)
+        {
+            let top = list.logical_scroll_top();
+            // A note has a head of its own above its blocks.
+            let head = count.saturating_sub(before.blocks.len());
+            let items = head + doc.blocks.len();
+            let same = head
+                + before
+                    .blocks
+                    .iter()
+                    .zip(doc.blocks.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+            let at = if top.item_ix <= same {
+                top.item_ix
+            } else {
+                (top.item_ix + items).saturating_sub(*count)
+            };
+            list.splice(same..*count, items - same);
+            list.scroll_to(gpui::ListOffset {
+                item_ix: at,
+                offset_in_item: top.offset_in_item,
+            });
+            *count = items;
+        }
+        state.docs.insert(key, doc);
+        cx.notify();
+    }
+
     /// Keeps a file that was read, and what lives beside it.
     pub(crate) fn ws_take(&mut self, doc: files::Doc, cx: &mut Context<Self>) {
         let key = doc.key.clone();
+        // Ticks not saved yet are over what the disk says.
+        if self.workspace_v4.ticking.contains_key(&key) {
+            return;
+        }
         let previous = self.workspace_v4.docs.get(&key).cloned();
         if previous
             .as_ref()
@@ -794,8 +851,7 @@ impl AppModel {
                 self.workspace_v4.docs.remove(&key);
             }
         }
-        self.workspace_v4.docs.insert(key.clone(), Arc::new(doc));
-        self.workspace_v4.page_list = None;
+        self.ws_keep_doc(Arc::new(doc), cx);
         self.ws_beside(&key, cx);
         cx.notify();
     }
@@ -968,9 +1024,10 @@ impl AppModel {
                 .iter()
                 .rposition(|block| block.line() <= line)
                 .unwrap_or(0);
-            if let Some((_, _, list)) = &self.workspace_v4.page_list {
+            if let Some((_, items, list)) = &self.workspace_v4.page_list {
                 list.scroll_to(gpui::ListOffset {
-                    item_ix: at,
+                    // Below the head of a note.
+                    item_ix: at + items.saturating_sub(doc.blocks.len()),
                     offset_in_item: gpui::px(0.0),
                 });
             }
@@ -1930,6 +1987,8 @@ impl AppModel {
             state.symbol_menu = false;
         } else if state.search_open {
             self.ws_clear_search(cx);
+        } else if state.stage.is_some() {
+            state.stage = None;
         } else if state.diff.is_some() {
             state.diff = None;
         } else if state

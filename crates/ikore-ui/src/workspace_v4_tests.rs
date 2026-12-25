@@ -80,7 +80,7 @@ fn every_type_is_read_its_own_way(cx: &mut TestAppContext) {
             ".ikore/drawings/architecture.ikore-canvas.json",
             "ws-drawing",
         ),
-        ("assets/screens/canvas-zoom.png", "ws-picture"),
+        ("assets/screens/canvas-zoom.png", "ws-image"),
         ("assets/brand/logo.svg", "ws-svg"),
         ("captures/vidro-2026-12-03.zip", "ws-archive"),
         ("docs/manual.pdf", "ws-card"),
@@ -864,6 +864,203 @@ fn tabs_are_alike_and_close_under_a_still_pointer(cx: &mut TestAppContext) {
     assert_eq!(tab_name("canvas-zoom.md"), ("canvas-zoom", ".md"));
     assert_eq!(tab_name(".env"), (".env", ""));
     assert_eq!(tab_name("LICENSE"), ("LICENSE", ""));
+}
+
+/// The tasks of the read me, by where each `[ ]` is, and whether it is done.
+fn tasks_of(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> Vec<(usize, bool)> {
+    use ikore_editor::rich::Block;
+    model.read_with(visual, |m, _| {
+        let doc = m.workspace_v4.doc().expect("a page");
+        doc.blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::List { items, .. } => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| Some((item.at, item.task?)))
+            .collect()
+    })
+}
+
+/// A task is ticked where it is read: the page shows it at once, keeps its place, and the file
+/// is saved behind it, however fast the ticks come.
+#[gpui::test]
+fn a_task_is_ticked_in_the_reading(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let before = tasks_of(&model, visual);
+    assert_eq!(
+        before.iter().map(|task| task.1).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    // Down to the tasks, at the end of the page.
+    model.update(visual, |m, cx| {
+        let (_, items, list) = m.workspace_v4.page_list.as_ref().expect("the page");
+        list.scroll_to(gpui::ListOffset {
+            item_ix: items - 1,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let place = |visual: &mut VisualTestContext| {
+        visual
+            .debug_bounds(leak(format!("ws-task:{}", before[2].0)))
+            .expect("the last task")
+    };
+    let at = place(visual);
+    click(visual, format!("ws-task:{}", before[2].0));
+    assert_eq!(place(visual), at, "the page moved");
+    assert!(tasks_of(&model, visual)[2].1);
+    // Two more before the first of them is saved.
+    model.update(visual, |m, cx| {
+        let key = FileKey::project("README.md");
+        m.ws_tick_task(&key, before[0].0, cx);
+        m.ws_tick_task(&key, before[1].0, cx);
+    });
+    visual.run_until_parked();
+    // Read from the backend again, it is what was ticked.
+    model.update(visual, |m, cx| {
+        assert!(m.workspace_v4.ticking.is_empty());
+        let key = FileKey::project("README.md");
+        m.workspace_v4.docs.remove(&key);
+        m.ws_open(key, Default::default(), cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        tasks_of(&model, visual)
+            .iter()
+            .map(|task| task.1)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+}
+
+/// A file an agent holds is not ticked, and says why.
+#[gpui::test]
+fn a_task_of_a_held_file_is_left_alone(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let before = tasks_of(&model, visual);
+    model.update(visual, |m, cx| {
+        let mut holder = m.workspace_v4.agents.holders[0].clone();
+        holder.path = "README.md".into();
+        m.workspace_v4.agents.holders.push(holder);
+        m.ws_tick_task(&FileKey::project("README.md"), before[0].0, cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(tasks_of(&model, visual), before);
+}
+
+/// A diagram zooms where it is with `Ctrl` and the wheel, which alone scrolls the page; opened
+/// large, the wheel zooms, a drag moves it and `Esc` goes back.
+#[gpui::test]
+fn a_diagram_is_looked_at_closely(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    model.update(visual, |m, cx| {
+        let doc = m.workspace_v4.doc().cloned().expect("the page");
+        let at = doc
+            .blocks
+            .iter()
+            .position(|block| matches!(block, ikore_editor::rich::Block::Diagram { .. }))
+            .expect("a diagram");
+        let (_, _, list) = m.workspace_v4.page_list.as_ref().expect("the page");
+        list.scroll_to(gpui::ListOffset {
+            item_ix: at,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let line = model.read_with(visual, |m, _| {
+        *m.workspace_v4
+            .doc()
+            .expect("the page")
+            .diagrams
+            .keys()
+            .next()
+            .expect("a diagram")
+    });
+    let inline = format!("ws-diagram-lens:project:README.md:{line}");
+    let scale = |visual: &mut VisualTestContext, id: &str| {
+        let id = gpui::SharedString::from(id.to_owned());
+        model.read_with(visual, |m, _| {
+            m.workspace_v4
+                .lenses
+                .get(&id)
+                .and_then(|lens| lens.at)
+                .map(|at| at.0)
+        })
+    };
+    let id = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .lenses
+            .keys()
+            .find(|id| id.starts_with("ws-diagram-lens:"))
+            .map(ToString::to_string)
+            .unwrap_or(inline)
+    });
+    let place = visual
+        .debug_bounds(leak(id.clone()))
+        .expect("the diagram")
+        .center();
+    let wheel = |visual: &mut VisualTestContext, y: f32, control: bool| {
+        visual.simulate_event(ScrollWheelEvent {
+            position: place,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(y))),
+            modifiers: Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        visual.run_until_parked();
+    };
+    visual.simulate_mouse_move(place, None, Modifiers::default());
+    wheel(visual, 120.0, true);
+    assert!(scale(visual, &id).is_some_and(|scale| scale > 1.0));
+    let kept = scale(visual, &id);
+    wheel(visual, -30.0, false);
+    assert_eq!(
+        scale(visual, &id),
+        kept,
+        "the page scrolls, the diagram stays"
+    );
+    // Large.
+    model.update(visual, |m, cx| {
+        let key = FileKey::project("README.md");
+        m.ws_stage(
+            Some(crate::workspace_v4::lens::Stage::Diagram(key, line)),
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    assert!(there(visual, "ws-stage"));
+    let large = model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .lenses
+            .keys()
+            .find(|id| id.starts_with("ws-stage:"))
+            .map(ToString::to_string)
+            .expect("the large one")
+    });
+    wheel(visual, 240.0, false);
+    let zoomed = scale(visual, &large).expect("zoomed");
+    assert!(zoomed > 1.5, "{zoomed}");
+    let at = |visual: &mut VisualTestContext| {
+        let id = gpui::SharedString::from(large.clone());
+        model.read_with(visual, |m, _| m.workspace_v4.lenses[&id].at.expect("moved"))
+    };
+    let from = at(visual);
+    visual.simulate_mouse_down(place, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    let to = point(place.x + px(40.0), place.y + px(25.0));
+    visual.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    let now = at(visual);
+    assert!((now.1 - from.1 - 40.0).abs() < 1.0 && (now.2 - from.2 - 25.0).abs() < 1.0);
+    model.update_in(visual, |m, window, cx| assert!(m.ws_escape(window, cx)));
+    model.read_with(visual, |m, _| assert_eq!(m.workspace_v4.stage, None));
 }
 
 /// Every capture opens without a panic.

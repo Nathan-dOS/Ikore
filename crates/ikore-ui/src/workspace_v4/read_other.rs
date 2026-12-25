@@ -4,15 +4,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, Empty, FontWeight, PathBuilder, Rgba, SharedString, canvas, div, img,
-    point, prelude::*, px, size,
+    AnyElement, Context, Div, Empty, FontWeight, PathBuilder, Rgba, SharedString, div, img, point,
+    prelude::*, px, size,
 };
 use ikore_editor::data::Value;
 use ikore_editor::rich::parse_rich;
 use ikore_editor::tables::EnvLine;
 
 use super::view_bars::action;
-use super::{Comparison, FileKey, ImageZoom, Mode, files};
+use super::{Comparison, FileKey, Mode, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::theme;
@@ -496,27 +496,21 @@ pub(crate) fn drawing(
         .map(|s| s.y.max(s.y + s.h))
         .fold(f32::MIN, f32::max);
     let (width, height) = ((right - left).max(1.0), (bottom - top).max(1.0));
-    // As wide as the column it sits in, once the column is measured.
-    let column = model.workspace_v4.page_width.get();
-    let room = if column > 0.0 {
-        (column - 26.0).clamp(120.0, 760.0)
-    } else {
-        690.0
-    };
-    let scale = (room / width).min(520.0 / height).min(1.0);
     let lines = shapes
         .iter()
         .filter(|s| matches!(s.kind.as_str(), "arrow" | "line" | "connector"))
         .count();
     let boxes = shapes.len() - lines;
     let drawn = shapes.clone();
-    let painted = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, cx| {
+    let painted: super::lens::Painter = std::rc::Rc::new(
+        move |origin: gpui::Point<gpui::Pixels>,
+              scale: f32,
+              window: &mut gpui::Window,
+              cx: &mut gpui::App| {
             let at = |x: f32, y: f32| {
                 point(
-                    bounds.origin.x + px((x - left) * scale + 12.0),
-                    bounds.origin.y + px((y - top) * scale + 12.0),
+                    origin.x + px((x - left + MARGIN) * scale),
+                    origin.y + px((y - top + MARGIN) * scale),
                 )
             };
             for shape in &drawn {
@@ -577,7 +571,7 @@ pub(crate) fn drawing(
                     )),
                 }
                 if !shape.label.is_empty() {
-                    let size_px = px((13.0 * scale).max(9.0));
+                    let size_px = px((13.0 * scale).max(4.0));
                     for (line_at, line) in shape.label.lines().enumerate() {
                         let shaped = window.text_system().shape_line(
                             SharedString::from(line.to_owned()),
@@ -600,56 +594,35 @@ pub(crate) fn drawing(
                 }
             }
         },
+    );
+    let open = action(
+        "ws-open-canvas",
+        Some(Icon::Workflow),
+        "Open in the canvas",
+        false,
     )
-    .w(px(width * scale + 24.0))
-    .h(px(height * scale + 24.0));
-    let head = div()
+    .on_click(cx.listener(|model, _, _, cx| model.ws_to_canvas(cx)));
+    div()
+        .id("ws-drawing")
+        .debug_selector(|| "ws-drawing".into())
+        .flex_1()
+        .min_h_0()
         .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(doc.key.name().to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme::text_subtle())
-                .child(format!(
-                    "drawing of the app · {boxes} shapes · {lines} arrows"
-                )),
-        )
-        .child(div().flex_1())
-        .child(
-            action(
-                "ws-open-canvas",
-                Some(Icon::Workflow),
-                "Open in the canvas",
-                false,
-            )
-            .on_click(cx.listener(|model, _, _, cx| model.ws_to_canvas(cx))),
-        );
-    scrolled(
-        "ws-drawing",
-        vec![
-            head.into_any_element(),
-            div()
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::bg())
-                .relative()
-                .flex()
-                .justify_center()
-                .child(super::read_page::measure_column(model))
-                .child(painted)
-                .into_any_element(),
-        ],
-        model,
-    )
+        .flex_col()
+        .child(super::lens::full(
+            model,
+            &SharedString::from(format!("ws-picture:{}", doc.key.id())),
+            (width + MARGIN * 2.0, height + MARGIN * 2.0),
+            &super::lens::Look::Painted(painted),
+            format!("drawing of the app · {boxes} shapes · {lines} arrows"),
+            vec![open.into_any_element()],
+            cx,
+        ))
+        .into_any_element()
 }
+
+/// The room around a drawing.
+const MARGIN: f32 = 24.0;
 
 // ------------------------------------------------------------------ environment values
 
@@ -955,26 +928,23 @@ pub(crate) fn svg(
             .child(super::read_code::source(model, doc, cx))
             .into_any_element();
     };
-    scrolled(
-        "ws-svg",
-        vec![
-            words(format!("SVG · vector · {}", files::size_words(doc.size))),
-            checkered(img(image).max_w_full().max_h(px(520.0)).into_any_element()),
-        ],
-        model,
-    )
-}
-
-fn checkered(child: AnyElement) -> AnyElement {
+    let (w, h) = doc.pixels.unwrap_or((640, 400));
     div()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::bg())
-        .p(px(16.0))
+        .id("ws-svg")
+        .debug_selector(|| "ws-svg".into())
+        .flex_1()
+        .min_h_0()
         .flex()
-        .justify_center()
-        .child(child)
+        .flex_col()
+        .child(super::lens::full(
+            model,
+            &SharedString::from(format!("ws-picture:{}", doc.key.id())),
+            (w as f32, h as f32),
+            &super::lens::Look::Picture(image),
+            format!("SVG · vector · {}", files::size_words(doc.size)),
+            Vec::new(),
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -1001,6 +971,25 @@ pub(crate) fn image(
     let state = &model.workspace_v4;
     let (w, h) = doc.pixels.unwrap_or((640, 400));
     let mode = state.mode_of(doc);
+    if mode != Mode::Compare {
+        return div()
+            .id("ws-image")
+            .debug_selector(|| "ws-image".into())
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(super::lens::full(
+                model,
+                &SharedString::from(format!("ws-picture:{}", doc.key.id())),
+                (w as f32, h as f32),
+                &super::lens::Look::Picture(picture),
+                format!("{w} × {h} · {}", files::size_words(doc.size)),
+                Vec::new(),
+                cx,
+            ))
+            .into_any_element();
+    }
     let before = state.head_images.get(&doc.key.path).cloned();
     let chip = |id: &'static str, words: &'static str, on: bool| action(id, None, words, on);
     let mut bar = div()
@@ -1019,7 +1008,7 @@ pub(crate) fn image(
                 .text_color(theme::text_subtle())
                 .child(format!("{w} × {h} · {}", files::size_words(doc.size))),
         );
-    let body: AnyElement = if mode == Mode::Compare {
+    let body: AnyElement = {
         let comparison = state.comparison;
         for (id, words, each) in [
             ("ws-compare-side", "Side by side", Comparison::Side),
@@ -1142,34 +1131,6 @@ pub(crate) fn image(
                 }
             }
         }
-    } else {
-        let zoom = state.zoom;
-        for (id, words, each) in [
-            ("ws-zoom-fit", "Fit", ImageZoom::Fit),
-            ("ws-zoom-100", "100%", ImageZoom::Full),
-            ("ws-zoom-200", "200%", ImageZoom::Double),
-        ] {
-            bar = bar.child(chip(id, words, zoom == each).on_click(cx.listener(
-                move |model, _, _, cx| {
-                    model.workspace_v4.zoom = each;
-                    cx.notify();
-                },
-            )));
-        }
-        let scale = match zoom {
-            ImageZoom::Fit => (760.0 / w.max(1) as f32)
-                .min(480.0 / h.max(1) as f32)
-                .min(1.0),
-            ImageZoom::Full => 1.0,
-            ImageZoom::Double => 2.0,
-        };
-        div()
-            .id("ws-picture")
-            .debug_selector(|| "ws-picture".into())
-            .flex()
-            .justify_center()
-            .child(picture_box(picture, doc.pixels, scale))
-            .into_any_element()
     };
     div()
         .id("ws-image")

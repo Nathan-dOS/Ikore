@@ -30,6 +30,7 @@ pub(crate) mod backend;
 pub(crate) mod demo;
 pub(crate) mod edit;
 pub(crate) mod files;
+pub(crate) mod lens;
 pub(crate) mod nav;
 pub(crate) mod panel;
 pub(crate) mod read_code;
@@ -37,6 +38,7 @@ pub(crate) mod read_other;
 pub(crate) mod read_page;
 pub(crate) mod search;
 pub(crate) mod shots;
+pub(crate) mod tasks;
 pub(crate) mod tree;
 pub(crate) mod view;
 pub(crate) mod view_bars;
@@ -181,14 +183,6 @@ pub(crate) enum Comparison {
     #[default]
     Swipe,
     Overlay,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ImageZoom {
-    #[default]
-    Fit,
-    Full,
-    Double,
 }
 
 /// The groups of the `Highlighted` box (`R45`).
@@ -400,7 +394,12 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) revealed: HashSet<usize>,
     pub(crate) open_cells: HashSet<usize>,
     pub(crate) comparison: Comparison,
-    pub(crate) zoom: ImageZoom,
+    /// Where each drawing and picture looked at closely stands.
+    pub(crate) lenses: HashMap<SharedString, lens::Lens>,
+    /// What is open over the whole reading.
+    pub(crate) stage: Option<lens::Stage>,
+    /// Tasks ticked in a page and not saved yet.
+    pub(crate) ticking: HashMap<FileKey, tasks::Ticking>,
     /// Where the swipe of a comparison stands, from 0 to 1.
     pub(crate) swipe: f32,
     pub(crate) zip_selected: Option<usize>,

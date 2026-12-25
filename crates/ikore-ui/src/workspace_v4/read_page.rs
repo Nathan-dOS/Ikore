@@ -250,7 +250,7 @@ fn block(page: &Page<'_>, block: &Block, path: &str, cx: &mut Context<AppModel>)
         }
         Block::Code { language, code, .. } => code_block(language, code),
         Block::Diagram { source, line } => match page.doc.diagrams.get(line) {
-            Some(diagram) => diagram_view(Arc::clone(diagram), *line),
+            Some(diagram) => diagram_view(page.model, key, Arc::clone(diagram), *line, cx),
             None => code_block("mermaid", source),
         },
         Block::List { start, items, .. } => div()
@@ -281,6 +281,61 @@ fn block(page: &Page<'_>, block: &Block, path: &str, cx: &mut Context<AppModel>)
     }
 }
 
+/// The box of a task: a click ticks it in the file, without opening the editor.
+fn task_box(page: &Page<'_>, at: usize, done: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let key = page.doc.key.clone();
+    let why = super::view_bars::edit_block(page.model, &key, page.doc);
+    let free = why.is_none();
+    let words = why.unwrap_or_else(|| {
+        if done {
+            "Mark as not done"
+        } else {
+            "Mark as done"
+        }
+        .into()
+    });
+    div()
+        .id(("ws-task", at))
+        .debug_selector(move || format!("ws-task:{at}"))
+        .group("ws-task")
+        .h(px(23.0))
+        .w(px(20.0))
+        .flex()
+        .items_center()
+        .tooltip(text_tooltip(words))
+        .when(free, |b| {
+            b.cursor_pointer()
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    cx.stop_propagation();
+                    model.ws_tick_task(&key, at, cx);
+                }))
+        })
+        .child(
+            div()
+                .size(px(14.0))
+                .rounded(px(3.5))
+                .border_1()
+                .border_color(if done {
+                    theme::success()
+                } else {
+                    theme::border_strong()
+                })
+                .when(done, |b| {
+                    b.bg(theme::mix(theme::success(), theme::surface(), 0.2))
+                })
+                .when(free, |b| {
+                    b.group_hover("ws-task", |b| b.border_color(theme::accent()))
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(done, |b| {
+                    b.child(icon(Icon::Check, px(10.0), theme::success()))
+                }),
+        )
+        .into_any_element()
+}
+
 fn list_item(
     page: &Page<'_>,
     item: &ListItem,
@@ -289,34 +344,18 @@ fn list_item(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let marker = match (item.task, number) {
-        (Some(done), _) => div()
-            .mt(px(5.0))
-            .size(px(13.0))
-            .rounded(px(3.5))
-            .border_1()
-            .border_color(if done {
-                theme::success()
-            } else {
-                theme::border_strong()
-            })
-            .when(done, |b| {
-                b.bg(theme::mix(theme::success(), theme::surface(), 0.2))
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(done, |b| {
-                b.child(icon(Icon::Check, px(10.0), theme::success()))
-            }),
+        (Some(done), _) => task_box(page, item.at, done, cx),
         (None, Some(number)) => div()
             .text_color(theme::text_subtle())
-            .child(format!("{number}.")),
+            .child(format!("{number}."))
+            .into_any_element(),
         (None, None) => div()
             .mt(px(9.0))
             .ml(px(3.0))
             .size(px(5.0))
             .rounded_full()
-            .bg(theme::text_subtle()),
+            .bg(theme::text_subtle())
+            .into_any_element(),
     };
     let done = item.task == Some(true);
     div()
@@ -559,9 +598,12 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
             };
             let width = (w as f32).min(MEASURE).min(room);
             let height = width * h as f32 / (w as f32).max(1.0);
+            let stage = super::lens::Stage::Picture(key.clone(), target.clone());
             div()
                 .id(SharedString::from(format!("ws-md-image:{}", target.path)))
                 .debug_selector(move || format!("ws-md-image:{}", target.path.clone()))
+                .group("ws-md-image")
+                .relative()
                 .mb(px(12.0))
                 .rounded(px(8.0))
                 .border_1()
@@ -570,7 +612,16 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
                 // The picture keeps its shape and shrinks with the column.
                 .w(px(width))
                 .h(px(height))
+                .cursor_pointer()
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    model.ws_stage(Some(stage.clone()), cx);
+                }))
                 .child(img(picture).w(px(width)).h(px(height)))
+                .child(
+                    super::lens::large_hint()
+                        .invisible()
+                        .group_hover("ws-md-image", |hint| hint.visible()),
+                )
                 .into_any_element()
         }
         (None, Some(target)) => {
@@ -716,17 +767,11 @@ fn words(
     let _ = TextAlign::Center;
 }
 
-/// A diagram as large as it is, shrunk to the measure of the page when wider.
-pub(crate) fn diagram_view(diagram: Arc<Diagram>, line: usize) -> AnyElement {
-    let scale = (MEASURE / diagram.width.max(1.0)).min(1.0);
-    let (width, height) = (diagram.width * scale, diagram.height * scale);
-    let painted = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, cx| {
-            let place = Placed {
-                origin: bounds.origin,
-                scale,
-            };
+/// Paints a diagram at an origin and a scale.
+pub(crate) fn diagram_painter(diagram: Arc<Diagram>) -> super::lens::Painter {
+    std::rc::Rc::new(
+        move |origin: Point<Pixels>, scale: f32, window: &mut gpui::Window, cx: &mut gpui::App| {
+            let place = Placed { origin, scale };
             let ground = theme::bg();
             let edge = theme::border_strong();
             let ink = theme::text();
@@ -913,19 +958,58 @@ pub(crate) fn diagram_view(diagram: Arc<Diagram>, line: usize) -> AnyElement {
             }
         },
     )
-    .w(px(width))
-    .h(px(height));
+}
+
+/// A diagram as large as it is, shrunk to the measure of the page when wider. It is looked at
+/// closely where it is, or opened large.
+fn diagram_view(
+    model: &AppModel,
+    key: &FileKey,
+    diagram: Arc<Diagram>,
+    line: usize,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let content = (diagram.width, diagram.height);
+    let scale = (MEASURE / content.0.max(1.0)).min(1.0);
+    let id = SharedString::from(format!("ws-diagram-lens:{}:{line}", key.id()));
+    let look = super::lens::Look::Painted(diagram_painter(diagram));
+    let stage = super::lens::Stage::Diagram(key.clone(), line);
+    let open = stage.clone();
     div()
+        .id(SharedString::from(format!("ws-diagram:{line}")))
         .debug_selector(move || format!("ws-diagram:{line}"))
+        .group("ws-diagram")
+        .relative()
         .mb(px(14.0))
-        .py(px(6.0))
+        .p(px(8.0))
+        .h(px(content.1 * scale + 18.0))
         .rounded(px(8.0))
         .border_1()
         .border_color(theme::border())
         .bg(theme::surface())
-        .flex()
-        .justify_center()
-        .child(painted)
+        .on_click(cx.listener(move |model, event: &gpui::ClickEvent, _, cx| {
+            if event.click_count() > 1 {
+                model.ws_stage(Some(open.clone()), cx);
+            }
+        }))
+        .child(super::lens::lens(model, &id, content, &look, false, cx))
+        .child(
+            div()
+                .absolute()
+                .top(px(5.0))
+                .right(px(5.0))
+                .flex()
+                .items_center()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface())
+                .occlude()
+                .invisible()
+                .group_hover("ws-diagram", |bar| bar.visible())
+                .child(super::lens::controls(model, &id, content, cx))
+                .child(super::lens::enlarge(&id, stage, cx)),
+        )
         .into_any_element()
 }
 

@@ -58,6 +58,8 @@ pub enum Align {
 pub struct ListItem {
     /// `- [ ]` and `- [x]` items.
     pub task: Option<bool>,
+    /// Where the `[ ]` of a task is, in bytes of the source.
+    pub at: usize,
     pub blocks: Vec<Block>,
 }
 
@@ -140,6 +142,19 @@ impl Block {
             | Self::Rule { line } => *line,
         }
     }
+}
+
+/// The source with the task whose `[ ]` is at byte `at` ticked, or cleared if it was.
+pub fn toggle_task(source: &str, at: usize) -> Option<String> {
+    let mark = source.as_bytes().get(at..at + 3)?;
+    let next = match mark {
+        b"[ ]" => "x",
+        b"[x]" | b"[X]" => " ",
+        _ => return None,
+    };
+    let mut out = source.to_owned();
+    out.replace_range(at + 1..at + 2, next);
+    Some(out)
 }
 
 /// The anchor GitHub gives a heading: lower case, spaces as dashes, punctuation left out.
@@ -379,17 +394,19 @@ impl<'a> Reader<'_, 'a> {
                 Event::Start(Tag::Item) => {
                     self.at += 1;
                     let mut task = None;
+                    let mut at = 0;
                     // A tight item starts with its marker; a loose one has it in a paragraph.
                     let marker_at = self.at
                         + usize::from(matches!(self.peek(), Some(Event::Start(Tag::Paragraph))));
-                    if let Some((Event::TaskListMarker(done), _)) = self.events.get(marker_at) {
+                    if let Some((Event::TaskListMarker(done), range)) = self.events.get(marker_at) {
                         task = Some(*done);
+                        at = range.start;
                         if marker_at == self.at {
                             self.at += 1;
                         }
                     }
                     let blocks = self.blocks(Some(TagEnd::Item));
-                    items.push(ListItem { task, blocks });
+                    items.push(ListItem { task, at, blocks });
                 }
                 Event::End(TagEnd::List(is_ordered)) if *is_ordered == ordered => {
                     self.at += 1;
@@ -697,6 +714,41 @@ fn front_matter(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_is_ticked_in_its_own_line() {
+        let source = "# Ação\r\n\r\n- [ ] one\r\n  - [x] inner\r\n\r\n> 1. [ ] quoted\r\n\r\n`- [ ] code`\r\n";
+        fn tasks(blocks: &[Block], out: &mut Vec<(bool, usize)>) {
+            for block in blocks {
+                match block {
+                    Block::List { items, .. } => {
+                        for item in items {
+                            out.extend(item.task.map(|done| (done, item.at)));
+                            tasks(&item.blocks, out);
+                        }
+                    }
+                    Block::Quote { blocks, .. } => tasks(blocks, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        tasks(&parse_rich(source), &mut found);
+        assert_eq!(found.len(), 3);
+        let mut text = source.to_owned();
+        for (_, at) in &found {
+            text = toggle_task(&text, *at).expect("a task");
+        }
+        assert_eq!(
+            text,
+            source
+                .replace("- [ ] one", "- [x] one")
+                .replace("[x] inner", "[ ] inner")
+                .replace("[ ] quoted", "[x] quoted")
+        );
+        assert_eq!(toggle_task(source, 0), None);
+        assert_eq!(toggle_task(source, source.len()), None);
+    }
 
     #[test]
     fn remote_pictures_of_a_paragraph_become_one_row_of_badges() {
