@@ -45,6 +45,15 @@ pub(crate) fn token_ink(token: Token) -> Rgba {
 
 /// A line with its colours. Tabs take four spaces, and the colours move with them.
 pub(crate) fn colored(line: &str, colors: &[(Range<usize>, Token)]) -> StyledText {
+    marked(line, colors, &[]).0
+}
+
+/// A line with its colours and its marks, and where its tabs are.
+pub(crate) fn marked(
+    line: &str,
+    colors: &[(Range<usize>, Token)],
+    marks: &[(Range<usize>, Rgba)],
+) -> (StyledText, Vec<usize>) {
     let mut text = String::with_capacity(line.len());
     let mut shifts: Vec<usize> = Vec::new();
     for (at, character) in line.char_indices() {
@@ -77,7 +86,13 @@ pub(crate) fn colored(line: &str, colors: &[(Range<usize>, Token)]) -> StyledTex
     if text.is_empty() {
         text.push(' ');
     }
-    StyledText::new(text).with_highlights(highlights)
+    let marks: Vec<(Range<usize>, Rgba)> = marks
+        .iter()
+        .filter(|(range, _)| line.is_char_boundary(range.start) && line.is_char_boundary(range.end))
+        .map(|(range, ground)| (moved(range.start)..moved(range.end), *ground))
+        .collect();
+    let highlights = super::pick::dressed(highlights, &marks);
+    (StyledText::new(text).with_highlights(highlights), shifts)
 }
 
 fn number(value: Option<usize>, width: f32) -> Div {
@@ -98,6 +113,7 @@ struct Gutter {
     stars: HashMap<usize, Vec<(String, String, bool)>>,
     arrived: Option<(Arc<HashSet<usize>>, std::time::Instant)>,
     writer: Option<String>,
+    marks: super::pick::Marks,
     /// The line the holder wrote last, and when: where its caret rests.
     caret: Option<(usize, std::time::Instant)>,
     target: Option<(usize, std::time::Instant)>,
@@ -109,6 +125,7 @@ struct Gutter {
 }
 
 fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
+    let marks = model.ws_marks(&doc.key);
     let state = &mut model.workspace_v4;
     let key = doc.key.clone();
     let elsewhere = state.view_branch.is_some() && state.differs(&key.path);
@@ -182,6 +199,7 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         stars,
         arrived,
         writer: holder,
+        marks,
         caret,
         target,
         band,
@@ -352,7 +370,9 @@ fn code_row(
             ease_out_cubic((since.elapsed().as_secs_f32() / lasts.as_secs_f32()).min(1.0))
         }
     };
-    let mut code = div().pr(px(24.0)).child(colored(line, colors));
+    let (styled, tabs) = marked(line, colors, &gutter.marks.over(at, 0, line.len()));
+    let layout = styled.layout().clone();
+    let mut code = div().pr(px(24.0)).child(styled);
     let arrived = gutter
         .arrived
         .as_ref()
@@ -409,7 +429,7 @@ fn code_row(
             0.08 + 0.2 * left,
         ));
     }
-    row.into_any_element()
+    super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx).into_any_element()
 }
 
 /// Code, plain text, and the raw text of everything else.
@@ -1350,17 +1370,20 @@ pub(crate) fn log(
     });
     let count = lines.len();
     let drawn = Arc::clone(doc);
+    let marks = model.ws_marks(&doc.key);
     let list = uniform_list(
         "ws-log-rows",
         count,
-        cx.processor(move |_, range: Range<usize>, _, _| {
+        cx.processor(move |_, range: Range<usize>, _, cx| {
             range
                 .map(|row| {
                     let at = lines[row];
                     let line = drawn.line(at);
                     let level = log_level(line);
                     let colors = drawn.colors.get(at).map_or(&[][..], Vec::as_slice);
-                    div()
+                    let (styled, tabs) = marked(line, colors, &marks.over(at, 0, line.len()));
+                    let layout = styled.layout().clone();
+                    let row = div()
                         .h(px(CODE_LINE))
                         .min_w_full()
                         .flex()
@@ -1371,7 +1394,8 @@ pub(crate) fn log(
                             row.bg(theme::mix(theme::danger(), theme::surface(), 0.10))
                         })
                         .child(number(Some(at + 1), 52.0))
-                        .child(div().pr(px(24.0)).child(colored(line, colors)))
+                        .child(div().pr(px(24.0)).child(styled));
+                    super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx)
                         .into_any_element()
                 })
                 .collect::<Vec<_>>()

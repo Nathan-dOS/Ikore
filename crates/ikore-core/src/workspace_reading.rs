@@ -477,11 +477,7 @@ pub fn read_database(
                 limit + 1
             ))
             .map_err(told)?;
-        let columns: Vec<String> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
         let count = columns.len();
         let mut rows: Vec<Vec<String>> = statement
             .query_map([], |row| {

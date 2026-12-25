@@ -37,6 +37,7 @@ pub(crate) mod media;
 pub(crate) mod nav;
 pub(crate) mod panel;
 pub(crate) mod pdf;
+pub(crate) mod pick;
 pub(crate) mod read_binary;
 pub(crate) mod read_code;
 pub(crate) mod read_other;
@@ -411,6 +412,9 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) muted_from: Option<f32>,
     pub(crate) pdf: Option<pdf::Pdf>,
     pub(crate) database: Option<read_binary::Database>,
+    /// Words picked with the pointer, and words looked for.
+    pub(crate) picked: Option<pick::Picked>,
+    pub(crate) seek: Option<pick::Seek>,
     /// The sheet or table in view.
     pub(crate) sheet: usize,
     /// The column a table is sorted by, and whether it goes down.

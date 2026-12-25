@@ -57,6 +57,64 @@ impl AppModel {
         self.ws_scroll_key(key, cx)
     }
 
+    /// The keys held with `Ctrl`: find, copy, all, and the tabs.
+    pub(crate) fn ws_ctrl_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let back = event.keystroke.modifiers.shift;
+        match event.keystroke.key.as_str() {
+            "tab" => return self.ws_turn_tab(!back, cx),
+            _ if back => return false,
+            "w" => {
+                let Some(key) = self.workspace_v4.current.clone() else {
+                    return false;
+                };
+                self.ws_close_tab(&key, cx);
+                return true;
+            }
+            _ if self.workspace_v4.editing.is_some() => return false,
+            "f" => return self.ws_seek_open(window, cx),
+            _ => {}
+        }
+        // A field with the keyboard keeps its own.
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("NativeTextInput"))
+        {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "c" => self.ws_copy_picked(cx),
+            "a" => self.ws_pick_all(cx),
+            _ => false,
+        }
+    }
+
+    fn ws_turn_tab(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let state = &self.workspace_v4;
+        let count = state.tabs.len();
+        let Some(at) = state
+            .tabs
+            .iter()
+            .position(|tab| Some(&tab.key) == state.current.as_ref())
+            .filter(|_| count > 1)
+        else {
+            return false;
+        };
+        let next = if forward {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        };
+        let key = state.tabs[next].key.clone();
+        self.ws_select_tab(key, cx);
+        true
+    }
+
     /// Scrolls the reading as a page does.
     fn ws_scroll_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let state = &self.workspace_v4;

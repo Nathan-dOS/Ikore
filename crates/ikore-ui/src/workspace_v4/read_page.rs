@@ -14,6 +14,7 @@ use ikore_editor::highlight::{Language, highlight};
 use ikore_editor::mermaid::{Diagram, Head, LINE_HEIGHT, ShapeKind};
 use ikore_editor::rich::{Align, Block, ListItem, Rich};
 
+use super::pick::Row;
 use super::view::star_state;
 use super::{FileKey, STAR_FLASHES, files};
 use crate::app_model::AppModel;
@@ -30,8 +31,14 @@ pub(crate) fn rich_text(
     id: SharedString,
     rich: &Rich,
     from: &FileKey,
+    row: Option<&Row<'_>>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    let spot = row.map(|row| (row.at, row.next()));
+    let marks = row
+        .zip(spot)
+        .map(|(row, (at, piece))| row.marks.over(at, piece, rich.text.len()))
+        .unwrap_or_default();
     let mut points: Vec<usize> = vec![0, rich.text.len()];
     for (range, _) in &rich.styles {
         points.extend([range.start, range.end]);
@@ -91,16 +98,23 @@ pub(crate) fn rich_text(
     } else {
         rich.text.clone()
     };
-    let styled = StyledText::new(text).with_highlights(highlights);
+    let styled = StyledText::new(text).with_highlights(super::pick::dressed(highlights, &marks));
+    let layout = styled.layout().clone();
+    let picking = |element: Div, cx: &mut Context<AppModel>| match spot {
+        Some(spot) => {
+            super::pick::pickable(element, layout, rich.text.clone(), spot, Vec::new(), cx)
+        }
+        None => element,
+    };
     if rich.links.is_empty() {
-        return styled.into_any_element();
+        return picking(div().child(styled), cx).into_any_element();
     }
     let links = rich.links.clone();
     let ranges: Vec<Range<usize>> = links.iter().map(|link| link.range.clone()).collect();
     let from = from.clone();
     let model = cx.entity().downgrade();
     let selector = id.clone();
-    div()
+    picking(div(), cx)
         .debug_selector(move || selector.to_string())
         .child(
             InteractiveText::new(id, styled).on_click(ranges, move |at, _, cx| {
@@ -129,12 +143,20 @@ fn callout_tone(kind: &str) -> (Rgba, Icon, &'static str) {
 }
 
 /// What a block needs to draw.
-struct Page<'a> {
-    doc: &'a Arc<files::Doc>,
-    model: &'a AppModel,
+pub(crate) struct Page<'a> {
+    pub(crate) doc: &'a Arc<files::Doc>,
+    pub(crate) model: &'a AppModel,
+    /// Where the block is, for the words picked and looked for. A cell of a notebook has none.
+    pub(crate) row: Option<Row<'a>>,
 }
 
-fn block(page: &Page<'_>, block: &Block, path: &str, cx: &mut Context<AppModel>) -> AnyElement {
+pub(crate) fn block(
+    page: &Page<'_>,
+    block: &Block,
+    path: &str,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let row = page.row.as_ref();
     let key = &page.doc.key;
     let id = |suffix: &str| SharedString::from(format!("ws-md:{path}:{suffix}"));
     match block {
@@ -171,14 +193,14 @@ fn block(page: &Page<'_>, block: &Block, path: &str, cx: &mut Context<AppModel>)
                 .when(*level == 2, |h| {
                     h.border_b_1().border_color(theme::border()).mb(px(10.0))
                 })
-                .child(rich_text(id("h"), text, key, cx))
+                .child(rich_text(id("h"), text, key, row, cx))
                 .into_any_element()
         }
         Block::Paragraph { text, .. } => div()
             .pb(px(10.0))
             .text_size(px(14.0))
             .line_height(px(23.0))
-            .child(rich_text(id("p"), text, key, cx))
+            .child(rich_text(id("p"), text, key, row, cx))
             .into_any_element(),
         Block::Quote { blocks, .. } => div()
             .mb(px(10.0))
@@ -248,10 +270,10 @@ fn block(page: &Page<'_>, block: &Block, path: &str, cx: &mut Context<AppModel>)
                 )
                 .into_any_element()
         }
-        Block::Code { language, code, .. } => code_block(language, code),
+        Block::Code { language, code, .. } => code_block(id("code"), language, code, row, cx),
         Block::Diagram { source, line } => match page.doc.diagrams.get(line) {
             Some(diagram) => diagram_view(page.model, key, Arc::clone(diagram), *line, cx),
-            None => code_block("mermaid", source),
+            None => code_block(id("code"), "mermaid", source, None, cx),
         },
         Block::List { start, items, .. } => div()
             .pb(px(8.0))
@@ -270,7 +292,7 @@ fn block(page: &Page<'_>, block: &Block, path: &str, cx: &mut Context<AppModel>)
             .into_any_element(),
         Block::Table {
             align, head, rows, ..
-        } => table(key, align, head, rows, path, cx),
+        } => table(key, (align, head, rows), path, row, cx),
         Block::Image { alt, source, .. } => image(page, alt, source, cx),
         Block::Badges { items, .. } => badges(path, items),
         Block::Rule { .. } => div()
@@ -378,6 +400,7 @@ fn list_item(
                             SharedString::from(format!("ws-md:{path}.{at}")),
                             text,
                             &page.doc.key,
+                            page.row.as_ref(),
                             cx,
                         ),
                         other => block(page, other, &format!("{path}.{at}"), cx),
@@ -387,12 +410,13 @@ fn list_item(
         .into_any_element()
 }
 
+type Cells<'a> = (&'a [Align], &'a [Rich], &'a [Vec<Rich>]);
+
 fn table(
     key: &FileKey,
-    align: &[Align],
-    head: &[Rich],
-    rows: &[Vec<Rich>],
+    (align, head, rows): Cells<'_>,
     path: &str,
+    page_row: Option<&Row<'_>>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let columns = head.len().max(1);
@@ -428,6 +452,7 @@ fn table(
                     SharedString::from(format!("ws-md:{path}:{row_at}:{column}")),
                     cell,
                     key,
+                    page_row,
                     cx,
                 ))
         });
@@ -483,49 +508,99 @@ pub(crate) fn kept<T: 'static>(words: (&str, &str), make: impl FnOnce() -> T) ->
     value
 }
 
-pub(crate) fn code_block(language: &str, code: &str) -> AnyElement {
+pub(crate) fn code_block(
+    id: SharedString,
+    language: &str,
+    code: &str,
+    row: Option<&Row<'_>>,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let lang = Language::of(language);
     let colors = kept((language, code), || {
         highlight(lang, code.trim_end_matches('\n'))
     });
-    let lines = code
+    let lines: Vec<AnyElement> = code
         .trim_end_matches('\n')
         .split('\n')
         .enumerate()
         .map(|(at, line)| {
-            div()
+            let spot = row.map(|row| (row.at, row.next()));
+            let marks = row
+                .zip(spot)
+                .map(|(row, (at, piece))| row.marks.over(at, piece, line.len()))
+                .unwrap_or_default();
+            let (styled, tabs) = super::read_code::marked(
+                line,
+                colors.get(at).map_or(&[][..], Vec::as_slice),
+                &marks,
+            );
+            let layout = styled.layout().clone();
+            let element = div()
                 .h(px(19.0))
+                .min_w_full()
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .child(super::read_code::colored(
-                    line,
-                    colors.get(at).map_or(&[][..], Vec::as_slice),
-                ))
-        });
-    div()
-        .id(SharedString::from(format!("ws-code-block:{}", code.len())))
-        .mb(px(12.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::bg())
-        .px(px(14.0))
-        .py(px(10.0))
-        .font_family(theme::FONT_MONO)
-        .text_size(px(12.0))
-        .text_color(theme::text())
-        .overflow_x_scroll()
-        .when(!language.is_empty(), |block| {
-            block.child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(theme::text_subtle())
-                    .pb(px(4.0))
-                    .child(language.to_owned()),
-            )
+                .child(styled);
+            match spot {
+                Some(spot) => {
+                    super::pick::pickable(element, layout, line.to_owned(), spot, tabs, cx)
+                }
+                None => element,
+            }
+            .into_any_element()
         })
-        .children(lines)
+        .collect();
+    let copied = code.trim_end_matches('\n').to_owned();
+    let selector = id.clone();
+    div()
+        .group("ws-code-block")
+        .debug_selector(move || selector.to_string())
+        .relative()
+        .mb(px(12.0))
+        .child(
+            div()
+                .id(id.clone())
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::bg())
+                .px(px(14.0))
+                .py(px(10.0))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(12.0))
+                .text_color(theme::text())
+                .overflow_x_scroll()
+                .when(!language.is_empty(), |block| {
+                    block.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme::text_subtle())
+                            .pb(px(4.0))
+                            .child(language.to_owned()),
+                    )
+                })
+                .children(lines),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(5.0))
+                .right(px(5.0))
+                .rounded(px(6.0))
+                .bg(theme::bg())
+                .occlude()
+                .invisible()
+                .group_hover("ws-code-block", |button| button.visible())
+                .child(
+                    super::view_bars::action(format!("{id}:copy"), Some(Icon::Copy), "Copy", false)
+                        .on_click(cx.listener(move |model, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+                            model.set_status_message("Copied");
+                            cx.notify();
+                        })),
+                ),
+        )
         .into_any_element()
 }
 
@@ -1053,6 +1128,49 @@ fn column(child: AnyElement) -> Div {
         .child(div().w_full().max_w(px(MEASURE)).child(child))
 }
 
+/// A block with a pencil beside it, as the pointer comes, that opens the editor on its line.
+fn editing_by(
+    element: AnyElement,
+    doc: &Arc<files::Doc>,
+    at: usize,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let line = doc.blocks[at].line();
+    if line == 0 {
+        return element;
+    }
+    div()
+        .group("ws-block")
+        .relative()
+        .child(element)
+        .child(
+            div()
+                .absolute()
+                .left(px(-26.0))
+                .top(px(1.0))
+                .invisible()
+                .group_hover("ws-block", |pencil| pencil.visible())
+                .child(
+                    div()
+                        .id(("ws-edit-here", at))
+                        .debug_selector(move || format!("ws-edit-here:{at}"))
+                        .size(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(theme::surface_hover()))
+                        .tooltip(text_tooltip("Edit here"))
+                        .on_click(cx.listener(move |model, _, window, cx| {
+                            model.ws_edit_at(line - 1, window, cx);
+                        }))
+                        .child(icon(Icon::Pencil, px(11.0), theme::text_subtle())),
+                ),
+        )
+        .into_any_element()
+}
+
 pub(crate) fn page(
     model: &mut AppModel,
     doc: &Arc<files::Doc>,
@@ -1061,6 +1179,7 @@ pub(crate) fn page(
     let count = doc.blocks.len();
     let state = page_list(model, doc, count);
     let drawn = Arc::clone(doc);
+    let marks = model.ws_marks(&doc.key);
     div()
         .id("ws-page")
         .debug_selector(|| "ws-page".into())
@@ -1073,9 +1192,17 @@ pub(crate) fn page(
             list(
                 state,
                 cx.processor(move |model, at: usize, _, cx| {
-                    let page = Page { doc: &drawn, model };
+                    let page = Page {
+                        doc: &drawn,
+                        model,
+                        row: Some(Row {
+                            marks: &marks,
+                            at,
+                            piece: Default::default(),
+                        }),
+                    };
                     let element = block(&page, &drawn.blocks[at], &at.to_string(), cx);
-                    column(element)
+                    column(editing_by(element, &drawn, at, cx))
                         .when(at == 0, |c| c.pt(px(20.0)))
                         .when(at + 1 == drawn.blocks.len(), |c| c.pb(px(48.0)))
                         .into_any_element()
@@ -1437,6 +1564,7 @@ pub(crate) fn note(
     let count = doc.blocks.len() + 1;
     let state = page_list(model, doc, count);
     let drawn = Arc::clone(doc);
+    let marks = model.ws_marks(&doc.key);
     div()
         .id("ws-note")
         .debug_selector(|| "ws-note".into())
@@ -1453,22 +1581,27 @@ pub(crate) fn note(
                         note_head(model, &drawn, cx)
                     } else {
                         let each = &drawn.blocks[at - 1];
+                        let page = Page {
+                            doc: &drawn,
+                            model,
+                            row: Some(Row {
+                                marks: &marks,
+                                at: at - 1,
+                                piece: Default::default(),
+                            }),
+                        };
                         match each {
                             Block::FrontMatter(_) => div().into_any_element(),
                             Block::Heading { level: 1, .. } => div().into_any_element(),
                             Block::Callout { kind, line, .. } if kind == "star" => {
                                 match drawn.stars.iter().find(|star| star.line == *line) {
                                     Some(star) => star_card(model, &drawn, star, cx),
-                                    None => block(
-                                        &Page { doc: &drawn, model },
-                                        each,
-                                        &at.to_string(),
-                                        cx,
-                                    ),
+                                    None => block(&page, each, &at.to_string(), cx),
                                 }
                             }
                             other => {
-                                block(&Page { doc: &drawn, model }, other, &at.to_string(), cx)
+                                let element = block(&page, other, &at.to_string(), cx);
+                                editing_by(element, &drawn, at - 1, cx)
                             }
                         }
                     };

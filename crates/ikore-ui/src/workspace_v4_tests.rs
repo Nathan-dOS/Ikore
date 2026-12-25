@@ -871,6 +871,9 @@ fn tabs_are_alike_and_close_under_a_still_pointer(cx: &mut TestAppContext) {
     assert_eq!(tab_name("canvas-zoom.md"), ("canvas-zoom", ".md"));
     assert_eq!(tab_name(".env"), (".env", ""));
     assert_eq!(tab_name("LICENSE"), ("LICENSE", ""));
+    let cut = |name: &str| crate::workspace_v4::view::cut_name(name, 100.0, |_| 10.0);
+    assert_eq!(cut("lanes.rs"), "lanes.rs");
+    assert_eq!(cut("presentation-v4.pptx"), "pres….pptx");
 }
 
 /// The tasks of the read me, by where each `[ ]` is, and whether it is done.
@@ -1068,6 +1071,134 @@ fn a_diagram_is_looked_at_closely(cx: &mut TestAppContext) {
     assert!((now.1 - from.1 - 40.0).abs() < 1.0 && (now.2 - from.2 - 25.0).abs() < 1.0);
     model.update_in(visual, |m, window, cx| assert!(m.ws_escape(window, cx)));
     model.read_with(visual, |m, _| assert_eq!(m.workspace_v4.stage, None));
+}
+
+/// Words are picked with the pointer in code and in a page, found with `Ctrl+F`, and copied.
+#[gpui::test]
+fn words_are_picked_found_and_copied(cx: &mut TestAppContext) {
+    use crate::workspace_v4::pick::{Picked, Spot};
+    let (model, visual) = open(cx, Shot::Code);
+    let key = FileKey::project(CAMERA);
+    let spot = |row, piece, at| Spot { row, piece, at };
+    model.update(visual, |m, _| {
+        m.workspace_v4.picked = Some(Picked {
+            key: key.clone(),
+            from: spot(5, 0, 4),
+            to: spot(3, 0, 4),
+        });
+    });
+    assert_eq!(
+        model
+            .read_with(visual, |m, _| m.ws_picked_text())
+            .as_deref(),
+        Some("gpui::{point, Pixels, Point};\n\nuse ")
+    );
+    // By hand: a double click takes the word, and `Ctrl+C` copies it.
+    let row = visual.debug_bounds("ws-source").expect("the code");
+    let place = point(row.left() + px(90.0), row.top() + px(6.0 + 20.0 * 3.5));
+    for count in 1..=2 {
+        visual.simulate_event(gpui::MouseDownEvent {
+            position: place,
+            button: gpui::MouseButton::Left,
+            click_count: count,
+            modifiers: Modifiers::default(),
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            position: place,
+            button: gpui::MouseButton::Left,
+            click_count: count,
+            modifiers: Modifiers::default(),
+        });
+    }
+    visual.run_until_parked();
+    let word = model
+        .read_with(visual, |m, _| m.ws_picked_text())
+        .expect("a word");
+    assert!(["use", "gpui"].contains(&word.as_str()), "{word}");
+    model.update_in(visual, |m, _, cx| assert!(m.ws_copy_picked(cx)));
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|item| item.text()),
+        Some(word)
+    );
+    // Find, in the code and then in a page.
+    model.update_in(visual, |m, window, cx| {
+        m.workspace_v4.picked = None;
+        assert!(m.ws_seek_open(window, cx));
+    });
+    visual.run_until_parked();
+    assert!(there(visual, "ws-seek-line"));
+    let seek = |visual: &mut VisualTestContext, words: &str| {
+        let input = model.read_with(visual, |m, _| {
+            m.workspace_v4.seek.as_ref().expect("open").input.clone()
+        });
+        input.update(visual, |input, cx| input.set_value(words, cx));
+        visual.run_until_parked();
+        model.read_with(visual, |m, _| {
+            let seek = m.workspace_v4.seek.as_ref().expect("open");
+            (seek.found.len(), seek.at)
+        })
+    };
+    let (many, _) = seek(visual, "ZOOM");
+    assert!(many > 5, "{many}");
+    model.update(visual, |m, cx| {
+        let before = m.workspace_v4.seek.as_ref().expect("open").at;
+        m.ws_seek_step(false, cx);
+        m.ws_seek_step(true, cx);
+        assert_eq!(m.workspace_v4.seek.as_ref().expect("open").at, before);
+    });
+    open_path(&model, visual, "README.md");
+    assert!(seek(visual, "canvas").0 >= 3, "the words of the page");
+    // All of the page, as it was written: cells by tabs, blocks apart.
+    let all = model.update(visual, |m, cx| {
+        assert!(m.ws_pick_all(cx));
+        m.ws_picked_text().expect("the page")
+    });
+    assert!(all.starts_with("Ikore\n\nIkore is a native"), "{all}");
+    assert!(all.contains("Canvas\tthe canvas guide\n"), "{all}");
+    model.update_in(visual, |m, window, cx| {
+        assert!(m.ws_escape(window, cx));
+        assert!(m.workspace_v4.seek.is_none());
+    });
+    // A table has a filter of its own.
+    open_path(&model, visual, "bench/frame-times.csv");
+    model.update_in(visual, |m, window, cx| {
+        assert!(m.ws_seek_open(window, cx));
+        assert!(m.workspace_v4.seek.is_none());
+    });
+}
+
+/// The editor opens where it was being read.
+#[gpui::test]
+fn editing_begins_where_it_was_read(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let line = model.update_in(visual, |m, window, cx| {
+        let doc = m.workspace_v4.doc().cloned().expect("the page");
+        let line = doc.blocks[doc.blocks.len() - 1].line() - 1;
+        m.ws_edit_at(line, window, cx);
+        line
+    });
+    visual.run_until_parked();
+    let caret = model.read_with(visual, |m, cx| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        editing.editor.read(cx).buffer.selection().head
+    });
+    assert_eq!((caret.line, caret.column), (line, 0));
+}
+
+/// A table is sorted by the column that is clicked: up, down, and as it was written.
+#[gpui::test]
+fn a_table_is_sorted_by_its_columns(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Sheets);
+    let sort = |visual: &mut VisualTestContext| {
+        click(visual, "ws-column:2");
+        model.read_with(visual, |m, _| m.workspace_v4.table_sort)
+    };
+    assert_eq!(sort(visual), Some((2, false)));
+    assert_eq!(sort(visual), Some((2, true)));
+    assert_eq!(sort(visual), None);
+    click(visual, "ws-sheet:1");
+    assert_eq!(model.read_with(visual, |m, _| m.workspace_v4.sheet), 1);
 }
 
 /// Every capture opens without a panic.

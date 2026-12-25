@@ -30,6 +30,7 @@ pub(crate) fn workspace_screen(
     model.ws_edit_broken_note(window, cx);
     // Told again by the picture drawn in this frame.
     model.workspace_v4.looking.replace(None);
+    model.ws_seek_refresh();
     track_highlight_order(&mut model.workspace_v4);
     fit_highlight(&mut model.workspace_v4);
     let body = div()
@@ -1136,6 +1137,7 @@ fn center(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>)
         .child(tabs(model, cx))
         .child(super::view_bars::path_bar(model, &key, cx))
         .children(super::view_bars::banners(model, &key, cx))
+        .children(super::pick::seek_line(model, cx))
         .child(entering(model, body))
         .children(flying_chip(model, &key))
         .into_any_element()
@@ -1273,6 +1275,52 @@ pub(crate) fn tab_name(name: &str) -> (&str, &str) {
     }
 }
 
+/// The name of a tab in `room` pixels: cut in its middle when it is long, so the type is always
+/// there, right after the cut. Measured once for each name.
+fn tab_words(name: &str, room: f32, cx: &gpui::App) -> SharedString {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CUT: RefCell<HashMap<(String, u32), SharedString>> = RefCell::default();
+    }
+    let asked = (name.to_owned(), room as u32);
+    if let Some(cut) = CUT.with_borrow(|cut| cut.get(&asked).cloned()) {
+        return cut;
+    }
+    let system = cx.text_system();
+    let font = system.resolve_font(&gpui::font(theme::FONT_UI));
+    let wide = |c: char| {
+        system
+            .advance(font, px(12.5), c)
+            .map_or(7.0, |advance| f32::from(advance.width))
+    };
+    let cut = SharedString::from(cut_name(name, room, wide));
+    CUT.with_borrow_mut(|kept| {
+        if kept.len() > 500 {
+            kept.clear();
+        }
+        kept.insert(asked, cut.clone());
+    });
+    cut
+}
+
+pub(crate) fn cut_name(name: &str, room: f32, wide: impl Fn(char) -> f32) -> String {
+    let measure = |text: &str| text.chars().map(&wide).sum::<f32>();
+    if measure(name) <= room {
+        return name.to_owned();
+    }
+    let (stem, kind) = tab_name(name);
+    let mut left = room - measure(kind) - wide('…');
+    let kept: String = stem
+        .chars()
+        .take_while(|&c| {
+            left -= wide(c);
+            left >= 0.0
+        })
+        .collect();
+    format!("{}…{kind}", kept.trim_end())
+}
+
 fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
     let tabs: Vec<AnyElement> = state
@@ -1291,6 +1339,13 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             let dirty = state.editing.as_ref().is_some_and(|editing| {
                 editing.key == tab.key && editing.editor.read(cx).buffer.text() != editing.original
             });
+            let sound = super::media::tab_mark(model, &tab.key, cx);
+            // What is left between the icon and the close button.
+            let room = super::TAB_WIDTH
+                - 62.0
+                - if held { 16.0 } else { 0.0 }
+                - if dirty { 12.0 } else { 0.0 }
+                - if sound.is_some() { 18.0 } else { 0.0 };
             let id = SharedString::from(format!("ws-tab:{}", tab.key.id()));
             let selector = id.clone();
             let close_key = tab.key.clone();
@@ -1342,16 +1397,15 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 })
                 .tooltip(text_tooltip(tab.key.path.clone()))
                 .child(icon(glyph, px(12.0), ink))
-                .child({
-                    let (stem, kind) = tab_name(tab.key.name());
+                .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .child(div().min_w_0().truncate().child(stem.to_owned()))
-                        .child(div().flex_shrink_0().child(kind.to_owned()))
-                })
-                .children(super::media::tab_mark(model, &tab.key, cx))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(tab_words(tab.key.name(), room, cx)),
+                )
+                .children(sound)
                 .when(held, |t| {
                     t.child(icon(Icon::Lock, px(10.0), theme::success()))
                 })

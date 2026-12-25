@@ -758,35 +758,18 @@ pub(crate) fn notebook(
         let kind = cell.get("cell_type").and_then(Value::text).unwrap_or("raw");
         let source = joined(cell.get("source"));
         if kind == "markdown" {
-            for (part, block) in parsed(&source).iter().cloned().enumerate() {
-                use ikore_editor::rich::Block;
-                content.push(match block {
-                    Block::Heading { level, text, .. } => div()
-                        .pt(px(8.0))
-                        .text_size(px(if level == 1 { 20.0 } else { 15.0 }))
-                        .font_weight(FontWeight::BOLD)
-                        .child(super::read_page::rich_text(
-                            SharedString::from(format!("ws-nb:{at}:{part}")),
-                            &text,
-                            &doc.key,
-                            cx,
-                        ))
-                        .into_any_element(),
-                    Block::Paragraph { text, .. } => div()
-                        .text_size(px(14.0))
-                        .line_height(px(22.0))
-                        .child(super::read_page::rich_text(
-                            SharedString::from(format!("ws-nb:{at}:{part}")),
-                            &text,
-                            &doc.key,
-                            cx,
-                        ))
-                        .into_any_element(),
-                    Block::Code { language, code, .. } => {
-                        super::read_page::code_block(&language, &code)
-                    }
-                    _ => Empty.into_any_element(),
-                });
+            let page = super::read_page::Page {
+                doc,
+                model,
+                row: None,
+            };
+            for (part, block) in parsed(&source).iter().enumerate() {
+                content.push(super::read_page::block(
+                    &page,
+                    block,
+                    &format!("nb:{at}:{part}"),
+                    cx,
+                ));
             }
             continue;
         }
@@ -809,15 +792,44 @@ pub(crate) fn notebook(
                         .pt(px(10.0))
                         .child(format!("[{count}]")),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(super::read_page::code_block("python", &source)),
-                )
+                .child(div().flex_1().min_w_0().child(super::read_page::code_block(
+                    SharedString::from(format!("ws-nb-code:{at}")),
+                    "python",
+                    &source,
+                    None,
+                    cx,
+                )))
                 .into_any_element(),
         );
-        for output in cell.get("outputs").map(Value::items).unwrap_or_default() {
+        for (shown, output) in cell
+            .get("outputs")
+            .map(Value::items)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let drawn = output
+                .get("data")
+                .and_then(|data| data.get("image/png").or_else(|| data.get("image/jpeg")))
+                .map(|data| joined(Some(data)));
+            if let Some(drawn) = drawn {
+                let picture = super::read_page::kept(("notebook-image", &drawn), || {
+                    ikore_editor::data::from_base64(&drawn).map(|bytes| files::picture(&bytes))
+                });
+                if let Some((Some(picture), pixels)) = picture.as_ref() {
+                    let (w, _) = pixels.unwrap_or((640, 400));
+                    let scale = (640.0 / w.max(1) as f32).min(1.0);
+                    content.push(
+                        div()
+                            .debug_selector(move || format!("ws-cell-image:{at}:{shown}"))
+                            .ml(px(52.0))
+                            .mb(px(10.0))
+                            .child(picture_box(Arc::clone(picture), *pixels, scale))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+            }
             let text = joined(output.get("text"));
             let text = if text.is_empty() {
                 joined(output.get("data").and_then(|data| data.get("text/plain")))

@@ -139,6 +139,8 @@ impl AppModel {
         state.read_errors.clear();
         state.revealed.clear();
         state.lenses.clear();
+        state.picked = None;
+        state.seek = None;
         state.stage = None;
         state.looking.replace(None);
         state.ticking.clear();
@@ -524,8 +526,12 @@ impl AppModel {
         {
             return input.clone();
         }
+        let words = match files::kind_of(key, b"") {
+            files::Kind::Csv | files::Kind::Workbook | files::Kind::Database => "Filter rows",
+            _ => "Filter keys and values",
+        };
         let input = gpui::AppContext::new(cx, |cx| {
-            crate::text_input::NativeTextInput::new("Filter keys and values", cx).compact()
+            crate::text_input::NativeTextInput::new(words, cx).compact()
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         self.workspace_v4.data_filter = Some((key.clone(), input.clone()));
@@ -564,6 +570,7 @@ impl AppModel {
             state.symbol_menu = false;
             state.selected_star = None;
             state.stage = None;
+            state.picked = None;
             state.sheet = 0;
             state.table_sort = None;
             state.swipe = 0.5;
@@ -2011,6 +2018,14 @@ impl AppModel {
             self.ws_clear_search(cx);
         } else if state.stage.is_some() {
             state.stage = None;
+        } else if state.seek.is_some() {
+            state.seek = None;
+        } else if state
+            .picked
+            .as_ref()
+            .is_some_and(|picked| picked.from != picked.to)
+        {
+            state.picked = None;
         } else if state.diff.is_some() {
             state.diff = None;
         } else if state

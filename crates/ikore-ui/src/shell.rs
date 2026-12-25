@@ -497,6 +497,17 @@ impl Render for AppModel {
                     cx.stop_propagation();
                     return;
                 }
+                if model.active_view() == AppView::Workspace
+                    && event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && !model.command_palette.open
+                    && !model.settings_modal.open
+                    && model.ws_ctrl_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 // `g` + letter navigation chords (only when no modifiers, no modal/palette open,
                 // and focus is not inside a text input / editor).
                 if event.keystroke.modifiers.modified()
