@@ -470,7 +470,13 @@ impl AppCore {
         let Ok(git) = sky.shared_git_runner() else {
             return GitStanding::default();
         };
-        if git_output(git, root, &["rev-parse", "--is-inside-work-tree"]).is_none() {
+        // A run that did not start or timed out is asked once more: a repository under load must
+        // not read as a plain folder.
+        let probe = || git.run(root, &["rev-parse", "--is-inside-work-tree"], None, true);
+        if !probe()
+            .or_else(|_| probe())
+            .is_ok_and(|answer| answer.success)
+        {
             return GitStanding::default();
         }
         let branch = read_git_head_branch_fast(root);

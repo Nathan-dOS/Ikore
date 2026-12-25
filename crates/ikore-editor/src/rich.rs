@@ -112,6 +112,12 @@ pub enum Block {
         source: String,
         line: usize,
     },
+    /// Pictures from the web that follow each other: named, never fetched.
+    Badges {
+        /// Their words and addresses.
+        items: Vec<(String, String)>,
+        line: usize,
+    },
     Rule {
         line: usize,
     },
@@ -130,6 +136,7 @@ impl Block {
             | Self::List { line, .. }
             | Self::Table { line, .. }
             | Self::Image { line, .. }
+            | Self::Badges { line, .. }
             | Self::Rule { line } => *line,
         }
     }
@@ -564,11 +571,19 @@ fn push_paragraph(
     if !text.is_empty() {
         blocks.push(Block::Paragraph { text, line });
     }
-    blocks.extend(
-        images
-            .into_iter()
-            .map(|(alt, source, line)| Block::Image { alt, source, line }),
-    );
+    for (alt, source, line) in images {
+        if source.starts_with("https://") || source.starts_with("http://") {
+            match blocks.last_mut() {
+                Some(Block::Badges { items, .. }) => items.push((alt, source)),
+                _ => blocks.push(Block::Badges {
+                    items: vec![(alt, source)],
+                    line,
+                }),
+            }
+        } else {
+            blocks.push(Block::Image { alt, source, line });
+        }
+    }
 }
 
 fn quote_or_callout(
@@ -667,6 +682,20 @@ fn front_matter(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_pictures_of_a_paragraph_become_one_row_of_badges() {
+        let blocks = parse_rich(
+            "[![License](https://img.shields.io/a)](LICENSE)\n![Rust](http://img.shields.io/b)\n![A shot](assets/shot.png)\n",
+        );
+        let Block::Badges { items, line: 1 } = &blocks[0] else {
+            panic!("{blocks:?}");
+        };
+        let alts: Vec<_> = items.iter().map(|(alt, _)| alt.as_str()).collect();
+        assert_eq!(alts, ["License", "Rust"]);
+        assert!(matches!(&blocks[1], Block::Image { source, .. } if source == "assets/shot.png"));
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+    }
 
     #[test]
     fn a_page_keeps_its_callouts_tasks_tables_images_and_diagrams() {

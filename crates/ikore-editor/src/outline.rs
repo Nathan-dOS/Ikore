@@ -27,6 +27,16 @@ pub struct Symbol {
     pub depth: usize,
 }
 
+impl Symbol {
+    /// The words of an outline: an `impl` block says so, apart from the type it holds.
+    pub fn label(&self) -> String {
+        match self.kind {
+            SymbolKind::Impl => format!("impl {}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
 pub fn outline(language: Language, text: &str) -> Vec<Symbol> {
     match language {
         Language::Rust => braces(language, text),

@@ -1,0 +1,486 @@
+//! The Workspace in a window: every reading, what it refuses, the search and the live lines.
+
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
+    size,
+};
+
+use crate::app_model::{AppModel, AppView};
+use crate::workspace_v4::demo::{CAMERA, LANES, ZOOM_NOTE};
+use crate::workspace_v4::shots::Shot;
+use crate::workspace_v4::{FileKey, Group, PanelTab, ROW_HEIGHT};
+
+fn open(cx: &mut TestAppContext, shot: Shot) -> (Entity<AppModel>, &mut VisualTestContext) {
+    cx.update(crate::shell::register_navigation_keybindings);
+    cx.update(crate::text_input::register_text_input_keybindings);
+    let (model, visual) = cx.add_window_view(|_, cx| {
+        let mut model = AppModel::new_for_test(cx);
+        crate::visual_qa::seed_offline_shell_fixture(&mut model, cx);
+        model.set_context_rail_collapsed(false, cx);
+        model.open_workspace_shot(shot, cx);
+        model
+    });
+    visual.simulate_resize(size(px(1440.0), px(900.0)));
+    visual.run_until_parked();
+    model.update_in(visual, |model, window, cx| {
+        assert!(
+            model.place_workspace_shot(shot, window, cx),
+            "{} could not be placed",
+            shot.id()
+        );
+    });
+    visual.run_until_parked();
+    (model, visual)
+}
+
+fn leak(selector: impl Into<String>) -> &'static str {
+    Box::leak(selector.into().into_boxed_str())
+}
+
+fn there(visual: &mut VisualTestContext, selector: impl Into<String>) -> bool {
+    visual.debug_bounds(leak(selector)).is_some()
+}
+
+fn click(visual: &mut VisualTestContext, selector: impl Into<String>) {
+    let selector = leak(selector);
+    let place = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not on screen"));
+    visual.simulate_click(place.center(), Modifiers::default());
+    visual.run_until_parked();
+}
+
+fn current(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> Option<String> {
+    model.read_with(visual, |m, _| {
+        m.workspace_v4.current.as_ref().map(FileKey::id)
+    })
+}
+
+fn open_path(model: &Entity<AppModel>, visual: &mut VisualTestContext, path: &str) {
+    let path = path.to_owned();
+    model.update(visual, |m, cx| m.ws_show(path, None, cx));
+    visual.run_until_parked();
+}
+
+/// The demonstration has a reading of its own for every type (`N210`).
+#[gpui::test]
+fn every_type_is_read_its_own_way(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    for (path, selector) in [
+        ("README.md", "ws-page"),
+        (ZOOM_NOTE, "ws-note"),
+        (CAMERA, "ws-source"),
+        (".github/workflows/ci.yml", "ws-data-tree"),
+        ("docs/api/github-checks.yaml", "ws-openapi"),
+        ("docs/schemas/test-plan.schema.json", "ws-schema"),
+        ("bench/frame-times.csv", "ws-table"),
+        (".env", "ws-env"),
+        ("notebooks/frame-budget.ipynb", "ws-notebook"),
+        (
+            ".ikore/drawings/architecture.ikore-canvas.json",
+            "ws-drawing",
+        ),
+        ("assets/screens/canvas-zoom.png", "ws-picture"),
+        ("assets/brand/logo.svg", "ws-svg"),
+        ("captures/vidro-2026-12-03.zip", "ws-archive"),
+        ("docs/manual.pdf", "ws-card"),
+        ("target/debug/ikore.exe", "ws-card"),
+        ("logs/ikore-2026-12-03.log", "ws-log"),
+        ("docs/preview/index.html", "ws-source"),
+    ] {
+        open_path(&model, visual, path);
+        assert_eq!(current(&model, visual).as_deref(), Some(path));
+        assert!(there(visual, selector), "{path} is read as {selector}");
+    }
+}
+
+/// Secrets stay hidden until asked, one at a time, and `#` never prints them (`N210`).
+#[gpui::test]
+fn environment_values_stay_hidden(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Env);
+    assert!(there(visual, "ws-env:ANTHROPIC_API_KEY"));
+    assert!(!there(visual, "ws-source"), "never as raw text");
+    assert!(!there(visual, "ws-mode:Source"), "no source tab");
+    click(visual, "ws-env-show:3");
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.revealed.clone()),
+        [3].into()
+    );
+    click(visual, "ws-env-show:4");
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.revealed.clone()),
+        [4].into()
+    );
+    // Leaving the file hides them again.
+    open_path(&model, visual, "README.md");
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.revealed.is_empty()));
+    let search = model.update(visual, |m, cx| m.ws_search_input(cx));
+    search.update(visual, |input, cx| input.set_value("#sk-ant", cx));
+    visual.run_until_parked();
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    visual.run_until_parked();
+    assert!(model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .search_hits
+            .iter()
+            .all(|hit| hit.key.path != ".env")
+    }),);
+}
+
+/// One field finds files, symbols, text and lines (`R57`).
+#[gpui::test]
+fn the_top_line_finds_files_symbols_text_and_lines(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let search = model.update(visual, |m, cx| m.ws_search_input(cx));
+    let typed = |visual: &mut VisualTestContext, text: &str| {
+        let text = text.to_owned();
+        search.update(visual, |input, cx| input.set_value(text, cx));
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        visual.run_until_parked();
+    };
+    typed(visual, "camera");
+    assert!(there(visual, "ws-results"));
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.search_hits[0]
+            .key
+            .path
+            .clone()),
+        CAMERA
+    );
+    click(visual, "ws-hit:0");
+    assert_eq!(current(&model, visual).as_deref(), Some(CAMERA));
+    assert!(
+        !model.read_with(visual, |m, _| m.workspace_v4.search_open),
+        "picking closes the list"
+    );
+    typed(visual, "@zoom_to");
+    let hit = model.read_with(visual, |m, _| m.workspace_v4.search_hits[0].clone());
+    assert_eq!(
+        (hit.key.path.as_str(), hit.title.as_str()),
+        (CAMERA, "zoom_to")
+    );
+    typed(visual, "#replay cursor");
+    assert!(
+        model.read_with(visual, |m, _| m.workspace_v4.search_hits.iter().any(
+            |hit| hit.line.is_some() && hit.title.to_lowercase().contains("replay cursor")
+        ))
+    );
+    typed(visual, ":20");
+    let hit = model.read_with(visual, |m, _| m.workspace_v4.search_hits[0].clone());
+    assert_eq!(hit.line, Some(20));
+}
+
+/// Tabs open as previews from the tree and stay when pinned (`R46`).
+#[gpui::test]
+fn a_preview_tab_gives_way_and_a_pinned_one_stays(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let tabs = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, _| {
+            m.workspace_v4
+                .tabs
+                .iter()
+                .map(|tab| (tab.key.name().to_owned(), tab.preview))
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = tabs(visual).len();
+    model.update(visual, |m, cx| {
+        m.ws_reveal(&FileKey::project("rust-toolchain.toml"), cx);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    click(visual, "ws-file:Cargo.toml");
+    assert_eq!(tabs(visual).len(), before + 1);
+    click(visual, "ws-file:.gitignore");
+    let after = tabs(visual);
+    assert_eq!(after.len(), before + 1, "the preview gave way: {after:?}");
+    assert!(
+        after
+            .iter()
+            .any(|(name, preview)| name == ".gitignore" && *preview)
+    );
+    model.update(visual, |m, cx| {
+        m.ws_pin(&FileKey::project(".gitignore"), cx)
+    });
+    click(visual, "ws-file:rust-toolchain.toml");
+    assert_eq!(tabs(visual).len(), before + 2);
+    model.update(visual, |m, cx| {
+        m.ws_close_tab(&FileKey::project("rust-toolchain.toml"), cx)
+    });
+    visual.run_until_parked();
+    assert_eq!(tabs(visual).len(), before + 1);
+    assert_ne!(
+        current(&model, visual).as_deref(),
+        Some("rust-toolchain.toml")
+    );
+}
+
+/// Another branch is read only, marked, and left with one click (`N187`, `R54`).
+#[gpui::test]
+fn another_branch_is_read_without_leaving_yours(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Branch);
+    assert!(there(visual, "ws-notice:branch"));
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.branch_name()),
+        Some("main".into())
+    );
+    let text = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, _| {
+            m.workspace_v4.doc().unwrap().text.to_string()
+        })
+    };
+    assert!(text(visual).contains("700.0"), "the branch's content");
+    click(visual, "ws-edit");
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.editing.is_none()));
+    click(visual, "ws-diff");
+    assert!(there(visual, "ws-diff-view"));
+    click(visual, "ws-leave-branch");
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.view_branch.is_none()));
+    assert!(text(visual).contains("900.0"), "back to yours");
+}
+
+/// A file an agent holds opens read only, its lines arrive, and scrolling stops the follow
+/// (`N51`, `R47`).
+#[gpui::test]
+fn a_held_file_is_read_only_and_follows_until_you_scroll(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Live);
+    assert!(there(visual, "ws-notice:held"));
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.follow));
+    click(visual, "ws-edit");
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.editing.is_none()));
+    let lines = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, _| m.workspace_v4.doc().unwrap().line_count())
+    };
+    let before = lines(visual);
+    model.update(visual, |m, cx| m.ws_tick(cx));
+    visual.run_until_parked();
+    assert!(lines(visual) > before, "a line arrived");
+    assert!(model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .arrived
+            .as_ref()
+            .is_some_and(|arrived| arrived.key.path == LANES && !arrived.lines.is_empty())
+    }));
+    let code = visual.debug_bounds("ws-source").unwrap();
+    visual.simulate_event(ScrollWheelEvent {
+        position: code.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(80.0))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(!model.read_with(visual, |m, _| m.workspace_v4.follow));
+}
+
+/// A note that breaks the language is not written, and says where (`R50`, `ADR-013`).
+#[gpui::test]
+fn a_note_in_another_language_is_refused(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Refused);
+    visual.run_until_parked();
+    assert!(there(visual, "ws-problems"));
+    assert!(
+        model.read_with(visual, |m, _| m.workspace_v4.editing.is_some()),
+        "still editing"
+    );
+    let problems = model.read_with(visual, |m, _| {
+        m.workspace_v4.editing.as_ref().unwrap().problems.clone()
+    });
+    assert!(
+        problems.iter().any(|problem| problem.line.is_some()),
+        "{problems:?}"
+    );
+    click(visual, "ws-discard");
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.editing.is_none()));
+}
+
+/// Text typed while an agent took the file is kept and joined later (`R49`).
+#[gpui::test]
+fn a_draft_is_kept_and_joined_with_the_new_version(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    open_path(&model, visual, "docs/canvas-guide.md");
+    click(visual, "ws-edit");
+    let editor = model.read_with(visual, |m, _| {
+        m.workspace_v4.editing.as_ref().unwrap().editor.clone()
+    });
+    let mine = editor
+        .read_with(visual, |editor, _| editor.buffer.text().to_string())
+        .replace("# The canvas guide", "# The canvas guide, mine");
+    editor.update(visual, |editor, cx| editor.reset_plain_text(mine, cx));
+    model.update_in(visual, |m, window, cx| m.ws_keep_draft(window, cx));
+    visual.run_until_parked();
+    // The new version adds a line at the end.
+    model.update(visual, |m, cx| {
+        let key = FileKey::project("docs/canvas-guide.md");
+        let doc = m.workspace_v4.docs.get(&key).unwrap();
+        let next = format!("{}\nThe agent's line.\n", doc.text.trim_end());
+        let file = ikore_core::workspace_reading::ProjectFile {
+            size: next.len() as u64,
+            modified_ms: 0,
+            revision: "agent".into(),
+            bytes: next.into_bytes(),
+        };
+        let doc = crate::workspace_v4::files::read(key, file);
+        m.ws_take(doc, cx);
+    });
+    visual.run_until_parked();
+    click(visual, "ws-edit");
+    let joined = model.read_with(visual, |m, cx| {
+        m.workspace_v4
+            .editing
+            .as_ref()
+            .unwrap()
+            .editor
+            .read(cx)
+            .buffer
+            .text()
+            .to_string()
+    });
+    assert!(joined.contains("# The canvas guide, mine"), "{joined}");
+    assert!(joined.contains("The agent's line."), "{joined}");
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.drafts.is_empty()));
+}
+
+/// The panel says who wrote the file, its commits and the Stars, and a commit opens its diff.
+#[gpui::test]
+fn the_panel_tells_the_file(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Code);
+    assert_eq!(current(&model, visual).as_deref(), Some(CAMERA));
+    click(visual, "ws-panel:agents");
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.panel_tab),
+        PanelTab::Agents
+    );
+    click(visual, "ws-panel:structure");
+    assert!(there(visual, "ws-outline:zoom_to"));
+    click(visual, "ws-panel:history");
+    assert!(there(visual, "ws-commit:c4d8e01"));
+    click(visual, "ws-commit:c4d8e01");
+    assert!(there(visual, "ws-diff-view"));
+    click(visual, "ws-close-diff");
+    assert!(there(visual, "ws-source"));
+}
+
+/// What changed without a commit reads as one view, binaries only named (`R55`).
+#[gpui::test]
+fn the_changes_read_together(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    // The group is under the others in the box: close those first.
+    model.update(visual, |m, cx| {
+        for group in [Group::Now, Group::MostUsed, Group::ByAgent] {
+            m.ws_toggle_group(group, cx);
+        }
+    });
+    visual.run_until_parked();
+    click(visual, "ws-view-together");
+    assert_eq!(current(&model, visual).as_deref(), Some("@changes"));
+    assert!(there(visual, format!("ws-diff-head:{LANES}")));
+}
+
+/// Links of a page and of a Star's Coordinate lead there, and back returns (`5.3`).
+#[gpui::test]
+fn links_and_coordinates_lead_and_back_returns(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Note);
+    click(visual, "ws-coordinate:star_01JE0QR8F1J4N7Q0T3X6A9D2G5:0");
+    assert_eq!(current(&model, visual).as_deref(), Some(CAMERA));
+    assert!(model.read_with(visual, |m, _| {
+        m.workspace_v4
+            .target
+            .as_ref()
+            .is_some_and(|target| target.line > 30)
+    }));
+    click(visual, "ws-back");
+    assert_eq!(current(&model, visual).as_deref(), Some(ZOOM_NOTE));
+}
+
+/// A project that cannot be listed says why and offers to try again.
+#[gpui::test]
+fn a_project_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Error);
+    assert!(there(visual, "ws-unread"));
+    assert!(there(visual, "ws-retry"));
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.error.is_some()));
+}
+
+/// A file that appears above the rows in sight does not move them (`steady.rs`).
+#[gpui::test]
+fn a_new_file_above_leaves_the_tree_where_it_is(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Many);
+    let handle = model.read_with(visual, |m, _| {
+        m.workspace_v4.tree_scroll.0.borrow().base_handle.clone()
+    });
+    model.update(visual, |_, cx| {
+        handle.set_offset(gpui::point(gpui::px(0.0), gpui::px(-10.0 * ROW_HEIGHT)));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let top = model.read_with(visual, |m, _| m.workspace_v4.rows[10].clone());
+    model.update(visual, |m, cx| {
+        let mut entries = (*m.workspace_v4.listing.entries).clone();
+        entries.push(ikore_core::workspace_reading::ProjectEntry {
+            path: "aaa/new.md".into(),
+            folder: false,
+            ignored: false,
+        });
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        m.workspace_v4.listing.entries = std::sync::Arc::new(entries);
+        m.workspace_v4.rows_stale = true;
+        m.ws_rows(cx);
+        cx.notify();
+    });
+    let down = -f32::from(handle.offset().y);
+    assert_eq!(down, 11.0 * ROW_HEIGHT);
+    assert_eq!(
+        model.read_with(visual, |m, _| m.workspace_v4.rows[11].clone()),
+        top
+    );
+}
+
+/// While writing, the status line says where the caret is.
+#[gpui::test]
+fn editing_shows_where_the_caret_is(cx: &mut TestAppContext) {
+    let (_, visual) = open(cx, Shot::Demo);
+    assert!(!there(visual, "status-ws-caret"));
+    click(visual, "ws-edit");
+    assert!(there(visual, "status-ws-caret"));
+}
+
+/// Every capture opens without a panic.
+#[gpui::test]
+fn every_capture_opens(cx: &mut TestAppContext) {
+    for shot in Shot::all() {
+        let (model, visual) = open(cx, shot);
+        assert_eq!(
+            model.read_with(visual, |m, _| m.active_view()),
+            AppView::Workspace
+        );
+        assert!(there(visual, "ws-screen"), "{}", shot.id());
+    }
+}
+
+/// A tree of 12,000 files draws only what is in view (`ADR-039`).
+#[gpui::test]
+fn twelve_thousand_files_stay_virtual(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Many);
+    let rows = model.read_with(visual, |m, _| m.workspace_v4.rows.len());
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.project_files) > 12_000);
+    assert!(rows < 200, "closed folders keep their files out: {rows}");
+    model.update(visual, |m, cx| {
+        for part in ["bench", "bench/frames", "bench/frames/part_00"] {
+            m.ws_toggle_folder(crate::workspace_v4::Root::Project, part.into(), cx);
+        }
+    });
+    visual.run_until_parked();
+    assert!(model.read_with(visual, |m, _| m.workspace_v4.rows.len()) > 500);
+    assert!(there(
+        visual,
+        "ws-file:bench/frames/part_00/frame_00000.json"
+    ));
+    assert!(!there(
+        visual,
+        "ws-file:bench/frames/part_00/frame_00499.json"
+    ));
+}
