@@ -212,7 +212,11 @@ impl AppModel {
                         model.ws_attention(cx);
                         match model.workspace_v4.current.clone() {
                             Some(key) => {
-                                model.ws_expand_to(&key, cx);
+                                if std::mem::take(&mut model.workspace_v4.reveal_pending) {
+                                    model.ws_reveal(&key, cx);
+                                } else {
+                                    model.ws_expand_to(&key, cx);
+                                }
                                 model.ws_load(key, cx);
                             }
                             None => model.ws_open_first(cx),
@@ -618,6 +622,7 @@ impl AppModel {
             if how.quiet {
                 self.ws_expand_to(&key, cx);
             } else {
+                self.workspace_v4.reveal_pending = self.workspace_v4.listing.entries.is_empty();
                 self.ws_reveal(&key, cx);
             }
         }
@@ -1221,6 +1226,8 @@ impl AppModel {
 
     /// Opens the folders above a file.
     pub(crate) fn ws_expand_to(&mut self, key: &FileKey, cx: &mut Context<Self>) {
+        // Whether a folder is open by default depends on how many files there are now.
+        self.ws_rows(cx);
         match key.root {
             Root::Project => {
                 let files = self.workspace_v4.project_files;

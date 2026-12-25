@@ -322,6 +322,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) nebula_folders: bool,
     pub(crate) tree_scroll: UniformListScrollHandle,
     pub(crate) tree_focus: usize,
+    /// A file opened before the project was listed: the tree goes to it once it is.
+    pub(crate) reveal_pending: bool,
     /// The row under the pointer, or the last one there: a change the developer did not make
     /// leaves it where it is.
     pub(crate) tree_eye: Option<tree::Row>,

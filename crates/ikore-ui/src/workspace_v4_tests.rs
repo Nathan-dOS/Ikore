@@ -574,6 +574,33 @@ fn a_data_tree_folds_all_at_once(cx: &mut TestAppContext) {
     assert_eq!(closed(visual), 0);
 }
 
+/// Arriving at a file before the project is listed still takes the tree to it.
+#[gpui::test]
+fn the_tree_goes_to_a_file_arrived_at(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Many);
+    let deep = FileKey::project("bench/frames/part_20/frame_10000.json");
+    model.update(visual, |m, cx| {
+        // As on a first visit: the files are still being listed.
+        m.workspace_v4.listing = Default::default();
+        m.workspace_v4.rows = Default::default();
+        m.workspace_v4.rows_stale = true;
+        m.ws_open(deep.clone(), Default::default(), cx);
+        m.ws_list(cx);
+    });
+    visual.run_until_parked();
+    let (row, top) = model.read_with(visual, |m, _| {
+        let state = &m.workspace_v4;
+        let at = state
+            .rows
+            .iter()
+            .position(|row| row.key() == Some(&deep))
+            .expect("the file has a row");
+        let top = -f32::from(state.tree_scroll.0.borrow().base_handle.offset().y);
+        (at as f32 * ROW_HEIGHT, top)
+    });
+    assert!(top > 0.0 && row >= top, "row {row}, top {top}");
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {
