@@ -912,7 +912,8 @@ impl ReadingBackend for DemoBackend {
         {
             return ready(Ok(Err(SaveRefusal::Held("Implementation #43".into()))));
         }
-        let revision = format!("{}-saved", content.len());
+        // The revision `read` will give these bytes, so that no one seems to have written since.
+        let revision = format!("{}-{path}", content.len());
         self.saved
             .lock()
             .unwrap_or_else(|p| p.into_inner())

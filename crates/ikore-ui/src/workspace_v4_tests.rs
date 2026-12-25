@@ -671,6 +671,17 @@ fn what_the_demonstration_saves_is_read_back(cx: &mut TestAppContext) {
         let doc = m.workspace_v4.doc().expect("read again");
         assert!(doc.text.starts_with("Kept line\n"), "{}", &doc.text[..40]);
     });
+    // Editing what was saved and reading it again is no conflict.
+    model.update_in(visual, |m, window, cx| m.ws_start_edit(window, cx));
+    model.update(visual, |m, cx| {
+        m.workspace_v4.docs.remove(&key);
+        m.ws_open(key.clone(), Default::default(), cx);
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |m, _| {
+        let editing = m.workspace_v4.editing.as_ref().expect("editing");
+        assert_eq!(editing.conflict, None);
+    });
 }
 
 /// Find goes round the matches, replace takes one and all takes the rest in one undo.
