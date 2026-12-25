@@ -327,6 +327,7 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 head
             }
             Mark::Empty { words } => div()
+                .flex_shrink_0()
                 .h(px(22.0))
                 .pl(px(28.0))
                 .flex()
@@ -377,9 +378,17 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .size_full(),
         )
         .child(title)
+        // Rows that come by themselves do not move the one looked at; the developer's own
+        // click, a file opened or a branch read, is not compared with what was there before.
         .child(crate::steady::steady(
             "ws-highlight-steady",
-            "highlight",
+            format!(
+                "highlight:{}:{}:{}",
+                state.view_branch.as_deref().unwrap_or_default(),
+                // The branch's files are listed after it is chosen.
+                state.branch_files.is_some(),
+                state.current.as_ref().map(FileKey::id).unwrap_or_default()
+            ),
             list,
         ))
         .into_any_element()
@@ -412,6 +421,7 @@ fn group_header(
     div()
         .id(id)
         .debug_selector(move || selector.to_string())
+        .flex_shrink_0()
         .h(px(if top { 28.0 } else { 22.0 }))
         .pl(px(if top { 8.0 } else { 14.0 }))
         .flex()
@@ -499,9 +509,9 @@ fn highlight_row(
     let target = key.clone();
     let id = SharedString::from(format!("ws-hl:{group:?}:{}", key.id()));
     let selector = id.clone();
+    let mark = id.clone();
     let row = div()
         .id(id)
-        .child(crate::steady::mark(selector.clone()))
         .debug_selector(move || selector.to_string())
         .h(px(36.0))
         .flex_shrink_0()
@@ -601,7 +611,7 @@ fn highlight_row(
                 .map(branch_mark),
         );
     // The box slides when what it says changes places (`5.3`).
-    match state.highlight_changed {
+    let row = match state.highlight_changed {
         Some(changed) if !reduced_motion() && changed.elapsed() < HIGHLIGHT_ENTERS => row
             .with_animation(
                 ("ws-hl-slide", at),
@@ -610,7 +620,14 @@ fn highlight_row(
             )
             .into_any_element(),
         _ => row.into_any_element(),
-    }
+    };
+    // The mark is on a frame that does not slide, or the column would chase the slide.
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(crate::steady::mark(mark))
+        .child(row)
+        .into_any_element()
 }
 
 /// How a file differs on the branch in view, as Git writes it.

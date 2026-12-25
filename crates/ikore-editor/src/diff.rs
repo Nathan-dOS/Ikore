@@ -112,6 +112,54 @@ pub fn diff_stats(input: &str, generated: &str) -> DiffStats {
     }
 }
 
+/// One line of a short unified diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MiniLine {
+    Same(String),
+    Removed(String),
+    Added(String),
+    /// Lines left out.
+    Gap,
+}
+
+/// The changed lines of `new` over `old`, each with `around` lines beside it, by the same line
+/// diff; at most `max` lines of text, the rest is a gap. Empty when no line changed.
+pub fn mini_diff(old: &str, new: &str, around: usize, max: usize) -> Vec<MiniLine> {
+    let left = split_lines(old);
+    let right = split_lines(new);
+    let edits = line_edits(&left, &right);
+    let mut keep = vec![false; edits.len()];
+    for (at, edit) in edits.iter().enumerate() {
+        if !matches!(edit, Edit::Keep(..)) {
+            let end = (at + around + 1).min(edits.len());
+            keep[at.saturating_sub(around)..end].fill(true);
+        }
+    }
+    let mut out = Vec::new();
+    if !keep.contains(&true) {
+        return out;
+    }
+    let mut shown = 0;
+    for (at, edit) in edits.iter().enumerate() {
+        if !keep[at] || shown == max {
+            if out.last() != Some(&MiniLine::Gap) {
+                out.push(MiniLine::Gap);
+            }
+            if shown == max {
+                break;
+            }
+            continue;
+        }
+        shown += 1;
+        out.push(match *edit {
+            Edit::Keep(_, right_at) => MiniLine::Same(right[right_at].to_owned()),
+            Edit::Delete(left_at) => MiniLine::Removed(left[left_at].to_owned()),
+            Edit::Insert(right_at) => MiniLine::Added(right[right_at].to_owned()),
+        });
+    }
+    out
+}
+
 /// The two texts side by side, aligned by a line diff: kept lines face each
 /// other; in each changed run of lines, removed and added lines pair up as
 /// changes and the rest stand alone.
@@ -324,6 +372,27 @@ pub(crate) fn split_lines(content: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_diff_keeps_the_lines_beside_a_change() {
+        use MiniLine::{Added, Gap, Removed, Same};
+        let same = |text: &str| Same(text.to_owned());
+        assert_eq!(
+            mini_diff("a\nb\nc\nd\ne\nf\ng\n", "a\nb\nc\nD\ne\nf\ng\n", 1, 60),
+            vec![
+                Gap,
+                same("c"),
+                Removed("d".into()),
+                Added("D".into()),
+                same("e"),
+                Gap,
+            ]
+        );
+        assert!(mini_diff("a\nb\n", "a\nb", 2, 60).is_empty());
+        let long = mini_diff("", &"x\n".repeat(100), 2, 10);
+        assert_eq!(long.len(), 11);
+        assert_eq!(long.last(), Some(&Gap));
+    }
 
     #[test]
     fn preserves_the_existing_side_by_side_contract() {

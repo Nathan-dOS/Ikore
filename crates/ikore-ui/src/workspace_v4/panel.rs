@@ -360,6 +360,7 @@ fn file_tab(
             ),
     );
     let mut out = vec![head.into_any_element()];
+    out.extend(editing_sections(model, doc, cx));
     if key.root == Root::Project {
         let git = &state.listing.git;
         let standing: AnyElement = match git.changes.get(&key.path) {
@@ -483,6 +484,114 @@ fn file_tab(
         );
     }
     out
+}
+
+/// While the file is edited: what is not saved yet, and what was written meanwhile.
+fn editing_sections(
+    model: &AppModel,
+    doc: &std::sync::Arc<files::Doc>,
+    cx: &mut Context<AppModel>,
+) -> Vec<AnyElement> {
+    let state = &model.workspace_v4;
+    let Some(editing) = state
+        .editing
+        .as_ref()
+        .filter(|editing| editing.key == doc.key)
+    else {
+        return Vec::new();
+    };
+    let editor = editing.editor.read(cx);
+    let typed = (
+        &doc.key,
+        editing.editor.entity_id(),
+        editor.edit_generation(),
+    );
+    let mine = state.memo.get("unsaved", typed, || {
+        let text = editor.buffer.text();
+        (
+            ikore_editor::diff_stats(&editing.original, &text),
+            ikore_editor::mini_diff(&editing.original, &text, 2, 60),
+        )
+    });
+    let (stats, lines) = &*mine;
+    let counts = div()
+        .flex()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_color(theme::success())
+                .child(format!("+{}", stats.added)),
+        )
+        .child(
+            div()
+                .text_color(theme::danger())
+                .child(format!("−{}", stats.removed)),
+        )
+        .into_any_element();
+    let unsaved = section("Your changes, not saved", Some(counts));
+    let mut out = vec![
+        if lines.is_empty() {
+            unsaved.child(muted("Nothing changed yet."))
+        } else {
+            unsaved.child(diff_box("ws-unsaved", lines))
+        }
+        .into_any_element(),
+    ];
+    if let Some(who) = &editing.conflict
+        && *doc.text != editing.original
+    {
+        let written = (&doc.key, &doc.revision);
+        let theirs = state.memo.get("theirs", written, || {
+            ikore_editor::mini_diff(&editing.original, &doc.text, 2, 60)
+        });
+        out.push(
+            section(format!("What {who} changed"), None)
+                .child(diff_box("ws-theirs", &theirs))
+                .into_any_element(),
+        );
+    }
+    out
+}
+
+fn diff_box(id: &'static str, lines: &[ikore_editor::MiniLine]) -> impl IntoElement {
+    use ikore_editor::MiniLine;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .max_h(px(360.0))
+        .overflow_scroll()
+        .py(px(4.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::bg())
+        .font_family(theme::FONT_MONO)
+        .text_size(px(12.0))
+        .flex()
+        .flex_col()
+        .items_start()
+        .children(lines.iter().map(|line| {
+            let row = div()
+                .flex_shrink_0()
+                .min_w_full()
+                .h(px(19.0))
+                .px(px(10.0))
+                .whitespace_nowrap();
+            let spaced = |sign: &str, text: &str| format!("{sign} {}", text.replace('\t', "    "));
+            match line {
+                MiniLine::Same(text) => row.child(spaced(" ", text)),
+                MiniLine::Removed(text) => row
+                    .bg(theme::mix(theme::danger(), theme::bg(), 0.14))
+                    .child(spaced("−", text)),
+                MiniLine::Added(text) => row
+                    .bg(theme::mix(theme::success(), theme::bg(), 0.14))
+                    .child(spaced("+", text)),
+                MiniLine::Gap => row
+                    .bg(theme::surface_raised())
+                    .text_color(theme::text_subtle())
+                    .child("⋯"),
+            }
+        }))
 }
 
 /// The Stars of a note, or the Stars that point at a file of code.
@@ -612,6 +721,7 @@ fn structure_tab(
                     let name = symbol.name.clone();
                     move || format!("ws-outline:{name}")
                 })
+                .flex_shrink_0()
                 .h(px(24.0))
                 .pl(px(symbol.depth as f32 * 14.0))
                 .flex()
@@ -683,6 +793,7 @@ fn structure_tab(
             links = links.child(
                 div()
                     .id(("ws-backlink", at))
+                    .flex_shrink_0()
                     .h(px(24.0))
                     .flex()
                     .items_center()

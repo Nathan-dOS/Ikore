@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::ops::Range;
 
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,15 @@ impl EditorBuffer {
             .chars()
             .take_while(|character| *character != '\n' && *character != '\r')
             .collect()
+    }
+
+    /// The line ending of the first line, which a new line takes.
+    pub fn line_ending(&self) -> &'static str {
+        let mut chars = self.rope.line(0).chars_at(self.rope.line(0).len_chars());
+        match (chars.prev(), chars.prev()) {
+            (Some('\n'), Some('\r')) => "\r\n",
+            _ => "\n",
+        }
     }
 
     /// Document length in characters, without materializing the text.
@@ -255,6 +265,61 @@ impl EditorBuffer {
         self.scroll_top = scroll_top.max(0.0);
     }
 
+    /// The selection as character offsets.
+    pub fn selected_chars(&self) -> Range<usize> {
+        let (start, end) = self.selection.ordered();
+        let at = |position| {
+            self.position_to_char(position)
+                .unwrap_or(self.rope.len_chars())
+        };
+        at(start)..at(end)
+    }
+
+    pub fn select_chars(&mut self, range: Range<usize>) {
+        self.selection = EditorSelection {
+            anchor: self.char_to_position(range.start),
+            head: self.char_to_position(range.end),
+        };
+    }
+
+    /// Every place the words are, ignoring case, left to right and not overlapping.
+    pub fn find(&self, words: &str) -> Vec<Range<usize>> {
+        let lower = |character: char| character.to_lowercase().next().unwrap_or(character);
+        let needle: Vec<char> = words.chars().map(lower).collect();
+        let mut found = Vec::new();
+        if needle.is_empty() {
+            return found;
+        }
+        let text: Vec<char> = self.rope.chars().map(lower).collect();
+        let mut at = 0;
+        while at + needle.len() <= text.len() {
+            if text[at..at + needle.len()] == needle[..] {
+                found.push(at..at + needle.len());
+                at += needle.len();
+            } else {
+                at += 1;
+            }
+        }
+        found
+    }
+
+    /// Writes `replacement` over every range (ascending and apart) as one change to undo, the
+    /// caret after the first.
+    pub fn replace_chars(&mut self, ranges: &[Range<usize>], replacement: &str) {
+        let Some(first) = ranges.first() else {
+            return;
+        };
+        self.push_undo();
+        for range in ranges.iter().rev() {
+            self.rope.remove(range.clone());
+            self.rope.insert(range.start, replacement);
+        }
+        let after = first.start + replacement.chars().count();
+        self.selection = EditorSelection::caret(self.char_to_position(after));
+        self.dirty = true;
+        self.redo.clear();
+    }
+
     pub fn insert(&mut self, text: &str) -> Result<(), EditorError> {
         self.replace_selection(text)
     }
@@ -282,8 +347,12 @@ impl EditorBuffer {
             return Ok(());
         }
         self.push_undo();
-        self.rope.remove(caret - 1..caret);
-        self.selection = EditorSelection::caret(self.char_to_position(caret - 1));
+        // A CRLF break is one break: half of it would still break the line.
+        let crlf =
+            caret >= 2 && self.rope.char(caret - 1) == '\n' && self.rope.char(caret - 2) == '\r';
+        let start = caret - if crlf { 2 } else { 1 };
+        self.rope.remove(start..caret);
+        self.selection = EditorSelection::caret(self.char_to_position(start));
         self.dirty = true;
         self.redo.clear();
         Ok(())
@@ -298,7 +367,10 @@ impl EditorBuffer {
             return Ok(());
         }
         self.push_undo();
-        self.rope.remove(caret..caret + 1);
+        let crlf = self.rope.char(caret) == '\r'
+            && caret + 1 < self.rope.len_chars()
+            && self.rope.char(caret + 1) == '\n';
+        self.rope.remove(caret..caret + if crlf { 2 } else { 1 });
         self.selection = EditorSelection::caret(self.char_to_position(caret));
         self.dirty = true;
         self.redo.clear();
@@ -473,6 +545,41 @@ mod tests {
             buffer.position_from_utf16(buffer.utf16_offset(position).unwrap()),
             position
         );
+    }
+
+    #[test]
+    fn words_are_found_and_replaced_as_one_change() {
+        let mut buffer = EditorBuffer::new("Fly, fly\nÉ a flyer", "r1");
+        assert_eq!(buffer.find("fly"), vec![0..3, 5..8, 13..16]);
+        assert_eq!(buffer.find("é"), vec![9..10]);
+        assert!(buffer.find("").is_empty());
+        buffer.select_chars(5..8);
+        assert_eq!(buffer.selected_chars(), 5..8);
+        let found = buffer.find("fly");
+        buffer.replace_chars(&found, "hop");
+        assert_eq!(buffer.text(), "hop, hop\nÉ a hoper");
+        assert_eq!(buffer.selected_chars(), 3..3);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "Fly, fly\nÉ a flyer");
+    }
+
+    #[test]
+    fn a_crlf_break_is_one_break() {
+        let mut buffer = EditorBuffer::new("one\r\ntwo", "r1");
+        assert_eq!(buffer.line_ending(), "\r\n");
+        assert_eq!(EditorBuffer::new("one\ntwo", "r1").line_ending(), "\n");
+        assert_eq!(EditorBuffer::new("one", "r1").line_ending(), "\n");
+        buffer
+            .set_selection(EditorSelection::caret(TextPosition { line: 1, column: 0 }))
+            .unwrap();
+        buffer.backspace().unwrap();
+        assert_eq!(buffer.text(), "onetwo");
+        assert!(buffer.undo());
+        buffer
+            .set_selection(EditorSelection::caret(TextPosition { line: 0, column: 3 }))
+            .unwrap();
+        buffer.delete_forward().unwrap();
+        assert_eq!(buffer.text(), "onetwo");
     }
 
     #[test]

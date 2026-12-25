@@ -241,6 +241,8 @@ pub(crate) struct DemoBackend {
     /// Ferro writes a line each time its file is read.
     by_hand: bool,
     now: i64,
+    /// What was saved in this opening: the next read gives it back, as a disk would.
+    saved: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl DemoBackend {
@@ -367,6 +369,7 @@ impl DemoBackend {
             live,
             by_hand: false,
             now,
+            saved: Mutex::default(),
         }
     }
 
@@ -393,6 +396,15 @@ impl DemoBackend {
     }
 
     fn bytes(&self, key: &FileKey) -> Option<Vec<u8>> {
+        if key.root == Root::Project
+            && let Some(saved) = self
+                .saved
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&key.path)
+        {
+            return Some(saved.clone());
+        }
         match key.root {
             Root::Project if key.path == LANES => Some(self.lanes_text().into_bytes()),
             Root::Project => self.files.get(&key.path).cloned().or_else(|| {
@@ -900,7 +912,13 @@ impl ReadingBackend for DemoBackend {
         {
             return ready(Ok(Err(SaveRefusal::Held("Implementation #43".into()))));
         }
-        ready(Ok(Ok(format!("{}-saved", content.len()))))
+        // The revision `read` will give these bytes, so that no one seems to have written since.
+        let revision = format!("{}-{path}", content.len());
+        self.saved
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path, content.into_bytes());
+        ready(Ok(Ok(revision)))
     }
 
     fn check_note(&self, _root: PathBuf, path: String, content: String) -> Reply<Vec<NoteProblem>> {

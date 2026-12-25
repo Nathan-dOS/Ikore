@@ -231,6 +231,8 @@ pub(crate) struct Draft {
 /// The editor open over a file.
 pub(crate) struct Editing {
     pub(crate) key: FileKey,
+    /// The find and replace line, while open.
+    pub(crate) find: Option<Find>,
     /// The text as it was read, and its revision: a save only lands on it.
     pub(crate) original: String,
     pub(crate) revision: String,
@@ -239,6 +241,12 @@ pub(crate) struct Editing {
     /// Who wrote the file meanwhile.
     pub(crate) conflict: Option<String>,
     pub(crate) saving: bool,
+}
+
+/// The two fields of find and replace.
+pub(crate) struct Find {
+    pub(crate) words: Entity<crate::text_input::NativeTextInput>,
+    pub(crate) with: Entity<crate::text_input::NativeTextInput>,
 }
 
 /// What a note of the Observatory needs beside its text: the states of its Stars.
