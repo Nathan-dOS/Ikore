@@ -17,8 +17,10 @@ use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::text_tooltip;
 
-/// Pages kept drawn on each side of the one in sight.
-const NEAR: usize = 4;
+/// Pages kept drawn on each side of the ones in sight.
+const NEAR: usize = 2;
+/// How far past the view the list draws.
+const PAST: f32 = 400.0;
 const ROOM: f32 = 16.0;
 const WIDEST: f32 = 900.0;
 
@@ -30,9 +32,55 @@ pub(crate) struct Pdf {
     /// Drawn pages, and how many pixels wide.
     pub(crate) pages: HashMap<usize, (u32, Arc<RenderImage>)>,
     asked: HashSet<usize>,
+    /// Pages the renderer refused, which are not asked for again.
+    refused: HashSet<usize>,
+    /// Pages the view holds at most, at the size they have now.
+    in_sight: usize,
     list: ListState,
     zoom: f32,
     _open: Task<()>,
+}
+
+impl Pdf {
+    /// Whether a page is to be drawn `width` pixels wide, which is then on its way.
+    fn wants(&mut self, at: usize, width: u32) -> bool {
+        let drawn = self.pages.get(&at).is_some_and(|(wide, _)| *wide == width);
+        !drawn && !self.refused.contains(&at) && self.asked.insert(at)
+    }
+
+    /// Keeps a page that was drawn, with `first` the one at the top of the view. Gives back the
+    /// pictures that are not needed any more. None of the pages in sight is among them: it
+    /// would be asked for again at once, and again.
+    fn keep(
+        &mut self,
+        at: usize,
+        width: u32,
+        page: Option<Arc<RenderImage>>,
+        first: usize,
+    ) -> Vec<Arc<RenderImage>> {
+        self.asked.remove(&at);
+        let mut gone = Vec::new();
+        match page {
+            Some(page) => gone.extend(self.pages.insert(at, (width, page))),
+            None => {
+                self.refused.insert(at);
+            }
+        }
+        let near = first.saturating_sub(NEAR)..=first + self.in_sight + NEAR;
+        let far: Vec<usize> = self
+            .pages
+            .keys()
+            .copied()
+            .filter(|page| !near.contains(page))
+            .collect();
+        gone.extend(far.iter().filter_map(|page| self.pages.remove(page)));
+        gone.into_iter().map(|(_, page)| page).collect()
+    }
+}
+
+/// Pages a view this tall holds at most, with what the list draws around it.
+fn in_sight(view: f32, shortest: f32) -> usize {
+    ((view + PAST * 2.0) / (shortest + ROOM).max(1.0)).ceil() as usize + 1
 }
 
 /// A page as the renderer takes it, from its PNG.
@@ -88,7 +136,9 @@ impl AppModel {
             error: None,
             pages: HashMap::new(),
             asked: HashSet::new(),
-            list: ListState::new(0, ListAlignment::Top, px(400.0)),
+            refused: HashSet::new(),
+            in_sight: 1,
+            list: ListState::new(0, ListAlignment::Top, px(PAST)),
             zoom: 1.0,
             _open: open,
         });
@@ -113,34 +163,25 @@ impl AppModel {
         let Some(document) = pdf.document.clone() else {
             return;
         };
-        let drawn = pdf.pages.get(&at).is_some_and(|(wide, _)| *wide == width);
-        if drawn || !pdf.asked.insert(at) {
+        if !pdf.wants(at, width) {
             return;
         }
-        let key = pdf.key.clone();
+        let of = (pdf.key.clone(), pdf.revision.clone());
         cx.spawn(async move |this, cx| {
             let page = cx
                 .background_executor()
                 .spawn(async move { document.page(at, width).ok().and_then(|png| picture(&png)) })
                 .await;
             let _ = this.update(cx, |model, cx| {
-                let Some(pdf) = model.workspace_v4.pdf.as_mut().filter(|pdf| pdf.key == key) else {
+                let Some(pdf) = &mut model.workspace_v4.pdf else {
                     return;
                 };
-                pdf.asked.remove(&at);
-                let mut gone = Vec::new();
-                if let Some(page) = page {
-                    gone.extend(pdf.pages.insert(at, (width, page)));
+                // The file changed, or another took its place, while this was drawn.
+                if (&pdf.key, &pdf.revision) != (&of.0, &of.1) {
+                    return;
                 }
-                let here = pdf.list.logical_scroll_top().item_ix;
-                let far: Vec<usize> = pdf
-                    .pages
-                    .keys()
-                    .copied()
-                    .filter(|page| page.abs_diff(here) > NEAR)
-                    .collect();
-                gone.extend(far.iter().filter_map(|page| pdf.pages.remove(page)));
-                for (_, page) in gone {
+                let first = pdf.list.logical_scroll_top().item_ix;
+                for page in pdf.keep(at, width, page, first) {
                     cx.drop_image(page, None);
                 }
                 cx.notify();
@@ -207,6 +248,15 @@ pub(crate) fn pages(
     };
     let width = base * zoom;
     let pixels = (width * window.scale_factor()).round() as u32;
+    let shortest = document
+        .pages()
+        .iter()
+        .map(|(w, h)| width * h / w)
+        .fold(f32::MAX, f32::min);
+    let tall = f32::from(pdf.list.viewport_bounds().size.height);
+    if let Some(pdf) = &mut model.workspace_v4.pdf {
+        pdf.in_sight = in_sight(tall, shortest);
+    }
     let button = |id: &'static str, glyph: Icon, words: &'static str| {
         action(id, Some(glyph), "", false)
             .gap(px(0.0))
@@ -264,12 +314,11 @@ pub(crate) fn pages(
             let (w, h) = shapes.pages().get(at).copied().unwrap_or((210.0, 297.0));
             let height = width * h / w;
             model.ws_pdf_page(at, pixels, cx);
-            let drawn = model
-                .workspace_v4
-                .pdf
-                .as_ref()
+            let pdf = model.workspace_v4.pdf.as_ref();
+            let drawn = pdf
                 .and_then(|pdf| pdf.pages.get(&at))
                 .map(|(_, page)| Arc::clone(page));
+            let refused = pdf.is_some_and(|pdf| pdf.refused.contains(&at));
             div()
                 .w_full()
                 .flex()
@@ -296,7 +345,11 @@ pub(crate) fn pages(
                                 .justify_center()
                                 .text_size(px(12.0))
                                 .text_color(gpui::black().opacity(0.4))
-                                .child((at + 1).to_string()),
+                                .child(if refused {
+                                    format!("Page {} could not be drawn.", at + 1)
+                                } else {
+                                    (at + 1).to_string()
+                                }),
                         }),
                 )
                 .into_any_element()
@@ -333,4 +386,63 @@ pub(crate) fn pages(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document() -> Pdf {
+        Pdf {
+            key: FileKey::project("a.pdf"),
+            revision: "1".into(),
+            document: None,
+            error: None,
+            pages: HashMap::new(),
+            asked: HashSet::new(),
+            refused: HashSet::new(),
+            in_sight: 1,
+            list: ListState::new(0, ListAlignment::Top, px(PAST)),
+            zoom: 1.0,
+            _open: Task::ready(()),
+        }
+    }
+
+    fn drawn() -> Option<Arc<RenderImage>> {
+        super::super::media::picture(1, 1, vec![0; 4])
+    }
+
+    /// Small pages fill the view with more than a few: none in sight is let go, or it would be
+    /// drawn for ever.
+    #[test]
+    fn a_page_in_sight_is_drawn_once() {
+        let mut pdf = document();
+        // Slides of 131 px in a view of 600.
+        pdf.in_sight = in_sight(600.0, 131.0);
+        for turn in 0..2 {
+            for at in 3..13 {
+                assert_eq!(pdf.wants(at, 400), turn == 0, "page {at}, turn {turn}");
+                if turn == 0 {
+                    assert!(pdf.keep(at, 400, drawn(), 3).is_empty());
+                }
+            }
+        }
+        // Another size asks again, and the pages left behind are given back.
+        assert!(pdf.wants(3, 800));
+        assert!(!pdf.wants(3, 800), "it is on its way");
+        assert_eq!(pdf.keep(3, 800, drawn(), 3).len(), 1);
+        pdf.in_sight = 2;
+        assert!(pdf.wants(60, 800));
+        assert_eq!(pdf.keep(60, 800, drawn(), 60).len(), 10);
+        assert_eq!(pdf.pages.len(), 1);
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_drawn_is_not_asked_again() {
+        let mut pdf = document();
+        assert!(pdf.wants(0, 400));
+        assert!(pdf.keep(0, 400, None, 0).is_empty());
+        assert!(!pdf.wants(0, 400));
+        assert!(!pdf.wants(0, 800));
+    }
 }

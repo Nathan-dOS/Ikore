@@ -146,6 +146,7 @@ impl AppModel {
                     }
                 });
                 if !video && let Ok(source) = source {
+                    let own = Arc::clone(&stop);
                     let wave = cx
                         .background_executor()
                         .spawn(async move { ikore_media::peaks(&source, WAVE, &stop) });
@@ -153,7 +154,11 @@ impl AppModel {
                     cx.spawn(async move |cx| {
                         let wave = wave.await.unwrap_or_default();
                         let _ = this.update(cx, |model, cx| {
-                            if let Some(media) = &mut model.workspace_v4.media {
+                            // Another recording may have taken its place meanwhile.
+                            let media = model.workspace_v4.media.as_mut();
+                            if let Some(media) =
+                                media.filter(|media| Arc::ptr_eq(&media.stop, &own))
+                            {
                                 media.wave = Some(Arc::new(wave));
                                 cx.notify();
                             }

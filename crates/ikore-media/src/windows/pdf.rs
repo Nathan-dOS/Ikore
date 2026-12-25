@@ -51,7 +51,8 @@ impl Document {
 
     /// A page as a PNG about `width` pixels wide.
     pub fn page(&self, at: usize, width: u32) -> Result<Vec<u8>, String> {
-        let width = width.clamp(64, 4_096);
+        let shape = self.pages.get(at).copied().unwrap_or((1.0, 1.0));
+        let width = width.clamp(64, 4_096).min(widest(shape));
         let given = self.given.load(Ordering::Relaxed);
         let asked = (width * 1000 / given.max(1)).max(1);
         let png = self.draw(at, asked).map_err(|error| told(&error))?;
@@ -79,7 +80,24 @@ impl Document {
     }
 }
 
+/// The widest a page of this shape is drawn: a long strip would take all of the memory.
+fn widest((width, height): (f32, f32)) -> u32 {
+    const PIXELS: f32 = 12_000_000.0;
+    ((PIXELS * width / height).sqrt() as u32).max(16)
+}
+
 /// The width a PNG says it has, in its header.
 fn png_width(png: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(png.get(16..20)?.try_into().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_long_strip_is_drawn_narrow() {
+        assert_eq!(super::widest((210.0, 297.0)), 2912);
+        let strip = super::widest((100.0, 20_000.0));
+        assert_eq!(strip, 244);
+        assert!(strip * 200 * strip < 12_100_000);
+    }
 }

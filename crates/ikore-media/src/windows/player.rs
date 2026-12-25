@@ -272,12 +272,16 @@ fn picture(shared: &Arc<Shared>, player: &MediaPlayer) {
         let device = copier.take().map(|copier| (copier.device, copier.context));
         *copier = Copier::new(device, size).ok();
     }
-    let Some(copier) = copier.as_ref() else {
+    let Some(frame) = copier.as_ref().map(|copier| copier.copy(player)) else {
         return;
     };
-    if let Ok(frame) = copier.copy(player) {
-        held(&shared.known).frame = Some(frame);
-        (shared.wake)();
+    match frame {
+        Ok(frame) => {
+            held(&shared.known).frame = Some(frame);
+            (shared.wake)();
+        }
+        // The graphics card was reset or taken away: the next picture begins on a new one.
+        Err(_) => *copier = None,
     }
 }
 
