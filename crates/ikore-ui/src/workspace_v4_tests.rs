@@ -601,6 +601,29 @@ fn the_tree_goes_to_a_file_arrived_at(cx: &mut TestAppContext) {
     assert!(top > 0.0 && row >= top, "row {row}, top {top}");
 }
 
+/// A click of the developer's own that reorders `Highlighted` does not drag the box along:
+/// the group a branch brings is in sight.
+#[gpui::test]
+fn reading_a_branch_shows_its_group_in_the_box(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Demo);
+    let row = visual
+        .debug_bounds("ws-hl:Now:crates/ikore-ui/src/pulsations/lanes.rs")
+        .expect("the row of the writer");
+    visual.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+    visual.run_until_parked();
+    // As the branch chip does.
+    model.update(visual, |m, cx| {
+        m.set_inspected_branch(Some("feat/canvas-zoom".into()), cx);
+        m.ws_view_branch(Some("feat/canvas-zoom".into()), cx);
+    });
+    visual.run_until_parked();
+    let list = visual.debug_bounds("ws-highlight-scroll").expect("the box");
+    let group = visual.debug_bounds("ws-group:Differs").expect("its group");
+    assert!(group.top() >= list.top(), "{group:?} above {list:?}");
+    // Full, the box scrolls: its rows are not squeezed.
+    assert_eq!(f32::from(group.size.height), 22.0);
+}
+
 /// Every capture opens without a panic.
 #[gpui::test]
 fn every_capture_opens(cx: &mut TestAppContext) {

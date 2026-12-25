@@ -612,6 +612,7 @@ fn structure_tab(
                     let name = symbol.name.clone();
                     move || format!("ws-outline:{name}")
                 })
+                .flex_shrink_0()
                 .h(px(24.0))
                 .pl(px(symbol.depth as f32 * 14.0))
                 .flex()
@@ -683,6 +684,7 @@ fn structure_tab(
             links = links.child(
                 div()
                     .id(("ws-backlink", at))
+                    .flex_shrink_0()
                     .h(px(24.0))
                     .flex()
                     .items_center()

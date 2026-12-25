@@ -334,6 +334,7 @@ fn symbol_menu(doc: &files::Doc, cx: &mut Context<AppModel>) -> AnyElement {
             let key = doc.key.clone();
             div()
                 .id(("ws-symbol-row", at))
+                .flex_shrink_0()
                 .h(px(26.0))
                 .pl(px(12.0 + symbol.depth as f32 * 14.0))
                 .pr(px(12.0))
@@ -972,6 +973,7 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
                 .debug_selector(|| "ws-switch-checkout".into())
                 .mt(px(4.0))
                 .px(px(16.0))
+                .flex_shrink_0()
                 .h(px(32.0))
                 .flex()
                 .items_center()

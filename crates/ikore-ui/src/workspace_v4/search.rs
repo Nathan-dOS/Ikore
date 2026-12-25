@@ -392,6 +392,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         div()
             .id(("ws-hit", at))
             .debug_selector(move || format!("ws-hit:{at}"))
+            .flex_shrink_0()
             .h(px(28.0))
             .mx(px(6.0))
             .px(px(8.0))
