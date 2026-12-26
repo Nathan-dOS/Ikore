@@ -533,7 +533,8 @@ thread_local! {
     static EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
-/// How many frames the icons have asked for. An icon at rest asks for none.
+/// How many frames the icons have asked for, apart from the states that spin while work goes on.
+/// An icon at rest asks for none.
 pub(crate) fn frames_asked() -> u64 {
     FRAMES_ASKED.get()
 }
@@ -913,7 +914,10 @@ impl Element for AnimatedIcon {
                 }
                 let _ = started_now;
                 if needs_frame {
-                    FRAMES_ASKED.set(FRAMES_ASKED.get() + 1);
+                    // A state that spins says that work goes on; it is not an icon at rest.
+                    if self.mode != PlayMode::Loop {
+                        FRAMES_ASKED.set(FRAMES_ASKED.get() + 1);
+                    }
                     window.request_animation_frame();
                 }
 
