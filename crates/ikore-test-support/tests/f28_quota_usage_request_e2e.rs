@@ -222,13 +222,13 @@ async fn a_cli_that_fails_the_request_says_nothing_and_the_run_events_take_over(
 /// between, it would be left with one that no longer works, and the developer signed out.
 #[test]
 fn a_cli_that_renews_its_sign_in_is_never_ended_in_the_middle() {
+    let there = |fixture: &Fixture, name: &str| fixture.binaries.path().join(name).exists();
     let kept = |fixture: &Fixture| {
-        let file = fixture.binaries.path().join("claude.fixture-sign-in");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        while !file.exists() && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !there(fixture, "claude.fixture-sign-in") && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        file.exists()
+        there(fixture, "claude.fixture-sign-in")
     };
     let runtime = || tokio::runtime::Runtime::new().unwrap();
 
@@ -241,13 +241,20 @@ fn a_cli_that_renews_its_sign_in_is_never_ended_in_the_middle() {
     assert!(kept(&answered), "ended right after its answer");
     drop(app);
 
-    // The app closes before the answer comes.
+    // The app closes once the CLI was asked, before the answer comes.
     let closing = fixture("usage_renewing_first", None);
     let app = runtime();
-    let read = app.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_millis(1_500), closing.read()).await
+    app.block_on(async {
+        let asked = async {
+            while !there(&closing, "claude.fixture-asked") {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = closing.read() => panic!("the fixture answered, or was never asked"),
+            () = asked => {}
+        }
     });
-    assert!(read.is_err(), "the fixture answered");
     app.shutdown_background();
     assert!(kept(&closing), "ended because the app closed");
 }

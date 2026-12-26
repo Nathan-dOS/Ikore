@@ -3124,7 +3124,12 @@ fn exercise_claude_usage(state: &str) {
         return;
     }
     // In the middle of a sign-in that is being renewed, the real one says nothing for a while.
-    if state != "usage_renewing_first" {
+    if state == "usage_renewing_first" {
+        let asked = env::current_exe()
+            .unwrap()
+            .with_file_name("claude.fixture-asked");
+        std::fs::write(asked, "").unwrap();
+    } else {
         println!("{reply}");
         std::io::stdout().flush().unwrap();
     }
