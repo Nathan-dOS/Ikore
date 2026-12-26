@@ -9,15 +9,16 @@ No new function. Each state was set beside the v4 prototype and brought closer t
 
 | Screen | Before | Now |
 |---|---|---|
-| Workspace, tree | Names in grey, one colour for every file, a chosen file brought to any height. | Names read, a colour per type, whole rows under `Highlighted`, and a decision told as `044 Sky stars and host search`. |
+| Workspace, tree | Names in grey, no colour for data, logs and notebooks, a chosen file brought to any height. | Names read, a colour per type, whole rows under `Highlighted`, and a decision told as `044 Sky stars and host search`. |
 | Workspace, page | Code in a sentence was a tinted word; front matter a loose table; every part of a note the same. | Terminal letters on a soft ground, a `Properties` box, quiet parts, `Human notes` apart, a Star with the colour of its state. |
-| Workspace, code | Any colour for an agent. | The colour of its role, as in Logs, Pulsations and Pipelines. |
+| Workspace, code | A colour drawn from the name of an agent. | The colour of its role, as in Logs, Pulsations and Pipelines. |
 | Workspace, log | A line as it is written. | Columns, with a count per level. What is picked and copied is still the line. |
 | Workspace, table | Numbers only. | A bar behind each number, and the result as a pill. |
 | Workspace, API, notebook, drawing, archive | Lists and frames of different shapes. | Cards, `In`/`Out`, labels over the arrows on the ground of the canvases, a header and a picture that fits. |
 | Workspace, panel | A bar per writer, `M` for every change, `1 sources · 0 manifests`. | One bar for the file, `+5 −1`, and nothing counted that is zero. |
 | Notes, card | The glow of a note that is ready was never painted. | It is, and the red edge of a failure follows the corner. |
-| Notes, conversation | Words larger than asked; the time fell alone on a line. | One size, one line. |
+| Notes, conversation | Words larger than asked. | The size of the prototype. |
+| Notes, small window | The last filter fell alone on a second line. | One line, with the sources told by their drawings. |
 | Notes, reading that fails | "Reading the notes…" for ever. | Says so, with `Try again`. |
 | Notes, old pinned note | Left the wall after 500 newer ones. | Stays. |
 
