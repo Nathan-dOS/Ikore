@@ -13,6 +13,7 @@ use ikore_core::quota::{
 use ikore_core::terminals::CliBackend;
 
 use crate::app_model::AppModel;
+use crate::quota_ring::Account;
 use crate::theme;
 
 /// The refresh cadence of the rings while the window is active (G6: 55 s cache).
@@ -26,11 +27,14 @@ pub(crate) struct QuotaUi {
     pub(crate) loading: bool,
     /// Extra accounts the open project uses: their quota is not read, so none is shown.
     pub(crate) accounts: HashMap<CliBackend, String>,
+    /// The accounts could not be read: no number is shown until they are.
+    pub(crate) accounts_unknown: bool,
     /// The project `accounts` belongs to.
     accounts_of: Option<String>,
     accounts_task: Option<Task<()>>,
     pub(crate) card: Option<crate::quota_ring::OpenCard>,
     pub(crate) over_ring: Option<CliBackend>,
+    pub(crate) over_card: bool,
     pub(crate) card_timer: Option<Task<()>>,
     pub(crate) window_active: bool,
     task: Option<Task<()>>,
@@ -47,6 +51,22 @@ pub(crate) struct QuotaUi {
 impl QuotaUi {
     pub(crate) fn backend(&self, backend: CliBackend) -> Option<&BackendQuota> {
         self.overview.as_ref()?.backend(backend)
+    }
+
+    pub(crate) fn account(&self, backend: CliBackend) -> Account {
+        if self.accounts_unknown {
+            return Account::Unknown;
+        }
+        self.accounts
+            .get(&backend)
+            .map_or(Account::Main, |name| Account::Extra(name.clone()))
+    }
+
+    /// The card goes, and with it the pointer that was over it: nobody will say that it left.
+    pub(crate) fn drop_card(&mut self) {
+        self.card = None;
+        self.card_timer = None;
+        self.over_card = false;
     }
 
     pub(crate) fn dispose(&mut self) {
@@ -97,11 +117,11 @@ impl AppModel {
         if self.quota.accounts_of == project && !force {
             return;
         }
-        if self.quota.accounts_of != project {
-            self.quota.accounts.clear();
-            self.quota.accounts_of.clone_from(&project);
-        }
+        self.quota.accounts_of.clone_from(&project);
         let (Some(core), Some(project)) = (self.core.clone(), project) else {
+            // Without a project there is only the main account.
+            self.quota.accounts.clear();
+            self.quota.accounts_unknown = false;
             self.quota.accounts_task = None;
             return;
         };
@@ -113,21 +133,20 @@ impl AppModel {
                 ikore_core::quota::METERED_BACKENDS
                     .into_iter()
                     .filter_map(|backend| {
-                        let name = persistence
-                            .project_extra_account_name(&project, backend)
-                            .ok()??;
-                        Some((backend, name))
+                        let name = persistence.project_extra_account_name(&project, backend);
+                        name.map(|name| Some((backend, name?))).transpose()
                     })
-                    .collect::<HashMap<_, _>>()
+                    .collect::<Result<HashMap<_, _>, _>>()
             });
-            let accounts = read.await.unwrap_or_default();
+            let accounts = read.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |model, cx| {
-                if model.quota.accounts_of.as_deref() == Some(of.as_str())
-                    && model.quota.accounts != accounts
-                {
-                    model.quota.accounts = accounts;
-                    cx.notify();
+                if model.quota.accounts_of.as_deref() != Some(of.as_str()) {
+                    return;
                 }
+                // Not knowing is not the same as the main account.
+                model.quota.accounts_unknown = accounts.is_none();
+                model.quota.accounts = accounts.unwrap_or_default();
+                cx.notify();
             });
         }));
     }
@@ -152,7 +171,7 @@ impl AppModel {
     }
 
     pub(crate) fn refresh_quota(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.is_disposed() || self.quota.loading {
+        if self.is_disposed() || self.quota.loading || (force && self.refresh_quota_demo(cx)) {
             return;
         }
         let Some(backend) = self.settings_backend.clone() else {
@@ -317,7 +336,7 @@ pub(crate) fn state_label(quota: &BackendQuota, now: DateTime<Utc>) -> (String, 
 /// The windows with their source and plan, or why there are none.
 pub(crate) fn windows_block(
     quota: &BackendQuota,
-    account: Option<&str>,
+    account: &Account,
     surface: &str,
     now: DateTime<Utc>,
 ) -> AnyElement {
@@ -350,13 +369,14 @@ pub(crate) fn windows_block(
 /// The windows on an agent's page: at most four of the account, tightest first.
 pub(crate) fn card_rows(
     quota: &BackendQuota,
-    account: Option<&str>,
+    account: &Account,
     role: &str,
     now: DateTime<Utc>,
 ) -> Option<AnyElement> {
     if matches!(quota.state, QuotaState::Unavailable(_)) {
         return None;
     }
+    let main = *account == Account::Main;
     let mut reading = crate::quota_ring::Reading::new(quota, account, now);
     let left = |bar: &crate::quota_ring::Bar| bar.left.unwrap_or(f64::INFINITY);
     reading.bars.sort_by(|a, b| left(a).total_cmp(&left(b)));
@@ -376,12 +396,15 @@ pub(crate) fn card_rows(
                 &reading,
                 now,
             ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_subtle())
-                    .child(format!("Plan usage · {label}")),
-            )
+            // The state and its age are of the main account.
+            .when(main, |rows| {
+                rows.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_subtle())
+                        .child(format!("Plan usage · {label}")),
+                )
+            })
             .into_any_element(),
     )
 }
@@ -491,15 +514,17 @@ pub(crate) fn disclosure_banner(
         .into_any_element()
 }
 
-/// The tightest current window across the CLIs with data: (backend, window).
-pub(crate) fn worst_window(
-    overview: &QuotaOverview,
+/// The tightest current window across the CLIs with data whose account is the main one.
+pub(crate) fn worst_window<'a>(
+    ui: &QuotaUi,
+    overview: &'a QuotaOverview,
     now: DateTime<Utc>,
-) -> Option<(&BackendQuota, &QuotaWindow)> {
+) -> Option<(&'a BackendQuota, &'a QuotaWindow)> {
     overview
         .backends
         .iter()
         .filter(|quota| !matches!(quota.state, QuotaState::Unavailable(_)))
+        .filter(|quota| ui.account(quota.backend) == Account::Main)
         .filter_map(|quota| Some((quota, quota.tightest(now)?)))
         .max_by(|left, right| {
             left.1

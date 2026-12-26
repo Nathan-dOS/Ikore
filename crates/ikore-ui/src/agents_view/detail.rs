@@ -215,7 +215,7 @@ pub(super) fn agent_detail_panel(
                             },
                             (
                                 model.quota.backend(agent.config.backend).cloned(),
-                                model.quota.accounts.get(&agent.config.backend).cloned(),
+                                model.quota.account(agent.config.backend),
                             ),
                             detail_tab,
                             history,
@@ -281,7 +281,10 @@ pub(super) fn agent_card(
     selected_run: Option<&ikore_core::terminals::TerminalRun>,
     facts: SynthesisFacts,
     flags: CardFlags,
-    (quota, quota_account): (Option<ikore_core::quota::BackendQuota>, Option<String>),
+    (quota, quota_account): (
+        Option<ikore_core::quota::BackendQuota>,
+        crate::quota_ring::Account,
+    ),
     tab: AgentDetailTab,
     history: AnyElement,
     transport: AnyElement,

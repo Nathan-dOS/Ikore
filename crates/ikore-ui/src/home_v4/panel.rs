@@ -1078,7 +1078,8 @@ fn system(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
         .flat_map(|overview| &overview.backends)
         .filter_map(|quota| {
             // The same number as its ring at the top.
-            let reading = crate::quota_ring::Reading::new(quota, None, now);
+            let reading =
+                crate::quota_ring::Reading::new(quota, &model.quota.account(quota.backend), now);
             let window = reading.tightest()?;
             let full = window.is_over();
             let words = match window.resets_at.filter(|_| full) {

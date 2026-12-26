@@ -67,6 +67,17 @@ impl Bar {
     }
 }
 
+/// Whose quota the open project spends with a CLI. Only the main account is read, and its number is
+/// never shown in the place of another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Account {
+    Main,
+    /// An extra account, by its name.
+    Extra(String),
+    /// It could not be read which one it is.
+    Unknown,
+}
+
 /// What the centre of the ring says. It is empty while there is nothing to warn about.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Centre {
@@ -101,8 +112,8 @@ pub(crate) struct Reading {
 
 type Named<'a> = (Option<&'a str>, Vec<(usize, &'a QuotaWindow)>);
 
-/// The windows by group, the group of the ring first.
-fn groups(snapshot: &QuotaSnapshot) -> Vec<Named<'_>> {
+/// The windows of the ring's group, and the other groups. A CLI may report only the others.
+fn groups(snapshot: &QuotaSnapshot) -> (Option<Named<'_>>, Vec<Named<'_>>) {
     let mut groups: Vec<Named<'_>> = Vec::new();
     for (index, window) in snapshot.windows.iter().enumerate() {
         let scope = window.scope.as_deref();
@@ -120,11 +131,10 @@ fn groups(snapshot: &QuotaSnapshot) -> Vec<Named<'_>> {
                 && name.to_ascii_lowercase().starts_with("gemini")
         }
     });
-    if let Some(main) = main {
-        let main = groups.remove(main);
-        groups.insert(0, main);
-    }
-    groups
+    // Codex names its limits when it has more than one; the first is then the one to show.
+    let main =
+        main.or((snapshot.backend != CliBackend::Antigravity && !groups.is_empty()).then_some(0));
+    (main.map(|main| groups.remove(main)), groups)
 }
 
 /// The longest window first, as in the rings.
@@ -133,13 +143,11 @@ fn longest_first(bars: &mut [Bar]) {
 }
 
 impl Reading {
-    /// `account` is the extra account of the open project. The number of the main account is never
-    /// shown in its place.
-    pub(crate) fn new(quota: &BackendQuota, account: Option<&str>, now: DateTime<Utc>) -> Self {
+    pub(crate) fn new(quota: &BackendQuota, account: &Account, now: DateTime<Utc>) -> Self {
         let mut reading = Self {
             backend: quota.backend,
             plan: None,
-            account: account.map(str::to_owned),
+            account: None,
             group: None,
             bars: Vec::new(),
             others: Vec::new(),
@@ -150,13 +158,25 @@ impl Reading {
             stale: false,
             notice: quota.disclosure.is_some(),
         };
-        if let Some(account) = account {
-            reading.silence = Some(format!(
-                "This project uses the account “{account}”. Ikore reads usage for the main {} \
-                 account only, so there is no number to show here.",
-                quota.backend.label()
-            ));
-            return reading;
+        match account {
+            Account::Main => {}
+            Account::Extra(account) => {
+                reading.silence = Some(format!(
+                    "This project uses the account “{account}”. Ikore reads usage for the main {} \
+                     account only, so there is no number to show here.",
+                    quota.backend.label()
+                ));
+                reading.account = Some(account.clone());
+                return reading;
+            }
+            Account::Unknown => {
+                reading.silence = Some(
+                    "Ikore could not read which account this project uses, so no number is shown. \
+                     Settings › Runtime & accounts has the accounts."
+                        .into(),
+                );
+                return reading;
+            }
         }
         let snapshot = match &quota.snapshot {
             Some(snapshot) if !snapshot.windows.is_empty() => snapshot,
@@ -191,12 +211,13 @@ impl Reading {
             longest_first(&mut bars);
             bars
         };
-        let mut groups = groups(snapshot).into_iter();
-        if let Some((name, windows)) = groups.next() {
+        let (main, others) = groups(snapshot);
+        if let Some((name, windows)) = main {
             reading.group = name.map(str::to_owned);
             reading.bars = bars(windows);
         }
-        reading.others = groups
+        reading.others = others
+            .into_iter()
             .map(|(name, windows)| (name.unwrap_or("Other").to_owned(), bars(windows)))
             .collect();
         reading.models = quota

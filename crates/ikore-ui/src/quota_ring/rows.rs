@@ -244,7 +244,7 @@ pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>) -> Vec<Div>
         return parts;
     }
     let several = !reading.others.is_empty();
-    parts.push(
+    parts.extend((!reading.bars.is_empty()).then(|| {
         div()
             .w_full()
             .min_w_0()
@@ -260,8 +260,8 @@ pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>) -> Vec<Div>
             )
             .children(reading.bars.iter().enumerate().map(|(index, bar)| {
                 row(&format!("{id}:{index}"), backend, bar, reading.stale, now)
-            })),
-    );
+            }))
+    }));
     let slim = |name: Option<&String>, key: &str, bars: &[Bar]| {
         div()
             .w_full()

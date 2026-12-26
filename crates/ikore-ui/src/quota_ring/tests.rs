@@ -16,7 +16,7 @@ use ikore_core::terminals::CliBackend;
 
 use super::face::{self, Stroke};
 use super::gallery::{Example, demo, overview, situations};
-use super::reading::{Centre, Reading, short_span};
+use super::reading::{Account, Centre, Reading, short_span};
 use super::*;
 use crate::app_model::AppModel;
 use crate::motion::MotionTestGuard;
@@ -26,7 +26,7 @@ const WEEK: u32 = 10_080;
 const FIVE: u32 = 300;
 
 fn read(example: Example) -> Reading {
-    Reading::new(&example.quota(), None, Utc::now())
+    Reading::new(&example.quota(), &Account::Main, Utc::now())
 }
 
 fn codex(left: f64) -> Reading {
@@ -130,10 +130,56 @@ fn a_window_that_turned_keeps_its_place_without_a_number() {
 #[test]
 fn an_extra_account_never_wears_the_number_of_the_main_one() {
     let main = Example::new(CliBackend::Claude, "Max", &[(WEEK, 72.0, 4_560)]).quota();
-    let reading = Reading::new(&main, Some("work"), Utc::now());
+    let reading = Reading::new(&main, &Account::Extra("work".into()), Utc::now());
     assert!(reading.rings().is_empty() && reading.bars.is_empty());
     assert_eq!(reading.plan, None);
     assert!(reading.silence.unwrap().contains("“work”"));
+    // Not knowing which account it is shows no number either.
+    let unknown = Reading::new(&main, &Account::Unknown, Utc::now());
+    assert!(unknown.rings().is_empty() && unknown.silence.is_some());
+}
+
+/// Every place that says a number of the open project asks whose it is.
+#[gpui::test]
+fn no_place_shows_the_number_of_the_main_account_to_a_project_of_another(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, demo(41.0));
+    let tightest = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |model, cx| {
+            model.tightest_quota(cx).map(|(name, used, _)| (name, used))
+        })
+    };
+    assert_eq!(
+        tightest(visual),
+        Some(("Antigravity · Claude and GPT".into(), 54.0))
+    );
+    model.update(visual, |model, _| {
+        model.quota.overview = Some(demo(8.0));
+    });
+    assert_eq!(tightest(visual), Some(("Claude".into(), 92.0)));
+    model.update(visual, |model, _| {
+        model
+            .quota
+            .accounts
+            .insert(CliBackend::Claude, "work".into());
+    });
+    assert_eq!(tightest(visual).unwrap().0, "Antigravity · Claude and GPT");
+    model.update(visual, |model, _| model.quota.accounts_unknown = true);
+    assert_eq!(tightest(visual), None);
+}
+
+#[test]
+fn antigravity_without_its_own_group_has_an_empty_ring() {
+    let mut quota = Example::new(CliBackend::Antigravity, "Pro", &[])
+        .other(&[(WEEK, 12.0, 6_720)])
+        .quota();
+    quota.model_limits.clear();
+    let reading = Reading::new(&quota, &Account::Main, Utc::now());
+    assert!(
+        reading.rings().is_empty(),
+        "the other quota is not the ring's"
+    );
+    assert_eq!(reading.others.len(), 1);
+    assert_eq!(reading.centre(), Centre::Dot);
 }
 
 #[test]
@@ -305,6 +351,44 @@ fn hovering_opens_the_card_and_the_way_to_it_keeps_it_open(cx: &mut TestAppConte
     assert_eq!(card(&model, visual), Some((CliBackend::Codex, false)));
 }
 
+/// A fast hand is on the ring in one message and on the card in the next, with nothing in between.
+#[gpui::test]
+fn a_jump_from_the_ring_to_the_card_or_to_another_ring_closes_nothing(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, demo(41.0));
+    let (claude, codex) = (ring(visual, "claude"), ring(visual, "codex"));
+    hover(&model, visual, claude);
+    wait(&model, visual, 160);
+    let sheet = visual.debug_bounds("quota-card").unwrap();
+    hover(&model, visual, sheet.center());
+    wait(&model, visual, 1_000);
+    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
+    hover(&model, visual, codex);
+    wait(&model, visual, 1_000);
+    assert_eq!(card(&model, visual), Some((CliBackend::Codex, false)));
+    hover(&model, visual, claude);
+    wait(&model, visual, 1_000);
+    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
+    // The same jump before any card is open does not cancel the one that is on its way.
+    hover(&model, visual, away());
+    wait(&model, visual, 1_000);
+    hover(&model, visual, codex);
+    hover(&model, visual, claude);
+    wait(&model, visual, 1_000);
+    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
+    // `Esc` with the pointer on the card: the next card still closes by itself.
+    let sheet = visual.debug_bounds("quota-card").unwrap();
+    hover(&model, visual, sheet.center());
+    visual.simulate_keystrokes("escape");
+    settle(&model, visual);
+    assert_eq!(card(&model, visual), None);
+    hover(&model, visual, codex);
+    wait(&model, visual, 160);
+    assert!(card(&model, visual).is_some());
+    hover(&model, visual, away());
+    wait(&model, visual, 210);
+    assert_eq!(card(&model, visual), None);
+}
+
 #[gpui::test]
 fn a_click_keeps_the_card_until_something_closes_it(cx: &mut TestAppContext) {
     let (model, visual) = open(cx, demo(41.0));
@@ -321,6 +405,26 @@ fn a_click_keeps_the_card_until_something_closes_it(cx: &mut TestAppContext) {
     assert_eq!(card(&model, visual), kept);
     click(&model, visual, codex);
     assert_eq!(card(&model, visual), Some((CliBackend::Codex, true)));
+    // The hand moves a little while it holds the button, and then stays: the next click closes.
+    click(&model, visual, codex);
+    assert_eq!(card(&model, visual), None);
+    visual.simulate_mouse_down(claude, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(
+        claude + point(px(1.0), px(0.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    visual.simulate_mouse_up(claude, MouseButton::Left, Modifiers::default());
+    settle(&model, visual);
+    assert_eq!(card(&model, visual), kept);
+    visual.simulate_click(claude, Modifiers::default());
+    settle(&model, visual);
+    assert_eq!(
+        card(&model, visual),
+        None,
+        "the second click opened it again"
+    );
+    click(&model, visual, codex);
     // Another click on the same ring, `Esc`, or a click outside close it.
     click(&model, visual, codex);
     assert_eq!(card(&model, visual), None);

@@ -177,7 +177,8 @@ fn connection_card(
             if cli.state == CliAvailabilityState::Available {
                 card = card.child(quota_bar::windows_block(
                     quota,
-                    None,
+                    // The page is of the main sign-in of each CLI, whatever project is open.
+                    &crate::quota_ring::Account::Main,
                     "settings",
                     Utc::now(),
                 ));

@@ -226,7 +226,7 @@ pub fn left_text(left: f64) -> String {
 
 /// A window as long as `minutes`, give or take 5%: a CLI may report 10,079 minutes for a week.
 fn about(length: u32, minutes: u32) -> bool {
-    length.abs_diff(minutes) * 20 <= minutes
+    length.abs_diff(minutes).saturating_mul(20) <= minutes
 }
 
 pub fn window_label(minutes: Option<u32>) -> String {
@@ -370,6 +370,7 @@ mod tests {
         assert_eq!(window_label(Some(360)), "6h");
         assert_eq!(window_label(Some(240)), "4h");
         assert_eq!(window_label(Some(8_640)), "6 days");
+        assert!(window_label(Some(u32::MAX)).ends_with(" min"));
         assert_eq!(window_label(None), "Limit");
         // The UI shows source labels verbatim; their separator must survive as one character.
         assert_eq!(

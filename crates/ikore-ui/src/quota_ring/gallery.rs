@@ -10,7 +10,7 @@ use ikore_core::quota::{
 use ikore_core::terminals::CliBackend;
 
 use super::draw::RING;
-use super::reading::Reading;
+use super::reading::{Account, Reading};
 use crate::theme;
 
 const WEEK: u32 = 10_080;
@@ -251,7 +251,8 @@ pub(crate) fn sheet() -> AnyElement {
         .enumerate()
         .map(|(index, (name, example, account))| {
             let quota = example.quota();
-            let reading = Reading::new(&quota, account, now);
+            let account = account.map_or(Account::Main, |name| Account::Extra(name.into()));
+            let reading = Reading::new(&quota, &account, now);
             let said = if let Some(silence) = &reading.silence {
                 silence.clone()
             } else {
@@ -263,7 +264,7 @@ pub(crate) fn sheet() -> AnyElement {
                     .join(", ")
             };
             div()
-                .w(px(410.0))
+                .w(px(384.0))
                 .h(px(104.0))
                 .flex()
                 .items_center()
@@ -316,7 +317,7 @@ pub(crate) fn sheet() -> AnyElement {
         .text_color(theme::text())
         .p(px(40.0))
         .flex()
-        .gap(px(24.0))
+        .gap(px(12.0))
         .children(columns)
         .into_any_element()
 }

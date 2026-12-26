@@ -230,7 +230,7 @@ impl AppModel {
             }
         } else {
             self.close_dropdown(cx);
-            self.quota.card = None;
+            self.quota.drop_card();
             self.notifications.return_focus = window.focused(cx);
             self.notifications.history_open = true;
             self.notifications.queue.mark_read();

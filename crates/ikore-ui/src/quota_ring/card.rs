@@ -41,10 +41,7 @@ impl AppModel {
             .iter()
             .flat_map(|overview| &overview.backends)
             .filter(|quota| shows(quota))
-            .map(|quota| {
-                let account = self.quota.accounts.get(&quota.backend);
-                Reading::new(quota, account.map(String::as_str), now)
-            })
+            .map(|quota| Reading::new(quota, &self.quota.account(quota.backend), now))
             .collect()
     }
 
@@ -72,6 +69,7 @@ impl AppModel {
     }
 
     fn quota_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.quota.over_card = hovered;
         if hovered {
             self.quota.card_timer = None;
         } else {
@@ -79,12 +77,16 @@ impl AppModel {
         }
     }
 
-    /// Closes in a moment, unless the pointer gets to the card or to another ring first.
+    /// Closes in a moment, unless the pointer gets to the card or to another ring first. One move
+    /// can reach the new place and leave the old one, and says so in any order.
     fn leave_quota_card(&mut self, cx: &mut Context<Self>) {
+        if self.quota.over_card || self.quota.over_ring.is_some() {
+            return;
+        }
         self.quota.card_timer = None;
         if self.quota.card.is_some_and(|card| !card.pinned) {
             self.quota_card_later(CLOSE_AFTER, cx, |model, cx| {
-                model.quota.card = None;
+                model.quota.drop_card();
                 cx.notify();
             });
         }
@@ -143,8 +145,7 @@ impl AppModel {
 
     /// Closes the card and gives the focus back to the ring, if the card had it.
     pub(crate) fn close_quota_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.quota.card = None;
-        self.quota.card_timer = None;
+        self.quota.drop_card();
         let back = self.quota.return_focus.take();
         let inside = self
             .quota
@@ -267,6 +268,11 @@ pub(crate) fn rings(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
             .on_hover(cx.listener(move |model, hovered: &bool, _, cx| {
                 model.quota_ring_hovered(backend, *hovered, cx);
             }))
+            // A held button counts as not hovered. The press itself says where the pointer is, and
+            // it says so before the card takes the press as one outside of it.
+            .capture_any_mouse_down(cx.listener(move |model, _, _, _| {
+                model.quota.over_ring = Some(backend);
+            }))
             .on_click(cx.listener(move |model, event: &ClickEvent, window, cx| {
                 model.quota_ring_clicked(backend, event, window, cx);
             }))
@@ -304,8 +310,7 @@ pub(crate) fn card(
         .iter()
         .position(|reading| reading.backend == open.backend);
     let (Some(place), false) = (place, covered) else {
-        model.quota.card = None;
-        model.quota.card_timer = None;
+        model.quota.drop_card();
         return None;
     };
     let reading = &readings[place];

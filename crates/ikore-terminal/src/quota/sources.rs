@@ -264,7 +264,7 @@ struct ModelLimit {
     resets_at: Option<String>,
 }
 
-fn reset_time(value: Option<&str>) -> Result<Option<DateTime<Utc>>, UnavailableReason> {
+pub(crate) fn reset_time(value: Option<&str>) -> Result<Option<DateTime<Utc>>, UnavailableReason> {
     value
         .map(|reset| {
             DateTime::parse_from_rfc3339(reset)

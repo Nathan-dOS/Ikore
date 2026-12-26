@@ -108,8 +108,8 @@ pub(super) struct StageConfiguration<'a> {
     pub(super) custom_executable_input: Option<gpui::Entity<crate::text_input::NativeTextInput>>,
     pub(super) custom_args_input: Option<gpui::Entity<crate::text_input::NativeTextInput>>,
     pub(super) quota: Option<ikore_core::quota::BackendQuota>,
-    /// The extra account the project uses with that CLI: its quota is not read.
-    pub(super) quota_account: Option<String>,
+    /// Whose quota the project spends with that CLI.
+    pub(super) quota_account: crate::quota_ring::Account,
     /// The transport's segmented control (CLI or API).
     pub(super) transport: AnyElement,
     pub(super) thinking_available: bool,
@@ -306,7 +306,7 @@ pub(super) fn stage_configuration(
             quota.as_ref().and_then(|quota| {
                 crate::quota_bar::card_rows(
                     quota,
-                    quota_account.as_deref(),
+                    &quota_account,
                     role.as_str(),
                     chrono::Utc::now(),
                 )

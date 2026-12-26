@@ -125,6 +125,10 @@ pub(crate) enum VisualQaScenario {
     Notes(crate::notes_v4::shots::Shot),
     /// 4F: every live icon at eleven instants.
     LiveIcons,
+    /// The same for the icons around the rail.
+    LiveIconsAround,
+    /// 4F: the rings to use by hand; Refresh spends a little.
+    RingsDemo,
     /// 4F: every face and every situation of a quota ring.
     QuotaRings,
     /// 4F: the card of one ring, kept open.
@@ -251,8 +255,9 @@ impl VisualQaScenario {
             "4d5a-wide" => Some(Self::HomeWide),
             "4d5a-project" => Some(Self::HomeProject),
             "4f-icons" => Some(Self::LiveIcons),
+            "4f-icons-around" => Some(Self::LiveIconsAround),
             "4f-rings" => Some(Self::QuotaRings),
-            "demo-4f" => Some(Self::HomeQueue),
+            "demo-4f" => Some(Self::RingsDemo),
             raw if raw.starts_with("4f-card-") => QuotaCard::ALL
                 .into_iter()
                 .find(|(_, id)| *id == raw)
@@ -350,6 +355,8 @@ impl VisualQaScenario {
             Self::HomeWide => "4d5a-wide",
             Self::HomeProject => "4d5a-project",
             Self::LiveIcons => "4f-icons",
+            Self::LiveIconsAround => "4f-icons-around",
+            Self::RingsDemo => "demo-4f",
             Self::QuotaRings => "4f-rings",
             Self::QuotaCard(card) => QuotaCard::ALL
                 .into_iter()
@@ -978,15 +985,22 @@ impl AppModel {
             VisualQaScenario::ShellCollapsedPanel
             | VisualQaScenario::PipelinesTerminals
             | VisualQaScenario::PipelinesResources => (true, false),
-            VisualQaScenario::LiveIcons | VisualQaScenario::QuotaRings => (false, false),
-            VisualQaScenario::QuotaCard(_) => (false, true),
+            VisualQaScenario::LiveIcons
+            | VisualQaScenario::LiveIconsAround
+            | VisualQaScenario::QuotaRings => (false, false),
+            VisualQaScenario::QuotaCard(_) | VisualQaScenario::RingsDemo => (false, true),
             _ => (true, true),
         };
         self.projects_sidebar.open = sidebar;
         self.set_context_rail_collapsed(!panel, cx);
         match scenario {
-            VisualQaScenario::LiveIcons | VisualQaScenario::QuotaRings => {
+            VisualQaScenario::LiveIcons
+            | VisualQaScenario::LiveIconsAround
+            | VisualQaScenario::QuotaRings => self.select_view(AppView::Home, cx),
+            VisualQaScenario::RingsDemo => {
+                self.seed_home_demo(false, cx);
                 self.select_view(AppView::Home, cx);
+                self.quota.overview = Some(crate::quota_ring::gallery::demo(41.0));
             }
             VisualQaScenario::QuotaCard(card) => {
                 self.seed_home_demo(false, cx);
@@ -1380,6 +1394,34 @@ pub(crate) fn component_gallery(
 }
 
 impl AppModel {
+    /// The demonstration has no account to read: its Refresh spends 9% of Claude's 5 hours, down
+    /// to the end and back to full, so the ring is seen to slide, warn and stop.
+    pub(crate) fn refresh_quota_demo(&mut self, cx: &mut Context<Self>) -> bool {
+        use ikore_core::terminals::CliBackend::Claude;
+        if self.visual_qa.as_ref().map(|qa| qa.scenario) != Some(VisualQaScenario::RingsDemo) {
+            return false;
+        }
+        let left = self
+            .quota
+            .backend(Claude)
+            .and_then(|quota| quota.snapshot.as_ref())
+            .and_then(|snapshot| {
+                snapshot
+                    .windows
+                    .iter()
+                    .find(|w| w.window_minutes == Some(300))
+            })
+            .map_or(41.0, ikore_core::quota::QuotaWindow::left_percent);
+        let next = if left <= 0.0 {
+            100.0
+        } else {
+            (left - 9.0).max(0.0)
+        };
+        self.quota.overview = Some(crate::quota_ring::gallery::demo(next));
+        cx.notify();
+        true
+    }
+
     fn show_quota_card(&mut self, card: QuotaCard, cx: &mut Context<Self>) {
         use crate::quota_ring::gallery::{Example, demo, overview};
         use ikore_core::terminals::CliBackend::{Antigravity, Claude, Codex};
@@ -1417,8 +1459,13 @@ pub(crate) fn ring_gallery(model: &AppModel) -> Option<gpui::AnyElement> {
 
 /// The movement of the live icons, instant by instant, for the captures only.
 pub(crate) fn icon_gallery(model: &AppModel, window: &Window) -> Option<gpui::AnyElement> {
-    (model.visual_qa.as_ref()?.scenario == VisualQaScenario::LiveIcons)
-        .then(|| crate::live_icon::gallery::sheet(window.viewport_size().height.into()))
+    let around = match model.visual_qa.as_ref()?.scenario {
+        VisualQaScenario::LiveIcons => false,
+        VisualQaScenario::LiveIconsAround => true,
+        _ => return None,
+    };
+    let height = window.viewport_size().height.into();
+    Some(crate::live_icon::gallery::sheet(height, around))
 }
 
 #[cfg(test)]

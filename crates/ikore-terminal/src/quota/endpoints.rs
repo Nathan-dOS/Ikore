@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::http::{CLAUDE_USAGE_URL, CODEX_USAGE_URL, EndpointError, QuotaHttp};
 use super::model::{QuotaWindow, UnavailableReason};
-use super::sources::{claude_window, epoch_seconds};
+use super::sources::{claude_window, epoch_seconds, reset_time};
 use super::{QuotaReading, SourceError, credentials};
 use crate::terminals::CliBackend;
 
@@ -101,14 +101,7 @@ pub(crate) fn parse_claude(body: Value) -> Result<QuotaReading, UnavailableReaso
             continue;
         };
         let (scope, minutes) = claude_window(name).ok_or(UnavailableReason::UnexpectedResponse)?;
-        let resets_at = window
-            .resets_at
-            .map(|reset| {
-                DateTime::parse_from_rfc3339(&reset)
-                    .map(|reset| reset.to_utc())
-                    .map_err(|_| UnavailableReason::UnexpectedResponse)
-            })
-            .transpose()?;
+        let resets_at = reset_time(window.resets_at.as_deref())?;
         reading.push(
             QuotaWindow::new(scope, utilization, Some(minutes), resets_at)
                 .map_err(|_| UnavailableReason::UnexpectedResponse)?,

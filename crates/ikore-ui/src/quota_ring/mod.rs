@@ -16,7 +16,7 @@ mod tests;
 pub(crate) use card::{OpenCard, card, rings};
 pub(crate) use draw::load_asset;
 pub(crate) use face::LOW_PERCENT;
-pub(crate) use reading::{Bar, Reading};
+pub(crate) use reading::{Account, Bar, Reading};
 pub(crate) use rows::parts;
 
 /// How many frames the rings and bars have asked for. At rest they ask for none.
