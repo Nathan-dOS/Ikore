@@ -2,21 +2,20 @@
 //! actions and the conversation that changes this note only, with what changed lit for a while
 //! and Undo on the last answer.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText, div,
-    prelude::*, px,
+    AnyElement, Bounds, Context, Div, FontWeight, HighlightStyle, Hsla, Pixels, SharedString,
+    StyledText, div, prelude::*, px,
 };
 use ikore_core::companion_notes::{
     CompanionNote, NoteSource, NoteStatus, NoteTurn, NoteTurnKind, explain_note_failure,
 };
 use ikore_core::feature_forge::TurnFailureKind;
 
-use super::view::PAGE_FADES_OUT;
 use super::{
-    Changed, HIGHLIGHT_FADES, HIGHLIGHT_HOLDS, NotesAction, OPENS, PAGE_APPEARS, content_lines,
-    count, when_long,
+    CLOSES, Changed, GHOST_FADES, HIGHLIGHT_FADES, HIGHLIGHT_HOLDS, NotesAction, OPENS, WORDS_COME,
+    WORDS_LEAVE, Zoom, content_lines, count, when_long,
 };
 use crate::app_model::AppModel;
 use crate::forge_v4::view::button;
@@ -38,58 +37,142 @@ fn selectable(id: impl Into<SharedString>, text: impl Into<String>) -> Div {
         .child(SelectableMessage::new(id, text))
 }
 
-/// How visible the page is, or `None` when there is none on screen.
-fn shown(model: &AppModel, at: Instant) -> Option<(String, f32)> {
-    if let Some(zoom) = &model.notes.zoom {
-        let passed = at.saturating_duration_since(zoom.since);
-        if zoom.back {
-            if passed < PAGE_FADES_OUT {
-                let part = passed.as_secs_f32() / PAGE_FADES_OUT.as_secs_f32();
-                return Some((zoom.note.clone(), 1.0 - part));
-            }
-        } else if model.notes.open.as_deref() == Some(zoom.note.as_str()) {
-            let part = passed.saturating_sub(OPENS).as_secs_f32() / PAGE_APPEARS.as_secs_f32();
-            return Some((zoom.note.clone(), part.min(1.0)));
-        }
+/// A note between its card and its page (`R119`). The note itself grows out of the card and
+/// folds back into it, so it is there when the growth ends and the wall never shows through it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Unfold {
+    /// Where the card or the page is, in the stage.
+    pub place: Bounds<Pixels>,
+    /// How far left the page sits inside it: its column starts at the edge of the card.
+    pub shift: Pixels,
+    /// How much of the words shows.
+    pub words: f32,
+    /// What is left of the card's own face, and of its outline.
+    pub face: f32,
+    pub outline: f32,
+    /// The folded card giving way to the one on the wall.
+    pub solid: f32,
+}
+
+pub(crate) fn unfold(zoom: &Zoom, stage: Bounds<Pixels>, at: Instant) -> Unfold {
+    let passed = at.saturating_duration_since(zoom.since);
+    let over = |after: Duration, length: Duration| {
+        (passed.saturating_sub(after).as_secs_f32() / length.as_secs_f32()).min(1.0)
+    };
+    let length = if zoom.back { CLOSES } else { OPENS };
+    let t = motion::ease_page(over(Duration::ZERO, length));
+    // 0 is the card, 1 is the page.
+    let grown = if zoom.back { 1.0 - t } else { t };
+    let card = zoom.from.origin - stage.origin;
+    let mix = |from: Pixels, to: Pixels| from + (to - from) * grown;
+    let column = ((stage.size.width - px(PAGE_WIDTH)) / 2.0).max(px(0.0));
+    Unfold {
+        place: Bounds::new(
+            gpui::point(mix(card.x, px(0.0)), mix(card.y, px(0.0))),
+            gpui::size(
+                mix(zoom.from.size.width, stage.size.width),
+                mix(zoom.from.size.height, stage.size.height),
+            ),
+        ),
+        shift: column * (1.0 - grown),
+        words: if zoom.back {
+            1.0 - over(Duration::ZERO, WORDS_LEAVE)
+        } else {
+            over(Duration::ZERO, WORDS_COME)
+        },
+        face: (1.0 - grown).clamp(0.0, 1.0),
+        outline: if zoom.back {
+            over(Duration::ZERO, WORDS_LEAVE)
+        } else {
+            1.0 - over(OPENS * 3 / 5, OPENS * 2 / 5)
+        },
+        solid: if zoom.back {
+            1.0 - over(CLOSES, GHOST_FADES)
+        } else {
+            1.0
+        },
     }
-    model.notes.open.clone().map(|id| (id, 1.0))
 }
 
 pub(crate) fn page(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     if model.notes.review.is_some() {
         return None;
     }
-    let (id, opacity) = shown(model, Instant::now())?;
-    let note = model.notes.note(&id)?.clone();
-    Some(
+    // The note on screen: the one folding back into its card, or the open one.
+    let open = model.notes.open.as_deref();
+    let zoom = model.notes.zoom.as_ref().filter(|zoom| {
+        if zoom.back {
+            open.is_none()
+        } else {
+            open == Some(zoom.note.as_str())
+        }
+    });
+    let id = zoom.map(|zoom| zoom.note.as_str()).or(open)?;
+    let note = model.notes.note(id)?.clone();
+    let stage = model.notes.stage.get();
+    let moving = zoom
+        .filter(|_| stage.size.width > px(1.0))
+        .map(|zoom| (unfold(zoom, stage, Instant::now()), zoom.back));
+    let words = moving.map_or(1.0, |(unfold, _)| unfold.words);
+    // Words that have left the folding card are not worked out again.
+    let content = (words > 0.0 || moving.is_none_or(|(_, back)| !back)).then(|| {
         div()
-            .id("notes-page")
-            .debug_selector(|| "notes-page".into())
-            .absolute()
-            .inset_0()
-            .bg(theme::bg())
-            .opacity(opacity)
-            .occlude()
-            .overflow_y_scroll()
-            .track_scroll(&model.notes.page_scroll)
+            .w_full()
+            .max_w(px(PAGE_WIDTH))
+            .flex_shrink_0()
+            .px(px(24.0))
+            .pt(px(16.0))
+            .pb(px(34.0))
             .flex()
             .flex_col()
-            .items_center()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(PAGE_WIDTH))
-                    .flex_shrink_0()
-                    .px(px(24.0))
-                    .pt(px(16.0))
-                    .pb(px(34.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .children(body(model, &note, cx)),
-            )
-            .into_any_element(),
-    )
+            .gap(px(12.0))
+            .children(body(model, &note, cx))
+    });
+    // The page keeps the size of the stage while its frame grows, so no line wraps anew.
+    let sheet = div()
+        .id("notes-page")
+        .debug_selector(|| "notes-page".into())
+        .absolute()
+        .overflow_y_scroll()
+        .track_scroll(&model.notes.page_scroll)
+        .flex()
+        .flex_col()
+        .items_center()
+        .opacity(words)
+        .children(content);
+    let frame = div().absolute().overflow_hidden().bg(theme::bg());
+    let frame = match moving {
+        None => frame.inset_0().occlude().child(sheet.inset_0()),
+        Some((unfold, back)) => {
+            let corner = px(12.0 * unfold.face);
+            let over_it = || div().absolute().inset_0().rounded(corner);
+            frame
+                .debug_selector(|| "notes-zoom".into())
+                .left(unfold.place.origin.x)
+                .top(unfold.place.origin.y)
+                .w(unfold.place.size.width)
+                .h(unfold.place.size.height)
+                .rounded(corner)
+                .opacity(unfold.solid)
+                // A folding card lets the pointer through to the wall it goes back to.
+                .when(!back, InteractiveElement::occlude)
+                .child(over_it().bg(theme::surface()).opacity(unfold.face))
+                .child(
+                    sheet
+                        .top_0()
+                        .left(-unfold.shift)
+                        .w(stage.size.width)
+                        .h(stage.size.height),
+                )
+                .child(
+                    over_it()
+                        .border_1()
+                        .border_color(theme::accent())
+                        .opacity(unfold.outline),
+                )
+        }
+    };
+    Some(frame.into_any_element())
 }
 
 /// What the last adjustment changed in this note, and how strongly it is still lit.
