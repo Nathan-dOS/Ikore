@@ -1335,6 +1335,43 @@ fn the_top_line_follows_the_titles_of_a_page(cx: &mut TestAppContext) {
     assert_ne!(first, last);
 }
 
+/// A file in a folder Git ignores is lit in the tree, and reading it does not fold its folder.
+#[gpui::test]
+fn a_file_of_an_ignored_folder_is_lit_in_the_tree(cx: &mut TestAppContext) {
+    use crate::workspace_v4::{Root, tree::Row};
+    let (model, visual) = open(cx, Shot::Log);
+    let place = |visual: &mut VisualTestContext| {
+        model.update(visual, |m, cx| {
+            m.ws_rows(cx);
+            let state = &m.workspace_v4;
+            let open = state
+                .rows
+                .iter()
+                .any(|row| matches!(row, Row::Folder { path, open: true, .. } if path == "logs"));
+            let lit = state
+                .rows
+                .iter()
+                .any(|row| row.key().is_some() && row.key() == state.current.as_ref());
+            (open, lit)
+        })
+    };
+    assert_eq!(place(visual), (true, true), "opened by its name");
+    let log = model
+        .read_with(visual, |m, _| m.workspace_v4.current.clone())
+        .expect("the log");
+    // From the tree: its folder is folded, unfolded, and the file is opened again.
+    open_path(&model, visual, "README.md");
+    for open in [false, true] {
+        model.update(visual, |m, cx| {
+            m.ws_toggle_folder(Root::Project, "logs".into(), cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(place(visual).0, open);
+    }
+    click(visual, format!("ws-file:{}", log.id()));
+    assert_eq!(place(visual), (true, true), "opened from the tree");
+}
+
 /// The same in code: the symbol over the first lines in sight, by its line, since names repeat.
 #[gpui::test]
 fn the_top_line_follows_the_symbols_of_the_code(cx: &mut TestAppContext) {

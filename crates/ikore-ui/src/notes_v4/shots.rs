@@ -117,6 +117,10 @@ fn voice(dictation: Dictation) -> VoiceStatus {
 
 impl AppModel {
     pub(crate) fn open_notes_shot(&mut self, shot: Shot, cx: &mut Context<Self>) {
+        if shot == Shot::Wall && crate::workspace_v4::shots::used_by_hand() {
+            // The rail leads to the Workspace, which has its demonstration too.
+            self.open_workspace_shot(crate::workspace_v4::shots::Shot::Demo, cx);
+        }
         self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
         self.voice_status = Some(voice(Dictation::Idle));
         if shot == Shot::FromHome {

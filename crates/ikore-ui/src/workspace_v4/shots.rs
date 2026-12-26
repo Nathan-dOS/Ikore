@@ -196,6 +196,11 @@ const CLOSED: [&str; 11] = [
     "observatory",
 ];
 
+/// The demonstration is opened for a person, not for a capture or a test.
+pub(crate) fn used_by_hand() -> bool {
+    !cfg!(test) && std::env::var_os("IKORE_VISUAL_QA_READY_FILE").is_none()
+}
+
 impl AppModel {
     pub(crate) fn open_workspace_shot(&mut self, shot: Shot, cx: &mut Context<Self>) {
         self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
@@ -203,9 +208,7 @@ impl AppModel {
         // The live shot shows Ferro in the middle of writing.
         let live = shot == Shot::Live;
         // By hand, Ferro is still writing; captures and tests hold still.
-        let by_hand = shot == Shot::Demo
-            && !cfg!(test)
-            && std::env::var_os("IKORE_VISUAL_QA_READY_FILE").is_none();
+        let by_hand = shot == Shot::Demo && used_by_hand();
         let written = match (live, by_hand) {
             (true, _) => 7,
             (_, true) => 2,
@@ -223,8 +226,14 @@ impl AppModel {
         }
         self.workspace_v4.fixed_now = Some(SHOT_NOW);
         self.workspace_v4.backend = Some(Arc::new(backend));
+        // By hand it is the project of the other screens, which Notes names.
+        let project = if by_hand {
+            crate::pipelines_v4::demo::PROJECT
+        } else {
+            PROJECT
+        };
         self.workspace.update(cx, |workspace, _| {
-            workspace.project_id = Some(PROJECT.into());
+            workspace.project_id = Some(project.into());
             workspace.root_path = Some(ROOT.into());
             workspace.folders.toggled = if many {
                 [
@@ -294,6 +303,10 @@ impl AppModel {
                     entered: std::time::Instant::now(),
                 });
             }
+        }
+        if by_hand {
+            // The rail leads to Notes, which has its demonstration too.
+            self.seed_notes_demo(false, cx);
         }
     }
 

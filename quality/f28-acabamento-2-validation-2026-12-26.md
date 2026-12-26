@@ -10,6 +10,7 @@ No new function. Each state was set beside the v4 prototype and brought closer t
 | Screen | Before | Now |
 |---|---|---|
 | Workspace, tree | Names in grey, no colour for data, logs and notebooks, a chosen file brought to any height. | Names read, a colour per type, whole rows under `Highlighted`, and a decision told as `044 Sky stars and host search`. |
+| Workspace, ignored folder | Reading a file in it folded the folder. | It stays open, with the file lit. |
 | Workspace, page | Code in a sentence was a tinted word; front matter a loose table; every part of a note the same. | Terminal letters on a soft ground, a `Properties` box, quiet parts, `Human notes` apart, a Star with the colour of its state. |
 | Workspace, code | A colour drawn from the name of an agent. | The colour of its role, as in Logs, Pulsations and Pipelines. |
 | Workspace, log | A line as it is written. | Columns, with a count per level. What is picked and copied is still the line. |
@@ -40,9 +41,12 @@ covered the words of an arrow; small words over a tint did not read on a light s
 smaller ones. The crash: words picked in a page that an agent writes again could end inside a
 letter of the new text, and a release build aborts.
 
+**Walking the steps of the report** found that a folder Git ignores folded when a file in it was
+read (from 4D4), and that each demonstration left the other screen of this pass without data.
+
 ## Evidence
 
-- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`): 4,594 tests, all passed, 34 skipped, 1 flaky (the CLI executor, away from these screens), green with `--profile strict`. It ran on `8dfec85`; what follows it is documentation and one comment.
+- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`): 4,594 tests, all passed, 34 skipped, 1 flaky (the CLI executor, away from these screens), green with `--profile strict`. It ran on `8dfec85`; after the last two fixes the 1,117 tests of the interface ran again and passed, and the CI of the pull request runs them all.
 - **Gates**: formatting, crate boundaries, GPUI structure and Clippy with `-D warnings`.
 - **Existing tests that changed**: none.
 - **By hand**: mouse and keyboard on the real window, on the demonstration and on a small Git project with the real core: the log, the table, the code with its structure, a page written again under a pick, a capture and an adjustment (demonstration).

@@ -1377,6 +1377,21 @@ impl AppModel {
                     } else {
                         format!("{above}/{part}")
                     };
+                    // An ignored folder is closed until it is opened, and its content is listed
+                    // then: what is under it comes into the tree with it.
+                    if self.ws_is_ignored_folder(&above) {
+                        if !self.workspace.read(cx).folders.toggled.contains(&above) {
+                            let path = above.clone();
+                            self.workspace
+                                .update(cx, |workspace, _| workspace.folders.toggle(&path));
+                            self.workspace_v4.rows_stale = true;
+                        }
+                        if !self.workspace_v4.folders.contains_key(&above) {
+                            self.ws_list_folder(above.clone(), cx);
+                            break;
+                        }
+                        continue;
+                    }
                     let open = tree::expanded(&self.workspace.read(cx).folders, &above, files);
                     if !open {
                         let path = above.clone();
@@ -1441,38 +1456,57 @@ impl AppModel {
         }
     }
 
+    /// A folder Git ignores, or one inside it.
+    fn ws_is_ignored_folder(&self, path: &str) -> bool {
+        let state = &self.workspace_v4;
+        let inside = state.folders.values().flatten();
+        state
+            .listing
+            .entries
+            .iter()
+            .any(|entry| entry.folder && entry.ignored && entry.path == path)
+            || inside
+                .into_iter()
+                .any(|entry| entry.folder && entry.path == path)
+    }
+
+    /// Lists what is in an ignored folder; the file being read is shown once it is there.
+    fn ws_list_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        let (Some(root), Some(backend)) = (self.ws_root(cx), self.workspace_v4.backend.clone())
+        else {
+            return;
+        };
+        let epoch = self.workspace_v4.epoch;
+        let reply = backend.folder(root, path.clone());
+        cx.spawn(async move |this, cx| {
+            let Ok(entries) = reply.await else {
+                return;
+            };
+            let _ = this.update(cx, |model, cx| {
+                if model.workspace_v4.epoch != epoch {
+                    return;
+                }
+                let under = format!("{path}/");
+                model.workspace_v4.folders.insert(path, entries);
+                model.workspace_v4.rows_stale = true;
+                let reading = model.workspace_v4.current.clone();
+                if let Some(key) =
+                    reading.filter(|key| key.root == Root::Project && key.path.starts_with(&under))
+                {
+                    model.ws_reveal(&key, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn ws_toggle_folder(&mut self, root: Root, path: String, cx: &mut Context<Self>) {
         if root == Root::Project {
-            let ignored = self
-                .workspace_v4
-                .listing
-                .entries
-                .iter()
-                .any(|entry| entry.folder && entry.ignored && entry.path == path)
-                || self
-                    .workspace_v4
-                    .folders
-                    .values()
-                    .flatten()
-                    .any(|entry| entry.folder && entry.path == path);
             self.workspace
                 .update(cx, |workspace, _| workspace.folders.toggle(&path));
-            if ignored
-                && !self.workspace_v4.folders.contains_key(&path)
-                && let (Some(project_root), Some(backend)) =
-                    (self.ws_root(cx), self.workspace_v4.backend.clone())
-            {
-                let reply = backend.folder(project_root, path.clone());
-                cx.spawn(async move |this, cx| {
-                    if let Ok(entries) = reply.await {
-                        let _ = this.update(cx, |model, cx| {
-                            model.workspace_v4.folders.insert(path, entries);
-                            model.workspace_v4.rows_stale = true;
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+            if self.ws_is_ignored_folder(&path) && !self.workspace_v4.folders.contains_key(&path) {
+                self.ws_list_folder(path, cx);
             }
         } else if !self.workspace_v4.open_roots.remove(&(root, path.clone())) {
             self.workspace_v4.open_roots.insert((root, path));
