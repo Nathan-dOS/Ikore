@@ -2,9 +2,9 @@
 //! "Review new", the way to the Forge, the Home and the voice. The legacy layout tests of the first
 //! Notes view live on here, each against the part that replaced it (`F28-C4-D07`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use ikore_core::companion_notes::{NoteSource, NoteStatus, NoteTag};
 use ikore_core::voice::{Dictation, Hotkey, RuntimeStatus, VoiceSettings, VoiceStatus};
 
@@ -892,5 +892,49 @@ fn a_home_of_one_project_reviews_the_new_notes_of_that_project(cx: &mut TestAppC
             .as_ref()
             .map(|r| r.ids.clone())),
         Some(vec!["n3".to_owned()])
+    );
+}
+
+#[test]
+fn the_note_is_whole_when_its_card_finishes_growing() {
+    use super::page::unfold;
+    use super::{CLOSES, GHOST_FADES, OPENS, Zoom};
+
+    let stage = Bounds::new(point(px(90.0), px(80.0)), size(px(1100.0), px(800.0)));
+    let card = Bounds::new(point(px(110.0), px(500.0)), size(px(283.0), px(140.0)));
+    let since = Instant::now();
+    let zoom = |back| Zoom {
+        note: "n1".into(),
+        from: card,
+        since,
+        back,
+    };
+    let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() < 0.5;
+
+    let opening = zoom(false);
+    let first = unfold(&opening, stage, since);
+    assert!(near(first.place.size.width, card.size.width));
+    assert_eq!(first.words, 0.0);
+    // The words are all there while the card still grows, and stay to the end.
+    let growing = unfold(&opening, stage, since + OPENS / 2);
+    assert_eq!(growing.words, 1.0);
+    assert!(growing.place.size.width < stage.size.width);
+    let grown = unfold(&opening, stage, since + OPENS);
+    assert!(near(grown.place.origin.x, px(0.0)) && near(grown.place.origin.y, px(0.0)));
+    assert!(near(grown.place.size.width, stage.size.width) && near(grown.shift, px(0.0)));
+    assert_eq!(grown.words, 1.0);
+    assert!(grown.face < 0.01 && grown.outline < 0.01);
+
+    let closing = zoom(true);
+    // The words leave before the card gets small.
+    let halfway = unfold(&closing, stage, since + CLOSES / 2);
+    assert_eq!(halfway.words, 0.0);
+    assert!(halfway.place.size.width > card.size.width);
+    let folded = unfold(&closing, stage, since + CLOSES);
+    assert!(near(folded.place.size.width, card.size.width));
+    assert_eq!(folded.solid, 1.0);
+    assert_eq!(
+        unfold(&closing, stage, since + CLOSES + GHOST_FADES).solid,
+        0.0
     );
 }

@@ -39,11 +39,12 @@ pub(crate) use view::{
     crumbs, leave_to_wall, notes_screen, project_chip, search, status_segments, voice_segment,
 };
 
-/// A card grows into its page, and the page appears.
+/// A card grows into its page, the words of the note coming as it starts.
 pub(crate) const OPENS: Duration = Duration::from_millis(460);
-pub(crate) const PAGE_APPEARS: Duration = Duration::from_millis(220);
-/// The page shrinks back into its card, which then glows.
+pub(crate) const WORDS_COME: Duration = Duration::from_millis(200);
+/// The page folds back into its card, its words leaving first, and the card glows.
 pub(crate) const CLOSES: Duration = Duration::from_millis(440);
+pub(crate) const WORDS_LEAVE: Duration = Duration::from_millis(200);
 pub(crate) const GHOST_FADES: Duration = Duration::from_millis(240);
 pub(crate) const GLOWS: Duration = Duration::from_millis(1_200);
 /// Cards coming in on arrival, and again when the project filter changes.

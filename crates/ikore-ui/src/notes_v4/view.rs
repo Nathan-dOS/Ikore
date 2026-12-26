@@ -12,8 +12,8 @@ use ikore_core::voice::Dictation;
 
 use super::{
     ARRIVAL_STEP, ARRIVES, CARD_COMES, CARD_GAP, CARD_LEAVES, CARD_MIN, CLOSES, GHOST_FADES, GLOWS,
-    HIGHLIGHT_FADES, HIGHLIGHT_HOLDS, OPENS, PAGE_APPEARS, POPS, REFILTER_STEP, REFILTERS,
-    REVIEW_OPENS, STAGGERED, Spoken, TAB_COMES, TAB_STEP, WALL_PAD, count,
+    HIGHLIGHT_FADES, HIGHLIGHT_HOLDS, OPENS, POPS, REFILTER_STEP, REFILTERS, REVIEW_OPENS,
+    STAGGERED, Spoken, TAB_COMES, TAB_STEP, WALL_PAD, count,
 };
 use crate::app_model::AppModel;
 use crate::icons::Icon;
@@ -21,7 +21,6 @@ use crate::motion;
 use crate::theme;
 use crate::widgets::{icon, small_icon_button};
 
-pub(crate) const PAGE_FADES_OUT: std::time::Duration = std::time::Duration::from_millis(200);
 const SEARCH_ROWS: usize = 9;
 const SEARCH_WIDTH: f32 = 300.0;
 
@@ -59,7 +58,6 @@ pub(crate) fn notes_screen(
         .child(super::wall::wall(model, cx))
         .children(super::page::page(model, cx))
         .children(super::review::review(model, cx))
-        .children(zoom_card(model))
         .into_any_element()
 }
 
@@ -105,7 +103,7 @@ impl AppModel {
             let length = if zoom.back {
                 CLOSES + GHOST_FADES
             } else {
-                OPENS + PAGE_APPEARS.max(GHOST_FADES)
+                OPENS
             };
             if zoom.back && passed >= CLOSES && !notes.glow.contains_key(&zoom.note) {
                 notes.glow.insert(zoom.note.clone(), now);
@@ -140,43 +138,6 @@ impl AppModel {
             window.request_animation_frame();
         }
     }
-}
-
-/// The card that grows from the wall into the page, or folds back into its place (`R119`).
-fn zoom_card(model: &AppModel) -> Option<AnyElement> {
-    let zoom = model.notes.zoom.as_ref()?;
-    let stage = model.notes.stage.get();
-    if stage.size.width <= px(1.0) {
-        return None;
-    }
-    let passed = Instant::now().saturating_duration_since(zoom.since);
-    let length = if zoom.back { CLOSES } else { OPENS };
-    let t = motion::ease_page((passed.as_secs_f32() / length.as_secs_f32()).clamp(0.0, 1.0));
-    let card = (zoom.from.origin - stage.origin, zoom.from.size);
-    let full = (gpui::point(px(0.0), px(0.0)), stage.size);
-    let (from, to) = if zoom.back {
-        (full, card)
-    } else {
-        (card, full)
-    };
-    let mix = |a: gpui::Pixels, b: gpui::Pixels| a + (b - a) * t;
-    let gone =
-        (passed.saturating_sub(length).as_secs_f32() / GHOST_FADES.as_secs_f32()).clamp(0.0, 1.0);
-    Some(
-        div()
-            .debug_selector(|| "notes-zoom".into())
-            .absolute()
-            .left(mix(from.0.x, to.0.x))
-            .top(mix(from.0.y, to.0.y))
-            .w(mix(from.1.width, to.1.width))
-            .h(mix(from.1.height, to.1.height))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme::accent())
-            .bg(theme::surface())
-            .opacity((1.0 - gone) * if zoom.back { 0.92 } else { 1.0 })
-            .into_any_element(),
-    )
 }
 
 // ------------------------------------------------------------------ the top line
