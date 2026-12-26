@@ -61,7 +61,9 @@ fn fixture(state: &str, usage: Option<serde_json::Value>) -> Fixture {
     meter.set_foreground(true);
     // This build has the sign-in readers. After a request that fails, they would read the account
     // of whoever runs the test, over the network.
-    meter.set_endpoint_switch(CliBackend::Claude, false).unwrap();
+    meter
+        .set_endpoint_switch(CliBackend::Claude, false)
+        .unwrap();
     service.set_quota_usage_provider(Some(Arc::new(Adr028QuotaUsageProvider::new(meter.clone()))));
     Fixture {
         data,
