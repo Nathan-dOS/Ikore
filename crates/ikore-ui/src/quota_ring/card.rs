@@ -1,8 +1,6 @@
 //! The rings of the plan quota, at the left of the top line, and the card each one opens
-//! (F28 4F). Hovering opens the card, a click keeps it, and `Esc`, a click outside or another click
-//! on the ring close it.
-
-use std::time::Duration;
+//! (F28 4F). A click opens the card; another click on the ring, `Esc` or a click outside close it.
+//! The pointer alone opens nothing and moves nothing (`F28-C4-4F-39`).
 
 use chrono::Utc;
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, Window, deferred, div, prelude::*, px};
@@ -15,8 +13,6 @@ use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::theme;
 
-const OPEN_AFTER: Duration = Duration::from_millis(150);
-const CLOSE_AFTER: Duration = Duration::from_millis(200);
 /// The button is a little larger than its ring: the halo and the mark of the focus go around it.
 const BUTTON: f32 = RING + 6.0;
 /// Between the rings themselves there are 8 px.
@@ -24,14 +20,6 @@ const GAP: f32 = 8.0 - (BUTTON - RING);
 /// The first ring stands over the icon of Home, 37 px from the edge (`F28-C4-4F-20`).
 const LEFT: f32 = 37.0 - BUTTON / 2.0;
 const CARD_WIDTH: f32 = 348.0;
-
-/// The card that is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OpenCard {
-    pub(crate) backend: CliBackend,
-    /// Stays until it is closed, whatever the pointer does.
-    pub(crate) pinned: bool,
-}
 
 impl AppModel {
     fn quota_readings(&self) -> Vec<Reading> {
@@ -45,74 +33,8 @@ impl AppModel {
             .collect()
     }
 
-    /// The pointer came to a ring or left it.
-    fn quota_ring_hovered(&mut self, backend: CliBackend, hovered: bool, cx: &mut Context<Self>) {
-        if hovered {
-            self.quota.over_ring = Some(backend);
-            self.quota.card_timer = None;
-            match self.quota.card {
-                // A card that was kept is changed only by a click (`F28-C4-4F-16`).
-                Some(card) if card.pinned || card.backend == backend => {}
-                Some(_) => self.open_quota_card(backend, false, cx),
-                None => self.quota_card_later(OPEN_AFTER, cx, move |model, cx| {
-                    if model.quota.over_ring == Some(backend) {
-                        model.open_quota_card(backend, false, cx);
-                    }
-                }),
-            }
-        } else {
-            if self.quota.over_ring == Some(backend) {
-                self.quota.over_ring = None;
-            }
-            self.leave_quota_card(cx);
-        }
-    }
-
-    fn quota_card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.quota.over_card = hovered;
-        if hovered {
-            self.quota.card_timer = None;
-        } else {
-            self.leave_quota_card(cx);
-        }
-    }
-
-    /// Closes in a moment, unless the pointer gets to the card or to another ring first. One move
-    /// can reach the new place and leave the old one, and says so in any order.
-    fn leave_quota_card(&mut self, cx: &mut Context<Self>) {
-        if self.quota.over_card || self.quota.over_ring.is_some() {
-            return;
-        }
-        self.quota.card_timer = None;
-        if self.quota.card.is_some_and(|card| !card.pinned) {
-            self.quota_card_later(CLOSE_AFTER, cx, |model, cx| {
-                model.quota.drop_card();
-                cx.notify();
-            });
-        }
-    }
-
-    fn quota_card_later(
-        &mut self,
-        after: Duration,
-        cx: &mut Context<Self>,
-        act: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
-    ) {
-        let timer = cx.background_executor().timer(after);
-        self.quota.card_timer = Some(cx.spawn(async move |this, cx| {
-            timer.await;
-            let _ = this.update(cx, |model, cx| act(model, cx));
-        }));
-    }
-
-    pub(crate) fn open_quota_card(
-        &mut self,
-        backend: CliBackend,
-        pinned: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.quota.card_timer = None;
-        self.quota.card = Some(OpenCard { backend, pinned });
+    pub(crate) fn open_quota_card(&mut self, backend: CliBackend, cx: &mut Context<Self>) {
+        self.quota.card = Some(backend);
         cx.notify();
     }
 
@@ -123,19 +45,22 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kept = OpenCard {
-            backend,
-            pinned: true,
+        let keyboard = matches!(event, ClickEvent::Keyboard(_));
+        // The press of a pointer is outside the card and already closed it.
+        let was_open = if keyboard {
+            self.quota.card == Some(backend)
+        } else {
+            self.quota.pressed_open
         };
-        if self.quota.card == Some(kept) {
+        if was_open {
             self.close_quota_card(window, cx);
             return;
         }
         self.close_dropdown(cx);
         self.notifications.history_open = false;
         self.quota.return_focus = window.focused(cx);
-        self.open_quota_card(backend, true, cx);
-        if matches!(event, ClickEvent::Keyboard(_)) {
+        self.open_quota_card(backend, cx);
+        if keyboard {
             self.quota
                 .focus
                 .get_or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
@@ -145,7 +70,7 @@ impl AppModel {
 
     /// Closes the card and gives the focus back to the ring, if the card had it.
     pub(crate) fn close_quota_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.quota.drop_card();
+        self.quota.card = None;
         let back = self.quota.return_focus.take();
         let inside = self
             .quota
@@ -166,8 +91,8 @@ fn name(backend: CliBackend) -> &'static str {
     }
 }
 
-/// The ring with what its centre says.
-pub(super) fn face(id: String, reading: &Reading, side: f32) -> gpui::Div {
+/// The ring with what its centre says. The `first` time it has numbers, it comes down to them.
+pub(super) fn face(id: String, reading: &Reading, side: f32, first: bool) -> gpui::Div {
     let rings = reading.rings();
     let single = rings.len() == 1;
     let left = rings
@@ -205,7 +130,11 @@ pub(super) fn face(id: String, reading: &Reading, side: f32) -> gpui::Div {
         .relative()
         .size(px(side))
         .flex_shrink_0()
-        .child(Ring::new(id, reading.backend, left, reading.stale).side(side))
+        .child(
+            Ring::new(id, reading.backend, left, reading.stale)
+                .side(side)
+                .first(first),
+        )
         .children(centre.map(|centre| {
             div()
                 .absolute()
@@ -247,9 +176,10 @@ pub(crate) fn rings(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
         let backend = reading.backend;
         let id = format!("quota-ring:{}", backend.as_str());
         let selector = id.clone();
-        let open = model.quota.card.is_some_and(|card| card.backend == backend);
+        let open = model.quota.card == Some(backend);
+        let first = !reading.rings().is_empty() && model.quota.greeted.borrow_mut().insert(backend);
         let halo = theme::mix(theme::text(), theme::canvas(), 0.1);
-        let button = div()
+        div()
             .id(gpui::SharedString::from(id.clone()))
             .debug_selector(move || selector.clone())
             .size(px(BUTTON))
@@ -265,19 +195,14 @@ pub(crate) fn rings(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
             .when(open, |ring| ring.bg(halo))
             .hover(|ring| ring.bg(halo))
             .focus_visible(|ring| ring.border_color(theme::accent()))
-            .on_hover(cx.listener(move |model, hovered: &bool, _, cx| {
-                model.quota_ring_hovered(backend, *hovered, cx);
-            }))
-            // A held button counts as not hovered. The press itself says where the pointer is, and
-            // it says so before the card takes the press as one outside of it.
+            // Before the card takes the same press as one outside of it, and closes.
             .capture_any_mouse_down(cx.listener(move |model, _, _, _| {
-                model.quota.over_ring = Some(backend);
+                model.quota.pressed_open = model.quota.card == Some(backend);
             }))
             .on_click(cx.listener(move |model, event: &ClickEvent, window, cx| {
                 model.quota_ring_clicked(backend, event, window, cx);
             }))
-            .child(face(format!("{id}:bars"), &reading, RING));
-        crate::live_icon::LiveArea::new(format!("{id}:area"), button, None)
+            .child(face(format!("{id}:bars"), &reading, RING, first))
     });
     Some(
         div()
@@ -293,7 +218,7 @@ pub(crate) fn rings(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
     )
 }
 
-/// The card of the ring under the pointer, or of the one that was clicked.
+/// The card of the ring that was clicked.
 pub(crate) fn card(
     model: &mut AppModel,
     window: &mut Window,
@@ -306,11 +231,9 @@ pub(crate) fn card(
         || model.command_palette.open
         || model.notifications.history_open;
     let readings = model.quota_readings();
-    let place = readings
-        .iter()
-        .position(|reading| reading.backend == open.backend);
+    let place = readings.iter().position(|reading| reading.backend == open);
     let (Some(place), false) = (place, covered) else {
-        model.quota.drop_card();
+        model.quota.card = None;
         return None;
     };
     let reading = &readings[place];
@@ -411,9 +334,14 @@ pub(crate) fn card(
         body = body.child(part().child(crate::quota_bar::disclosure_banner(disclosure, cx)));
     }
     body = body.children(
-        rows::parts(&format!("quota-card:{}", backend.as_str()), reading, now)
-            .into_iter()
-            .map(|content| part().child(content)),
+        rows::parts(
+            &format!("quota-card:{}", backend.as_str()),
+            reading,
+            now,
+            true,
+        )
+        .into_iter()
+        .map(|content| part().child(content)),
     );
     let mut said = Vec::new();
     if let Some(at) = reading.observed_at {
@@ -463,10 +391,7 @@ pub(crate) fn card(
         .flex()
         .flex_col()
         .on_mouse_down_out(cx.listener(|model, _, window, cx| {
-            // A press on a ring is for the ring: it closes, or changes, the card itself.
-            if model.quota.over_ring.is_none() {
-                model.close_quota_card(window, cx);
-            }
+            model.close_quota_card(window, cx);
         }))
         .on_key_down(
             cx.listener(|model, event: &gpui::KeyDownEvent, window, cx| {
@@ -479,16 +404,11 @@ pub(crate) fn card(
         .child(head)
         .child(body)
         .child(foot);
-    let over = div()
-        .id("quota-card-area")
-        // Here and not on the sheet: a sheet that covers what is behind it covers this too.
+    let sheet = div()
         .occlude()
-        .on_hover(cx.listener(|model, hovered: &bool, _, cx| {
-            model.quota_card_hovered(*hovered, cx);
-        }))
         .child(crate::sheet::arrive("quota-card-arrives", sheet));
     Some(
-        deferred(div().absolute().top(top).left(left).child(over))
+        deferred(div().absolute().top(top).left(left).child(sheet))
             .with_priority(15)
             .into_any_element(),
     )

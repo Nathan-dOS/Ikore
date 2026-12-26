@@ -22,6 +22,8 @@ use crate::quota::{
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
 const MAX_LIMIT_GROUPS: usize = 16;
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a CLI has to leave by itself once nobody talks to it.
+const LEAVE_WITHIN: Duration = Duration::from_secs(15);
 
 /// One CLI on the global Connections page: its discovery state and its plan usage.
 #[derive(Debug, Clone)]
@@ -125,7 +127,11 @@ async fn codex_usage(executable: &Path) -> std::io::Result<QuotaReading> {
 
 type Conversation = futures::future::BoxFuture<'static, std::io::Result<QuotaReading>>;
 
-/// Starts the CLI in a folder of its own, holds one conversation and ends its whole process tree.
+/// Starts the CLI in a folder of its own, holds one conversation and lets it leave.
+///
+/// A CLI renews its own sign-in when it has to, and the provider takes the old one back at once.
+/// Ended before it writes the new one, it would sign the developer out. So it is never ended with
+/// the conversation nor with the app: its input closes, and only one that stays is made to go.
 async fn exchange(
     backend: CliBackend,
     executable: &Path,
@@ -142,7 +148,6 @@ async fn exchange(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .env_clear();
     copy_safe_environment(&mut command);
     if backend == CliBackend::Claude {
@@ -155,13 +160,22 @@ async fn exchange(
         command.env(name, value);
     }
     let (mut child, process_tree) =
-        ProcessTreeJob::spawn(&mut command).map_err(std::io::Error::from)?;
+        ProcessTreeJob::spawn_to_finish(&mut command).map_err(std::io::Error::from)?;
     let stdin = child.stdin.take().ok_or_else(invalid_response)?;
     let stdout = child.stdout.take().ok_or_else(invalid_response)?;
     let result = tokio::time::timeout(deadline, talk(stdin, stdout)).await;
-    process_tree.terminate();
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    // The conversation took both ends with it: the CLI sees that its input closed.
+    tokio::spawn(async move {
+        if tokio::time::timeout(LEAVE_WITHIN, child.wait())
+            .await
+            .is_err()
+        {
+            process_tree.terminate();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        drop(directory);
+    });
     result.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Plan usage timed out"))?
 }
 

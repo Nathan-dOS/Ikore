@@ -217,3 +217,37 @@ async fn a_cli_that_fails_the_request_says_nothing_and_the_run_events_take_over(
         );
     }
 }
+
+/// Claude Code renews its own sign-in when it needs to, and keeps the new one in a file. Ended in
+/// between, it would be left with one that no longer works, and the developer signed out.
+#[test]
+fn a_cli_that_renews_its_sign_in_is_never_ended_in_the_middle() {
+    let kept = |fixture: &Fixture| {
+        let file = fixture.binaries.path().join("claude.fixture-sign-in");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !file.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        file.exists()
+    };
+    let runtime = || tokio::runtime::Runtime::new().unwrap();
+
+    // It answered, and still has something to write.
+    let answered = fixture("usage_renewing", Some(usage(40.0, 10.0)));
+    let app = runtime();
+    let overview = app.block_on(answered.read());
+    let claude = overview.backend(CliBackend::Claude).unwrap();
+    assert_eq!(claude.state, QuotaState::Fresh);
+    assert!(kept(&answered), "ended right after its answer");
+    drop(app);
+
+    // The app closes before the answer comes.
+    let closing = fixture("usage_renewing_first", None);
+    let app = runtime();
+    let read = app.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_millis(1_500), closing.read()).await
+    });
+    assert!(read.is_err(), "the fixture answered");
+    app.shutdown_background();
+    assert!(kept(&closing), "ended because the app closed");
+}

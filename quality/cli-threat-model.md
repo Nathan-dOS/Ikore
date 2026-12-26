@@ -141,7 +141,10 @@ Residual risks:
 
 ADR-028 was amended (Feature 28, 4F): the first Claude source is now a `get_usage` control request
 to the developer's installed Claude Code. It reuses the secured launcher, the reduced environment,
-the Job Object, the 20-second deadline and the 64 KiB budget of the Codex query. The working and
+the Job Object, the 20-second deadline and the 64 KiB budget of the Codex query.
+Neither CLI is ended with its answer, its deadline or the app: its input closes and it has 15
+seconds to leave by itself. A CLI that renews its own sign-in and is ended before writing the new
+one leaves the developer signed out, because the provider already took the old one back. The working and
 temporary folders belong to the exchange and are deleted with it. The launch passes no tool, no
 prompt, no project setting, no MCP server, no browser and no session to keep. The host reads the
 plan name, percentages, reset times and names of models; it never logs or stores the reply.

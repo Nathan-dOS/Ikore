@@ -147,10 +147,11 @@ pub(crate) enum QuotaCard {
     Stale,
     Extra,
     Notice,
+    SignedOut,
 }
 
 impl QuotaCard {
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: [(Self, &'static str); 10] = [
         (Self::Codex, "4f-card-codex"),
         (Self::Claude, "4f-card-claude"),
         (Self::Antigravity, "4f-card-antigravity"),
@@ -160,6 +161,7 @@ impl QuotaCard {
         (Self::Stale, "4f-card-stale"),
         (Self::Extra, "4f-card-extra"),
         (Self::Notice, "4f-card-notice"),
+        (Self::SignedOut, "4f-card-signed-out"),
     ];
 }
 
@@ -1128,7 +1130,7 @@ impl AppModel {
             }
             VisualQaScenario::ShellUsage => {
                 self.select_view(AppView::Agents, cx);
-                self.open_quota_card(ikore_core::terminals::CliBackend::Claude, true, cx);
+                self.open_quota_card(ikore_core::terminals::CliBackend::Claude, cx);
             }
             VisualQaScenario::ShellNotices => {
                 self.select_view(AppView::Agents, cx);
@@ -1441,13 +1443,20 @@ impl AppModel {
             QuotaCard::Over => (overview(vec![claude(0.0, 130)]), Claude),
             QuotaCard::Turned => (overview(vec![claude(41.0, -4).read_ago(6)]), Claude),
             QuotaCard::Stale => (overview(vec![claude(41.0, 130).read_ago(23)]), Claude),
+            QuotaCard::SignedOut => {
+                let mut seen = demo(41.0);
+                seen.backends[1] =
+                    Example::silent(Claude, ikore_core::quota::UnavailableReason::NotSignedIn)
+                        .quota();
+                (seen, Claude)
+            }
             QuotaCard::Notice => (overview(vec![claude(41.0, 130).notice()]), Claude),
         };
         self.quota.overview = Some(seen);
         if card == QuotaCard::Extra {
             self.quota.accounts.insert(Claude, "work".into());
         }
-        self.open_quota_card(backend, true, cx);
+        self.open_quota_card(backend, cx);
     }
 }
 

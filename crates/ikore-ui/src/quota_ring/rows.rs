@@ -1,12 +1,15 @@
 //! The rows of a quota, the same in the card, in Settings and in the panel of an agent: what is
 //! left, in words and as a bar with the face of its provider.
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use gpui::{AnyElement, Div, SharedString, div, prelude::*, px, relative};
 use ikore_core::terminals::CliBackend;
 
 use super::draw::Line;
 use super::reading::{Bar, Reading, clock, short_span};
+use crate::coded_text::CodedText;
 use crate::icons::Icon;
 use crate::theme;
 
@@ -35,13 +38,22 @@ fn figure(bar: &Bar, words: String, faded: bool, size: f32, icon: f32) -> Div {
         .child(words)
 }
 
+/// When the bar at `place` of a card that opens starts to come down: after the card is there, each
+/// one a little after the one above. One without a number has nothing to come down to.
+fn turn(bar: &Bar, place: Option<usize>) -> Option<Duration> {
+    place
+        .filter(|_| bar.left.is_some())
+        .map(|place| Duration::from_millis(120 + 60 * place as u64))
+}
+
 /// A window of the account.
-pub(crate) fn row(
+fn row(
     id: &str,
     backend: CliBackend,
     bar: &Bar,
     stale: bool,
     now: DateTime<Utc>,
+    place: Option<usize>,
 ) -> AnyElement {
     let selector = id.to_owned();
     let muted = |text: String| {
@@ -122,7 +134,8 @@ pub(crate) fn row(
                 backend,
                 bar.left.unwrap_or(0.0) as f32,
             )
-            .faded(stale),
+            .faded(stale)
+            .comes_down(turn(bar, place)),
             bar.pace.filter(|_| !bar.is_over()),
         ))
         .children(below)
@@ -164,6 +177,7 @@ fn slim_row(
     bar: &Bar,
     stale: bool,
     now: DateTime<Utc>,
+    place: Option<usize>,
 ) -> AnyElement {
     let selector = id.to_owned();
     let reset = bar
@@ -204,7 +218,8 @@ fn slim_row(
                     bar.left.unwrap_or(0.0) as f32,
                 )
                 .slim()
-                .faded(stale),
+                .faded(stale)
+                .comes_down(turn(bar, place)),
                 None,
             )
             .flex_1(),
@@ -229,8 +244,8 @@ fn heading(name: impl Into<SharedString>) -> Div {
 }
 
 /// Everything a CLI reported, in parts: the account, the other group, the models. `id` names the
-/// place they are shown in.
-pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>) -> Vec<Div> {
+/// place they are shown in. In a card that `opens`, the bars start full and come down.
+pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>, opens: bool) -> Vec<Div> {
     let backend = reading.backend;
     let mut parts = Vec::new();
     if let Some(silence) = &reading.silence {
@@ -239,7 +254,7 @@ pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>) -> Vec<Div>
                 .text_size(px(12.5))
                 .line_height(px(19.0))
                 .text_color(theme::text_muted())
-                .child(silence.clone()),
+                .child(CodedText::quoted(silence)),
         );
         return parts;
     }
@@ -259,10 +274,17 @@ pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>) -> Vec<Div>
                     .map(|name| heading(name).mb(px(-6.0))),
             )
             .children(reading.bars.iter().enumerate().map(|(index, bar)| {
-                row(&format!("{id}:{index}"), backend, bar, reading.stale, now)
+                row(
+                    &format!("{id}:{index}"),
+                    backend,
+                    bar,
+                    reading.stale,
+                    now,
+                    opens.then_some(index),
+                )
             }))
     }));
-    let slim = |name: Option<&String>, key: &str, bars: &[Bar]| {
+    let slim = |name: Option<&String>, key: &str, bars: &[Bar], above: usize| {
         div()
             .w_full()
             .min_w_0()
@@ -276,14 +298,17 @@ pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>) -> Vec<Div>
                     bar,
                     reading.stale,
                     now,
+                    opens.then_some(above + index),
                 )
             }))
     };
+    let mut above = reading.bars.len();
     for (group, (name, bars)) in reading.others.iter().enumerate() {
-        parts.push(slim(Some(name), &format!("other-{group}"), bars));
+        parts.push(slim(Some(name), &format!("other-{group}"), bars, above));
+        above += bars.len();
     }
     if !reading.models.is_empty() {
-        parts.push(slim(None, "model", &reading.models));
+        parts.push(slim(None, "model", &reading.models, above));
     }
     parts
 }

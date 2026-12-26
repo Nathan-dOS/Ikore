@@ -146,7 +146,8 @@ Claude bar fills from the events of the developer's own Claude Code runs.
 
 Amended on 2026-12-26 (Feature 28, 4F). Claude has a first source that reads no
 credential: the host opens the developer's own Claude Code, sends it one
-`get_usage` control request and closes it. The CLI signs in by itself, no
+`get_usage` control request and lets it leave: it is not ended by force, for it
+may be renewing its own sign-in. The CLI signs in by itself, no
 message reaches a model, and the host reads the plan name, the windows of the
 account and the limits of single models. It runs at most every five minutes and
 only while the window is in use. The method is marked experimental in the

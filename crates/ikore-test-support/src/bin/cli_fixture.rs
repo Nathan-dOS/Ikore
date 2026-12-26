@@ -3123,8 +3123,19 @@ fn exercise_claude_usage(state: &str) {
         print!("{}", &reply[..reply.len() / 2]);
         return;
     }
-    println!("{reply}");
-    std::io::stdout().flush().unwrap();
+    // In the middle of a sign-in that is being renewed, the real one says nothing for a while.
+    if state != "usage_renewing_first" {
+        println!("{reply}");
+        std::io::stdout().flush().unwrap();
+    }
     let mut rest = String::new();
     let _ = std::io::stdin().read_to_string(&mut rest);
+    if state.starts_with("usage_renewing") {
+        // The provider already changed the sign-in: ended before this, the CLI would lose it.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let kept = env::current_exe()
+            .unwrap()
+            .with_file_name("claude.fixture-sign-in");
+        std::fs::write(kept, "renewed").unwrap();
+    }
 }
