@@ -1,6 +1,11 @@
 //! The embedded typefaces as Windows serves them. The tests of a screen use a text system that
 //! knows no typeface, so these open a real one, in a window nobody sees.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test-only: a typeface that is not there must fail the test at once"
+)]
+
 use std::borrow::Cow;
 
 use gpui::{
