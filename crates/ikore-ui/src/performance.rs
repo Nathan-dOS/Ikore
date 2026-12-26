@@ -120,6 +120,13 @@ impl BenchmarkScenario {
     }
 }
 
+fn frames_asked() -> (u64, u64) {
+    (
+        crate::animated_icon::frames_asked(),
+        crate::quota_ring::frames_asked(),
+    )
+}
+
 pub(crate) struct FrameLatencyProbe {
     output_path: PathBuf,
     samples: usize,
@@ -130,6 +137,8 @@ pub(crate) struct FrameLatencyProbe {
     scenario: BenchmarkScenario,
     fixture_frames: u64,
     fixture_updates: u64,
+    /// Frames the icons and the rings had asked for when the warm-up ended.
+    asked_before: (u64, u64),
     /// The core of the app, put aside by a scenario it would answer with real data.
     core: Option<std::sync::Arc<ikore_core::AppCore>>,
 }
@@ -164,6 +173,7 @@ impl FrameLatencyProbe {
             scenario,
             fixture_frames: 0,
             fixture_updates: 0,
+            asked_before: (0, 0),
             core: None,
         })
     }
@@ -174,6 +184,8 @@ impl FrameLatencyProbe {
             if self.observed_frames >= self.warmup_samples {
                 self.frame_intervals_ms
                     .push((now - previous).as_secs_f64() * 1_000.0);
+            } else {
+                self.asked_before = frames_asked();
             }
             self.observed_frames += 1;
         } else {
@@ -194,6 +206,7 @@ impl FrameLatencyProbe {
         }
 
         self.frame_intervals_ms.sort_by(f64::total_cmp);
+        let (icon_frames, ring_frames) = frames_asked();
         let p95_ms = percentile(&self.frame_intervals_ms, 0.95);
         let p99_ms = percentile(&self.frame_intervals_ms, 0.99);
         let fixture_ready = !self.scenario.streams()
@@ -215,9 +228,9 @@ impl FrameLatencyProbe {
                 "viewportHeight": f32::from(window.viewport_size().height),
                 "samples": self.frame_intervals_ms.len(),
                 "warmupSamples": self.warmup_samples,
-                // Frames asked by the icons and by the rings since the start: none in the idle app.
-                "iconFramesAsked": crate::animated_icon::frames_asked(),
-                "ringFramesAsked": crate::quota_ring::frames_asked(),
+                // Frames asked by the icons and by the rings after the warm-up: none in the idle app.
+                "iconFramesAsked": icon_frames - self.asked_before.0,
+                "ringFramesAsked": ring_frames - self.asked_before.1,
                 "p95Ms": p95_ms,
                 "p99Ms": p99_ms,
                 "p50Ms": percentile(&self.frame_intervals_ms, 0.5),
