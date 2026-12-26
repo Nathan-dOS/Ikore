@@ -1339,9 +1339,26 @@ impl AppModel {
             .position(|row| row.key() == Some(key))
         {
             self.workspace_v4.tree_focus = at;
-            self.workspace_v4
-                .tree_scroll
-                .scroll_to_item(at, ScrollStrategy::Center);
+            // In sight, it stays where it is. Else it comes to the middle, by whole rows: the last
+            // of Highlighted is cut right above the tree, and two halves would read as one line.
+            let handle = &self.workspace_v4.tree_scroll;
+            let (height, down) = {
+                let base = &handle.0.borrow().base_handle;
+                (
+                    f32::from(base.bounds().size.height),
+                    -f32::from(base.offset().y),
+                )
+            };
+            let top = at as f32 * super::ROW_HEIGHT;
+            let in_sight = height > 0.0 && top >= down && top + super::ROW_HEIGHT <= down + height;
+            if !in_sight {
+                let above = if height > 0.0 {
+                    (height / super::ROW_HEIGHT / 2.0) as usize
+                } else {
+                    3
+                };
+                handle.scroll_to_item_strict_with_offset(at, ScrollStrategy::Top, above);
+            }
         }
     }
 
@@ -2050,17 +2067,17 @@ impl AppModel {
     }
 
     /// The symbol the top of the reading is in.
-    pub(crate) fn ws_symbol(&self) -> Option<String> {
+    pub(crate) fn ws_symbol(&self) -> Option<(String, ikore_editor::outline::SymbolKind)> {
         let doc = self.workspace_v4.doc()?;
-        let top = self
-            .workspace_v4
-            .line_scroll
-            .0
-            .borrow()
-            .base_handle
-            .logical_scroll_top()
-            .0;
-        symbol_at(&doc.symbols, top + 3).map(|symbol| symbol.label())
+        let lines = reads_by_line(doc, self.workspace_v4.mode_of(doc));
+        let line = if lines {
+            let scroll = self.workspace_v4.line_scroll.0.borrow();
+            scroll.base_handle.logical_scroll_top().0 + 3
+        } else {
+            // A page is rows of blocks: the heading over the first one in sight.
+            doc.blocks.get(self.ws_top_row(doc, false))?.line()
+        };
+        symbol_at(&doc.symbols, line).map(|symbol| (symbol.label(), symbol.kind))
     }
 }
 

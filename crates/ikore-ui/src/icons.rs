@@ -228,11 +228,19 @@ pub(crate) enum Icon {
     Film,
     /// A font.
     Letters,
+    /// Closes every folder of a tree.
+    FoldAll,
+    /// A constant of a file of code.
+    Hash,
+    /// Goes back to the version before.
+    Undo,
+    /// The headings of a page.
+    Outline,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 110] = [
+    pub(crate) const ALL: [Self; 114] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -343,6 +351,10 @@ impl Icon {
         Self::Music,
         Self::Film,
         Self::Letters,
+        Self::FoldAll,
+        Self::Hash,
+        Self::Undo,
+        Self::Outline,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -458,6 +470,10 @@ impl Icon {
             Self::Music => "icons/music.svg",
             Self::Film => "icons/film.svg",
             Self::Letters => "icons/type.svg",
+            Self::FoldAll => "icons/chevrons-down-up.svg",
+            Self::Hash => "icons/hash.svg",
+            Self::Undo => "icons/undo-2.svg",
+            Self::Outline => "icons/list-tree.svg",
         }
     }
 }

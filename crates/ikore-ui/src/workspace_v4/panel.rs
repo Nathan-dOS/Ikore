@@ -6,9 +6,9 @@ use ikore_core::workspace_reading::{Change, LineWriter};
 use ikore_editor::outline::SymbolKind;
 
 use super::nav::Open;
-use super::view::{agent_ink, changed_words, file_icon, star_state};
-use super::view_bars::action;
-use super::{FileKey, PanelTab, Root, files};
+use super::view::{changed_words, file_icon, star_ink, star_state};
+use super::view_bars::{action, symbol_icon};
+use super::{FileKey, PanelTab, Root, WorkspaceV4, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::theme;
@@ -126,16 +126,17 @@ fn changes_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
                 Change::Untracked => ("U", theme::success()),
                 Change::Deleted => ("D", theme::danger()),
             };
-            let held = state.holder(&target).map(|holder| holder.agent.clone());
-            div()
-                .id(("ws-change", at))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(12.0))
-                .cursor_pointer()
-                .hover(|row| row.bg(theme::surface_hover()))
+            let holder = state.holder(&target).cloned();
+            // How much changed says more than that it did; a picture has only its letter.
+            let how_much = state
+                .change_counts
+                .get(path)
+                .filter(|(added, removed)| added + removed > 0)
+                .copied();
+            let (glyph, tint) = file_icon(&target);
+            let name = target.name().to_owned();
+            let folder = target.folder().to_owned();
+            row(("ws-change", at))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.ws_open(
                         target.clone(),
@@ -146,27 +147,125 @@ fn changes_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
                         cx,
                     );
                 }))
+                .child(lead(icon(glyph, px(14.0), tint)))
                 .child(
                     div()
-                        .w(px(10.0))
-                        .font_family(theme::FONT_MONO)
-                        .text_color(ink)
-                        .child(letter),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().child(name))
+                        .child(small(match holder {
+                            Some(holder) => writer(
+                                state,
+                                &holder.agent,
+                                &format!("holds it · {}", holder.execution),
+                            ),
+                            None => div().truncate().child(if folder.is_empty() {
+                                "project root".to_owned()
+                            } else {
+                                folder
+                            }),
+                        })),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(path.clone()))
-                .children(held.map(|agent| muted(agent.clone()).text_color(agent_ink(&agent))))
+                .child(
+                    lead(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(11.0))
+                            .text_color(ink)
+                            .map(|mark| match how_much {
+                                Some((added, removed)) => mark
+                                    .flex()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_color(theme::success())
+                                            .child(format!("+{added}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(theme::danger())
+                                            .child(format!("\u{2212}{removed}")),
+                                    ),
+                                None => mark.child(letter),
+                            }),
+                    )
+                    .justify_end(),
+                )
         });
     vec![
-        section(
-            format!(
-                "{count} {} not committed",
-                if count == 1 { "file" } else { "files" }
-            ),
-            None,
-        )
-        .children(list)
-        .into_any_element(),
+        section("Not committed", Some(counted(count)))
+            .children(list)
+            .into_any_element(),
     ]
+}
+
+/// A row of the panel that opens something. Its ground reaches a little past its words, which
+/// stay on the edge of the others.
+fn row(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .mx(px(-6.0))
+        .px(px(6.0))
+        .py(px(5.0))
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .rounded(px(6.0))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .hover(|row| row.bg(theme::surface_hover()))
+}
+
+/// What stands at an end of a row, on the line of its first words.
+fn lead(mark: impl IntoElement) -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(17.5))
+        .min_w(px(14.0))
+        .flex()
+        .items_center()
+        .child(mark)
+}
+
+/// The second line of a row.
+fn small(words: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .text_size(px(11.5))
+        .text_color(theme::text_muted())
+        .child(words)
+}
+
+/// An agent in its colour, and what it did.
+fn writer(state: &WorkspaceV4, name: &str, what: &str) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(state.agent_ink(name))
+                .child(name.to_owned()),
+        )
+        .child(div().min_w_0().truncate().child(what.to_owned()))
+}
+
+/// How many a section holds, beside its name.
+fn counted(count: usize) -> AnyElement {
+    div()
+        .font_family(theme::FONT_MONO)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.0))
+        .text_color(theme::text_subtle())
+        .child(count.to_string())
+        .into_any_element()
 }
 
 fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div {
@@ -183,12 +282,12 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div {
         .child(crate::steady::mark(title.clone()))
         .child(
             div()
-                .pb(px(4.0))
+                .pb(px(5.0))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
                 .child(title)
                 .children(aside),
@@ -206,8 +305,8 @@ fn pair(name: &'static str, value: AnyElement) -> Div {
     div()
         .flex()
         .gap(px(10.0))
-        .py(px(2.0))
-        .text_size(px(12.0))
+        .py(px(1.5))
+        .text_size(px(12.5))
         .child(
             div()
                 .w(px(92.0))
@@ -249,10 +348,15 @@ fn file_tab(
     let holder = state.holder(&key);
     let chip = |text: String, ink: gpui::Rgba| {
         div()
-            .px(px(8.0))
+            .h(px(19.0))
+            .px(px(7.0))
+            .flex()
+            .items_center()
             .rounded_full()
+            .border_1()
+            .border_color(theme::border())
             .bg(theme::surface_raised())
-            .text_size(px(11.0))
+            .text_size(px(11.5))
             .text_color(ink)
             .child(text)
     };
@@ -285,12 +389,12 @@ fn file_tab(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon(glyph, px(15.0), ink))
+                .child(icon(glyph, px(16.0), ink))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(15.0))
+                        .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(key.name().to_owned()),
                 ),
@@ -316,14 +420,16 @@ fn file_tab(
     if let Some(holder) = holder {
         chips = chips.child(chip(
             format!("{} holds it", holder.agent),
-            agent_ink(&holder.agent),
+            state.agent_ink(&holder.agent),
         ));
     }
     head = head.child(chips).child(
         div()
+            // The words of the first button stand on the edge of the panel.
+            .ml(px(-8.0))
             .flex()
             .flex_wrap()
-            .gap(px(4.0))
+            .gap_x(px(2.0))
             .child(
                 action("ws-panel-reveal", Some(Icon::Target), "Show in tree", false).on_click(
                     cx.listener(move |model, _, _, cx| {
@@ -423,8 +529,8 @@ fn file_tab(
                 .flex_col()
                 .child(
                     div()
-                        .text_color(agent_ink(&holder.agent))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(state.agent_ink(&holder.agent))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(holder.agent.clone()),
                 )
                 .child(muted(holder.execution.clone()))
@@ -437,11 +543,12 @@ fn file_tab(
             .iter()
             .find(|touch| touch.path == key.path);
         let last: AnyElement = match last {
-            Some(touch) if touch.at_ms >= doc.modified_ms - 2_000 => words(format!(
-                "{} · {}",
-                touch.agent,
-                changed_words(touch.at_ms, state.now())
-            )),
+            Some(touch) if touch.at_ms >= doc.modified_ms - 2_000 => writer(
+                state,
+                &touch.agent,
+                &format!("· {}", changed_words(touch.at_ms, state.now())),
+            )
+            .into_any_element(),
             _ => words(format!(
                 "you · {}",
                 changed_words(doc.modified_ms, state.now())
@@ -536,7 +643,10 @@ fn editing_sections(
                 .child(format!("−{}", stats.removed)),
         )
         .into_any_element();
-    let unsaved = section("Your changes, not saved", Some(counts));
+    let unsaved = section(
+        "Your changes, not saved",
+        (!lines.is_empty()).then_some(counts),
+    );
     let mut out = vec![
         if lines.is_empty() {
             unsaved.child(muted("Nothing changed yet."))
@@ -614,7 +724,8 @@ fn stars_section(
     if doc.kind == files::Kind::Note {
         let note = state.notes.get(&key.path);
         for star in &doc.stars {
-            let (words, tone) = star_state(note.and_then(|note| note.stars.get(&star.id)));
+            let surveyed = note.and_then(|note| note.stars.get(&star.id));
+            let (words, tone) = (star_state(surveyed).0, star_ink(surveyed));
             rows.push((
                 star.id.clone(),
                 star.text.clone(),
@@ -628,7 +739,7 @@ fn stars_section(
         for (path, note) in &state.notes {
             for star in note.stars.values() {
                 if star.path.as_deref() == Some(key.path.as_str()) {
-                    let (words, tone) = star_state(Some(star));
+                    let (words, tone) = (star_state(Some(star)).0, star_ink(Some(star)));
                     let text = note
                         .words
                         .get(&star.id)
@@ -656,24 +767,12 @@ fn stars_section(
     } else {
         "Stars pointing here"
     };
-    let count = div()
-        .font_family(theme::FONT_MONO)
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.0))
-        .text_color(theme::text_subtle())
-        .child(rows.len().to_string())
-        .into_any_element();
+    let count = counted(rows.len());
     let list = rows
         .into_iter()
         .map(|(id, text, kind, words, tone, target)| {
             let star = id.clone();
-            div()
-                .id(SharedString::from(format!("ws-panel-star:{id}")))
-                .py(px(4.0))
-                .flex()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .hover(|row| row.bg(theme::surface_hover()))
+            row(SharedString::from(format!("ws-panel-star:{id}")))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.ws_open(
                         target.clone(),
@@ -685,14 +784,15 @@ fn stars_section(
                         cx,
                     );
                 }))
-                .child(div().pt(px(2.0)).child(icon(Icon::Star, px(11.0), tone)))
+                .child(lead(icon(Icon::Star, px(13.0), tone)))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().truncate().text_size(px(12.0)).child(text))
-                        .child(muted(format!("{kind} · {words}")).text_size(px(11.0))),
+                        .child(div().truncate().child(text))
+                        .child(small(div().truncate().child(format!("{kind} · {words}")))),
                 )
         });
     vec![
@@ -714,8 +814,12 @@ fn structure_tab(
         } else {
             "Symbols"
         },
-        None,
+        (!doc.symbols.is_empty()).then(|| counted(doc.symbols.len())),
     );
+    // The one in view is lit, as the reading moves.
+    let here = model
+        .ws_symbol()
+        .and_then(|(name, _)| doc.symbols.iter().rposition(|each| each.label() == name));
     if doc.symbols.is_empty() {
         list = list.child(muted("This type has no structure to list."));
     }
@@ -730,14 +834,20 @@ fn structure_tab(
                     move || format!("ws-outline:{name}")
                 })
                 .flex_shrink_0()
-                .h(px(24.0))
-                .pl(px(symbol.depth as f32 * 14.0))
+                .h(px(25.0))
+                .mx(px(-6.0))
+                .pl(px(6.0 + symbol.depth as f32 * 14.0))
+                .pr(px(6.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
+                .gap(px(7.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
                 .cursor_pointer()
-                .hover(|row| row.bg(theme::surface_hover()))
+                .when(here == Some(at), |row| row.bg(theme::accent_soft()))
+                .when(here != Some(at), |row| {
+                    row.hover(|row| row.bg(theme::surface_hover()))
+                })
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.ws_open(
                         target.clone(),
@@ -749,14 +859,8 @@ fn structure_tab(
                     );
                 }))
                 .child(icon(
-                    match symbol.kind {
-                        SymbolKind::Function => Icon::Braces,
-                        SymbolKind::Heading => Icon::FileText,
-                        SymbolKind::Const => Icon::Key,
-                        SymbolKind::Module => Icon::Folder,
-                        _ => Icon::Package,
-                    },
-                    px(11.0),
+                    symbol_icon(symbol.kind),
+                    px(13.0),
                     theme::text_subtle(),
                 ))
                 .child(div().min_w_0().truncate().child(symbol.label()))
@@ -798,17 +902,10 @@ fn structure_tab(
         }
         for (at, path) in backlinks.into_iter().enumerate() {
             let target = FileKey::project(path.clone());
+            let (glyph, ink) = file_icon(&target);
+            let (name, folder) = (target.name().to_owned(), target.folder().to_owned());
             links = links.child(
-                div()
-                    .id(("ws-backlink", at))
-                    .flex_shrink_0()
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(theme::accent())
-                    .cursor_pointer()
+                row(("ws-backlink", at))
                     .on_click(cx.listener(move |model, _, _, cx| {
                         model.ws_open(
                             target.clone(),
@@ -819,7 +916,18 @@ fn structure_tab(
                             cx,
                         );
                     }))
-                    .child(div().min_w_0().truncate().child(path)),
+                    .child(lead(icon(glyph, px(14.0), ink)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(name))
+                            .when(!folder.is_empty(), |words| {
+                                words.child(small(div().truncate().child(folder)))
+                            }),
+                    ),
             );
         }
         out.push(links.into_any_element());
@@ -873,35 +981,38 @@ fn agents_tab(
     for (at, (agent, what, execution, when)) in people.into_iter().enumerate() {
         let run = execution.clone();
         who = who.child(
-            div()
-                .id(("ws-agent", at))
+            row(("ws-agent", at))
                 .debug_selector({
                     let agent = agent.clone();
                     move || format!("ws-agent:{agent}")
                 })
-                .py(px(4.0))
-                .flex()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .hover(|row| row.bg(theme::surface_hover()))
+                .group("ws-agent")
+                .tooltip(crate::widgets::text_tooltip("See its run in Logs"))
                 .on_click(cx.listener(move |model, _, _, cx| model.ws_to_logs(run.clone(), cx)))
-                .child(
+                .child(lead(
                     div()
-                        .mt(px(5.0))
-                        .size(px(7.0))
+                        .size(px(8.0))
                         .rounded_full()
-                        .bg(agent_ink(&agent)),
-                )
+                        .bg(state.agent_ink(&agent)),
+                ))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_size(px(12.0)).child(format!("{agent} {what}")))
-                        .child(muted(execution).truncate().text_size(px(11.0))),
+                        .child(writer(state, &agent, &what))
+                        .child(small(div().truncate().child(format!(
+                            "{execution} · {}",
+                            changed_words(when, state.now())
+                        )))),
                 )
-                .child(muted(changed_words(when, state.now())).text_size(px(11.0))),
+                .child(
+                    lead(icon(Icon::ChevronRight, px(11.0), theme::text_subtle()))
+                        .justify_end()
+                        .invisible()
+                        .group_hover("ws-agent", |mark| mark.visible()),
+                ),
         );
     }
     let mut out = vec![who.into_any_element()];
@@ -920,43 +1031,56 @@ fn agents_tab(
         }
         shares.sort_by_key(|share| std::cmp::Reverse(share.1));
         let total = authors.len() as f32;
-        let bars = shares.into_iter().map(|(name, lines)| {
-            let part = lines as f32 / total;
-            let ink = match name.as_str() {
-                "you" => theme::text_muted(),
-                "before the record" => theme::gray(),
-                name => agent_ink(name),
-            };
+        let ink = |name: &str| match name {
+            "you" => theme::text_muted(),
+            "before the record" => theme::gray(),
+            name => state.agent_ink(name),
+        };
+        // One bar for the whole file, and what each part of it is.
+        let bar = div()
+            .mb(px(6.0))
+            .h(px(8.0))
+            .flex()
+            .gap(px(1.5))
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .children(shares.iter().map(|(name, lines)| {
+                div()
+                    .h_full()
+                    .w(gpui::relative(*lines as f32 / total))
+                    .bg(ink(name))
+            }));
+        let names = shares.iter().map(|(name, lines)| {
             div()
-                .py(px(3.0))
+                .py(px(2.0))
                 .flex()
-                .flex_col()
-                .gap(px(3.0))
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.5))
                 .child(
                     div()
-                        .flex()
-                        .text_size(px(12.0))
-                        .child(div().text_color(ink).child(name))
-                        .child(div().flex_1())
-                        .child(muted(format!("{:.0}%", part * 100.0))),
-                )
-                .child(
-                    div()
-                        .h(px(3.0))
+                        .flex_shrink_0()
+                        .size(px(8.0))
                         .rounded_full()
-                        .bg(theme::surface_raised())
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(part))
-                                .rounded_full()
-                                .bg(ink),
-                        ),
+                        .bg(ink(name)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(theme::text_subtle())
+                        .child(format!(
+                            "{lines} {} · {:.0}%",
+                            if *lines == 1 { "line" } else { "lines" },
+                            *lines as f32 / total * 100.0
+                        )),
                 )
         });
         out.push(
-            section("Lines by writer", None)
-                .children(bars)
+            section("Who wrote the lines", None)
+                .child(bar)
+                .children(names)
                 .into_any_element(),
         );
     }
@@ -987,42 +1111,75 @@ fn history_tab(
             list = list.child(muted("No commit holds this file yet."));
         }
         Some((_, commits)) => {
+            let last = commits.len() - 1;
             for (at, commit) in commits.iter().enumerate() {
                 let sha = commit.sha.clone();
-                let by = if commit.agents.is_empty() {
-                    "you".to_owned()
-                } else {
-                    format!("you with {}", commit.agents.join(", "))
+                let mut names = div().flex().flex_wrap().gap_x(px(4.0)).child("you");
+                if !commit.agents.is_empty() {
+                    names = names
+                        .child("with")
+                        .children(commit.agents.iter().map(|agent| {
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(state.agent_ink(agent))
+                                .child(agent.clone())
+                        }));
+                }
+                // Commits hang from one line, the newest first.
+                let line = || {
+                    div()
+                        .absolute()
+                        .left(px(10.5))
+                        .w(px(1.0))
+                        .bg(theme::border_strong())
                 };
+                let node = div()
+                    .flex_shrink_0()
+                    .mt(px(4.0))
+                    .size(px(10.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme::text_subtle());
                 list =
                     list.child(
-                        div()
-                            .id(("ws-commit", at))
+                        row(("ws-commit", at))
                             .debug_selector({
                                 let sha = commit.sha.clone();
                                 move || format!("ws-commit:{sha}")
                             })
-                            .py(px(5.0))
-                            .flex()
-                            .flex_col()
-                            .cursor_pointer()
-                            .hover(|row| row.bg(theme::surface_hover()))
                             .on_click(cx.listener(move |model, _, _, cx| {
                                 model.ws_show_commit(sha.clone(), cx)
                             }))
+                            .relative()
+                            .when(at > 0, |row| row.child(line().top(px(-3.0)).h(px(12.0))))
+                            .when(at < last, |row| row.child(line().top(px(19.0)).bottom_0()))
+                            .child(node)
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .child(commit.subject.clone()),
-                            )
-                            .child(
-                                muted(format!(
-                                    "{} · {by} · {}",
-                                    commit.sha,
-                                    changed_words(commit.at_ms, state.now())
-                                ))
-                                .text_size(px(11.0)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(commit.subject.clone()))
+                                    .child(small(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap_x(px(4.0))
+                                            .child(
+                                                div()
+                                                    .font_family(theme::FONT_MONO)
+                                                    .text_size(px(11.0))
+                                                    .child(commit.sha.clone()),
+                                            )
+                                            .child("·")
+                                            .child(names)
+                                            .child(format!(
+                                                "· {}",
+                                                changed_words(commit.at_ms, state.now())
+                                            )),
+                                    )),
                             ),
                     );
             }
@@ -1044,6 +1201,7 @@ fn star_tab(
     let note = state.notes.get(&doc.key.path);
     let surveyed = note.and_then(|note| note.stars.get(&id));
     let (words_state, tone) = star_state(surveyed);
+    let ink = star_ink(surveyed);
     let text = written
         .map(|star| star.text.clone())
         .or_else(|| surveyed.map(|star| star.text.clone()))
@@ -1065,11 +1223,13 @@ fn star_tab(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon(Icon::Star, px(13.0), tone))
+                .child(icon(Icon::Star, px(14.0), ink))
                 .child(
                     div()
+                        .font_family(theme::FONT_MONO)
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink)
                         .child(kind),
                 )
                 .child(
@@ -1082,7 +1242,7 @@ fn star_tab(
                         .child(words_state),
                 ),
         )
-        .child(div().text_size(px(13.0)).child(text));
+        .child(div().text_size(px(14.5)).line_height(px(21.0)).child(text));
     let mut out = vec![head.into_any_element()];
     if let Some(written) = written {
         let coordinates = written

@@ -126,7 +126,7 @@ impl FileKey {
 
     pub(crate) fn name(&self) -> &str {
         if self.is_changes() {
-            return "Uncommitted changes";
+            return "All changes";
         }
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
@@ -386,6 +386,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) head_images: HashMap<String, Pictured>,
     /// The changed lines of each file against the last commit, by revision.
     pub(crate) changed: HashMap<String, (String, Arc<HashSet<usize>>)>,
+    /// Lines added to and removed from each file, as the view of all changes counted them.
+    pub(crate) change_counts: std::rc::Rc<HashMap<String, (usize, usize)>>,
     /// The lines an agent reads now: file, first, last and agent.
     pub(crate) band: Option<(String, usize, usize, String)>,
     /// Equal stretches opened in the view of all changes.
@@ -405,7 +407,7 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) data_filter: Option<(FileKey, Entity<NativeTextInput>)>,
     /// `.env` values shown until the file is left.
     pub(crate) revealed: HashSet<usize>,
-    pub(crate) open_cells: HashSet<usize>,
+    pub(crate) open_cells: HashSet<(FileKey, usize)>,
     pub(crate) comparison: Comparison,
     /// Where each drawing and picture looked at closely stands.
     pub(crate) lenses: HashMap<SharedString, lens::Lens>,

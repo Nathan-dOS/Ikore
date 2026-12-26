@@ -152,15 +152,19 @@ impl Kind {
 
     pub(crate) fn icon(self) -> Icon {
         match self {
-            Self::Markdown | Self::Wiki => Icon::FileText,
+            Self::Markdown => Icon::FileText,
+            Self::Wiki => Icon::BookOpen,
             Self::Note => Icon::Star,
+            Self::Code(Language::Toml) => Icon::Braces,
             Self::Code(_) | Self::Html | Self::Svg => Icon::CodeFile,
             Self::Data(_) | Self::OpenApi(_) | Self::Schema => Icon::Braces,
             Self::Csv | Self::Workbook => Icon::TableView,
             Self::Database => Icon::Database,
             Self::Slides => Icon::Picture,
             Self::Env => Icon::Key,
-            Self::Image | Self::Drawing => Icon::Picture,
+            Self::Drawing => Icon::Workflow,
+            Self::Image => Icon::Picture,
+            Self::Log => Icon::ScrollText,
             Self::Audio => Icon::Music,
             Self::Video => Icon::Film,
             Self::Zip => Icon::Package,

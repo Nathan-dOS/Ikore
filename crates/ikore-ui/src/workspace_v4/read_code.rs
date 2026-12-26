@@ -14,13 +14,12 @@ use gpui::{
 use ikore_core::workspace_reading::{Change, LineWriter};
 use ikore_editor::data::{RowKind, tree_rows};
 use ikore_editor::highlight::{Language, Token, highlight};
-use ikore_editor::tables::{LogLevel, log_level};
+use ikore_editor::tables::{LogLevel, LogParts, log_level, log_parts};
 use ikore_editor::{DiffMark, build_diff_rows};
 
-use super::view::{agent_ink, changed_words};
 use super::{
     BAND_MOVES, CODE_LINE, CURSOR_SLIDES, DATA_ROWS, FileKey, LINE_ENTERS, LINE_GLOWS, MARK_PULSES,
-    TARGET_GLOWS, files, nav,
+    TARGET_GLOWS, WorkspaceV4, files, nav,
 };
 use crate::app_model::AppModel;
 use crate::icons::Icon;
@@ -109,10 +108,12 @@ fn number(value: Option<usize>, width: f32) -> Div {
 struct Gutter {
     changed: Arc<HashSet<usize>>,
     authors: Option<Arc<Vec<LineWriter>>>,
+    /// The colour of each agent that wrote here.
+    inks: HashMap<String, Rgba>,
     /// The text of each Star by the line it points at, and whether it is stale.
     stars: HashMap<usize, Vec<(String, String, bool)>>,
     arrived: Option<(Arc<HashSet<usize>>, std::time::Instant)>,
-    writer: Option<String>,
+    writer: Option<(String, Rgba)>,
     marks: super::pick::Marks,
     /// The line the holder wrote last, and when: where its caret rests.
     caret: Option<(usize, std::time::Instant)>,
@@ -172,7 +173,11 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
             ));
         }
     }
-    let holder = state.holder(&key).map(|holder| holder.agent.clone());
+    let holder = state
+        .holder(&key)
+        .map(|holder| (holder.agent.clone(), state.agent_ink(&holder.agent)));
+    let authors = state.authors.get(&key.path).cloned().filter(|_| !elsewhere);
+    let inks = inks_of(state, authors.as_deref());
     let arrived = state
         .arrived
         .as_ref()
@@ -192,10 +197,11 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         .band
         .as_ref()
         .filter(|(path, ..)| *path == key.path)
-        .map(|(_, from, to, agent)| (*from, *to, agent_ink(agent)));
+        .map(|(_, from, to, agent)| (*from, *to, state.agent_ink(agent)));
     Gutter {
         changed,
-        authors: state.authors.get(&key.path).cloned().filter(|_| !elsewhere),
+        authors,
+        inks,
         stars,
         arrived,
         writer: holder,
@@ -213,11 +219,26 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
     }
 }
 
-fn writer_of(writer: Option<&LineWriter>) -> (Option<Rgba>, String, i64) {
-    match writer {
-        Some(LineWriter::Agent { name, at_ms }) => (Some(agent_ink(name)), name.clone(), *at_ms),
-        Some(LineWriter::Developer) => (Some(theme::text_muted()), "you".into(), 0),
-        _ => (None, String::new(), 0),
+fn inks_of(state: &WorkspaceV4, authors: Option<&Vec<LineWriter>>) -> HashMap<String, Rgba> {
+    let mut inks = HashMap::new();
+    for writer in authors.into_iter().flatten() {
+        if let LineWriter::Agent { name, .. } = writer
+            && !inks.contains_key(name)
+        {
+            inks.insert(name.clone(), state.agent_ink(name));
+        }
+    }
+    inks
+}
+
+impl Gutter {
+    /// Who wrote a line: the colour, the name and when.
+    fn writer_of(&self, at: usize) -> (Option<Rgba>, &str, i64) {
+        match self.authors.as_ref().and_then(|authors| authors.get(at)) {
+            Some(LineWriter::Agent { name, at_ms }) => (self.inks.get(name).copied(), name, *at_ms),
+            Some(LineWriter::Developer) => (Some(theme::text_muted()), "you", 0),
+            _ => (None, "", 0),
+        }
     }
 }
 
@@ -229,10 +250,9 @@ fn code_row(
 ) -> AnyElement {
     let colors = doc.colors.get(at).map_or(&[][..], Vec::as_slice);
     let line = doc.line(at);
-    let (ink, name, when) = writer_of(gutter.authors.as_ref().and_then(|a| a.get(at)));
+    let (ink, name, when) = gutter.writer_of(at);
     let changed = gutter.changed.contains(&at);
-    let first_of_run = gutter.show_authors
-        && (at == 0 || writer_of(gutter.authors.as_ref().and_then(|a| a.get(at - 1))).1 != name);
+    let first_of_run = gutter.show_authors && (at == 0 || gutter.writer_of(at - 1).1 != name);
     let stars = gutter.stars.get(&at);
     let in_band = gutter
         .band
@@ -252,7 +272,7 @@ fn code_row(
             .bottom_0()
             .left_0()
             .right_0()
-            .bg(theme::mix(ink, theme::surface(), 0.10));
+            .bg(theme::mix(ink, theme::bg(), 0.10));
         row = row.child(if reduced_motion() {
             tint.into_any_element()
         } else {
@@ -283,24 +303,40 @@ fn code_row(
     if gutter.show_authors {
         row = row.child(
             div()
-                .w(px(116.0))
+                .w(px(128.0))
+                .h_full()
                 .flex_shrink_0()
-                .pl(px(6.0))
-                .truncate()
-                .text_size(px(10.5))
-                .text_color(ink.unwrap_or_else(theme::text_subtle))
+                .pl(px(8.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .border_r_1()
+                .border_color(theme::border())
+                .font_family(theme::FONT_UI)
+                .text_size(px(11.5))
                 .when(first_of_run && !name.is_empty(), |cell| {
-                    let age = if when > 0 {
-                        format!("{name} · {}", changed_words(when, gutter.now))
-                    } else {
-                        name.clone()
-                    };
-                    cell.child(age)
+                    cell.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink.unwrap_or_else(theme::text_subtle))
+                            .child(name.to_owned()),
+                    )
+                    .when(when > 0, |cell| {
+                        cell.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme::text_subtle())
+                                .child(super::tree::age_words(when, gutter.now)),
+                        )
+                    })
                 }),
         );
     }
     let mark = div()
-        .w(px(18.0))
+        .w(px(20.0))
         .flex_shrink_0()
         .flex()
         .justify_center()
@@ -336,7 +372,7 @@ fn code_row(
                     } else {
                         icon(
                             Icon::Star,
-                            px(10.0),
+                            px(13.0),
                             if stale {
                                 theme::amber()
                             } else {
@@ -381,7 +417,7 @@ fn code_row(
         let part = moved(since, LINE_ENTERS);
         code = code.opacity(part).ml(px(-14.0 * (1.0 - part)));
     }
-    if let (Some((line_at, since)), Some(writer)) = (&gutter.caret, &gutter.writer)
+    if let (Some((line_at, since)), Some((writer, ink))) = (&gutter.caret, &gutter.writer)
         && *line_at == at
     {
         // The name comes down with the line, once, and rests there until the next one.
@@ -397,14 +433,19 @@ fn code_row(
                     .h(px(CODE_LINE))
                     .flex()
                     .items_center()
-                    .child(div().w(px(2.0)).h(px(14.0)).bg(agent_ink(writer)))
+                    .child(div().w(px(2.0)).h(px(16.0)).bg(*ink))
                     .child(
                         div()
                             .ml(px(2.0))
-                            .px(px(5.0))
-                            .rounded(px(3.0))
-                            .bg(agent_ink(writer))
-                            .text_size(px(10.0))
+                            .h(px(16.0))
+                            .px(px(6.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.0))
+                            .bg(*ink)
+                            .font_family(theme::FONT_UI)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(10.5))
                             .text_color(theme::surface())
                             .child(writer.clone()),
                     ),
@@ -417,17 +458,13 @@ fn code_row(
         .child(code);
     if let Some((_, since)) = arrived {
         let left = 1.0 - (since.elapsed().as_secs_f32() / LINE_GLOWS.as_secs_f32()).min(1.0);
-        row = row.bg(theme::mix(theme::success(), theme::surface(), 0.16 * left));
+        row = row.bg(theme::mix(theme::success(), theme::bg(), 0.16 * left));
     }
     if let Some((target, since)) = gutter.target
         && target == at
     {
         let left = 1.0 - (since.elapsed().as_secs_f32() / TARGET_GLOWS.as_secs_f32()).min(1.0);
-        row = row.bg(theme::mix(
-            theme::accent(),
-            theme::surface(),
-            0.08 + 0.2 * left,
-        ));
+        row = row.bg(theme::mix(theme::accent(), theme::bg(), 0.08 + 0.2 * left));
     }
     super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx).into_any_element()
 }
@@ -515,6 +552,8 @@ enum DiffRowView {
         added: usize,
         removed: usize,
         note: String,
+        /// The name of a file stands over two rows: each draws the half that is in it.
+        lower: bool,
     },
     Line {
         old: Option<usize>,
@@ -676,44 +715,67 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
             added,
             removed,
             note,
+            lower,
         } => {
+            let (glyph, ink) = super::view::file_icon(key);
             let key = key.clone();
-            div()
-                .id(("ws-diff-head", at))
+            // Drawn whole by both rows and cut by each, so it scrolls as one.
+            let band = div()
                 .debug_selector({
                     let path = path.clone();
                     move || format!("ws-diff-head:{path}")
                 })
-                .h(px(CODE_LINE))
-                // The band spans the view, not only its words.
-                .min_w_full()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(if *lower { 5.0 - CODE_LINE } else { 5.0 }))
+                .h(px(2.0 * CODE_LINE - 9.0))
                 .px(px(12.0))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .bg(theme::surface_raised())
+                .bg(theme::surface())
+                .border_t_1()
                 .border_b_1()
                 .border_color(theme::border())
                 .font_family(theme::FONT_UI)
-                .cursor_pointer()
-                .on_click(cx.listener(move |model, _, _, cx| {
-                    model.ws_open(key.clone(), Default::default(), cx)
-                }))
+                .child(icon(glyph, px(14.0), ink))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(path.clone()))
                 .when(!note.starts_with("binary"), |head| {
                     head.child(
                         div()
-                            .text_color(theme::success())
-                            .child(format!("+{added}")),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme::danger())
-                            .child(format!("−{removed}")),
+                            .flex()
+                            .gap(px(5.0))
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(11.5))
+                            .child(
+                                div()
+                                    .text_color(theme::success())
+                                    .child(format!("+{added}")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme::danger())
+                                    .child(format!("−{removed}")),
+                            ),
                     )
                 })
-                .child(div().text_color(theme::text_subtle()).child(note.clone()))
-                .child(div().text_color(theme::accent()).child("open"))
+                .when(!note.is_empty(), |head| {
+                    head.child(div().text_color(theme::text_subtle()).child(note.clone()))
+                })
+                .child(div().text_color(theme::accent()).child("open"));
+            div()
+                .id(("ws-diff-head", at))
+                .relative()
+                .h(px(CODE_LINE))
+                // The band spans the view, not only its words.
+                .min_w_full()
+                .overflow_hidden()
+                .cursor_pointer()
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    model.ws_open(key.clone(), Default::default(), cx)
+                }))
+                .child(band)
                 .into_any_element()
         }
         DiffRowView::Gap { id, count } => {
@@ -722,13 +784,16 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .id(("ws-gap", at))
                 .debug_selector(move || format!("ws-gap:{id}"))
                 .h(px(CODE_LINE))
-                .pl(px(100.0))
+                .min_w_full()
+                .pl(px(102.0))
                 .flex()
                 .items_center()
+                .bg(theme::surface_raised())
+                .font_family(theme::FONT_UI)
                 .text_color(theme::text_subtle())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .cursor_pointer()
-                .hover(|s| s.text_color(theme::accent()))
+                .hover(|s| s.text_color(theme::text()))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     if let Some(diff) = model.workspace_v4.diff.as_mut() {
                         diff.open.insert(id);
@@ -762,7 +827,7 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .items_center()
                 .whitespace_nowrap()
                 .when_some(tone, |row, tone| {
-                    row.bg(theme::mix(tone, theme::surface(), 0.12))
+                    row.bg(theme::mix(tone, theme::bg(), 0.13))
                 })
                 .child(number(*old, 44.0))
                 .child(number(*new, 44.0))
@@ -852,6 +917,7 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
         let open = state.open_gaps.clone();
         let mut rows = Vec::new();
         let mut waiting = false;
+        let mut counts = HashMap::new();
         for (index, (path, change)) in changed.iter().enumerate() {
             let key = FileKey::project(path.clone());
             let secret = super::backend::is_environment(path);
@@ -866,13 +932,14 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     Change::Untracked => "binary · new, not in Git",
                     _ => "binary · open to compare",
                 };
-                rows.push(DiffRowView::Head {
-                    key,
+                rows.extend([false, true].map(|lower| DiffRowView::Head {
+                    key: key.clone(),
                     path: path.clone(),
                     added: 0,
                     removed: 0,
                     note: note.into(),
-                });
+                    lower,
+                }));
                 continue;
             }
             let head = state.heads.get(path);
@@ -883,7 +950,10 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
             };
             let head: &str = head.map_or("", |head| head.as_str());
             let head_at = rows.len();
-            rows.push(DiffRowView::Gap { id: 0, count: 0 });
+            rows.extend([
+                DiffRowView::Gap { id: 0, count: 0 },
+                DiffRowView::Gap { id: 0, count: 0 },
+            ]);
             let (added, removed) = diff_rows(
                 head,
                 &doc.text,
@@ -892,23 +962,28 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 index * 1_000,
                 &mut rows,
             );
+            counts.insert(path.clone(), (added, removed));
             let holder = state.holder(&key);
             let note = match (holder, change) {
                 (Some(holder), _) => format!("{} holds it", holder.agent),
                 (None, Change::Untracked) => "new, not in Git".to_owned(),
                 _ => String::new(),
             };
-            rows[head_at] = DiffRowView::Head {
-                key,
-                path: path.clone(),
-                added,
-                removed,
-                note,
-            };
+            for lower in [false, true] {
+                rows[head_at + usize::from(lower)] = DiffRowView::Head {
+                    key: key.clone(),
+                    path: path.clone(),
+                    added,
+                    removed,
+                    note: note.clone(),
+                    lower,
+                };
+            }
         }
-        (Rc::new(rows), waiting)
+        (Rc::new(rows), waiting, Rc::new(counts))
     });
     let (rows, waiting) = (Rc::clone(&made.0), made.1);
+    model.workspace_v4.change_counts = Rc::clone(&made.2);
     if rows.is_empty() && waiting {
         return empty("Reading the changes…");
     }
@@ -1050,8 +1125,22 @@ pub(crate) fn data_tree(
                                 theme::text_subtle(),
                             ))
                         }))
-                        .child(div().text_color(theme::running()).child(row.key.clone()))
-                        .child(div().text_color(ink).child(row.preview.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .text_color(theme::running())
+                                .child(row.key.clone())
+                                .child(div().text_color(theme::text_subtle()).child(":")),
+                        )
+                        .child(
+                            div()
+                                .text_color(ink)
+                                // How many it holds is said, not written in the file.
+                                .when(branch, |words| {
+                                    words.font_family(theme::FONT_UI).text_size(px(11.5))
+                                })
+                                .child(row.preview.clone()),
+                        )
                         .into_any_element()
                 })
                 .collect::<Vec<_>>()
@@ -1076,16 +1165,16 @@ pub(crate) fn data_tree(
                 .text_size(px(12.5))
                 .child(input),
         )
-        .child(div().flex_1())
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(theme::text_subtle())
                 .child(format!(
                     "{count} {}",
                     if count == 1 { "row" } else { "rows" }
                 )),
         )
+        .child(div().flex_1())
         .child(fold_all(
             "ws-data-open-all",
             "Open all",
@@ -1111,10 +1200,17 @@ pub(crate) fn data_tree(
         .gap(px(8.0))
         .border_t_1()
         .border_color(theme::border())
-        .font_family(theme::FONT_MONO)
-        .text_size(px(11.0))
-        .text_color(theme::text_muted())
-        .child(shown.unwrap_or_else(|| "Click a row for its path".into()));
+        .map(|line| match shown {
+            Some(path) => line
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.5))
+                .text_color(theme::text_muted())
+                .child(path),
+            None => line
+                .text_size(px(12.0))
+                .text_color(theme::text_subtle())
+                .child("Click a row to see its path"),
+        });
     div()
         .id("ws-data-tree")
         .debug_selector(|| "ws-data-tree".into())
@@ -1129,7 +1225,7 @@ pub(crate) fn data_tree(
                 .min_h_0()
                 .py(px(4.0))
                 .font_family(theme::FONT_MONO)
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .child(list),
         )
         .child(footer)
@@ -1192,22 +1288,35 @@ pub(crate) fn table_view(
                     .chain(std::iter::once(table.head[column].chars().count()))
                     .max()
                     .unwrap_or(4);
-                (longest.min(40) as f32 * 7.4 + 24.0).max(64.0)
+                (longest.min(40) as f32 * 7.4 + 26.0).max(68.0)
             })
             .collect(),
     );
-    let total: f32 = widths.iter().sum::<f32>() + 56.0;
+    let total: f32 = widths.iter().sum::<f32>() + NUMBERS;
+    // How long the longest bar of each column of numbers stands for.
+    let most = model
+        .workspace_v4
+        .memo
+        .get("table-most", (&doc.key, &doc.revision, name), || {
+            (0..columns)
+                .map(|column| longest_bar(table, column))
+                .collect::<Vec<_>>()
+        });
     let head = div()
         .flex_shrink_0()
-        .h(px(28.0))
+        .h(px(30.0))
         .flex()
         .items_center()
+        // Its ground goes to the end of the view, past the last column.
+        .min_w_full()
         .w(px(total))
+        .bg(theme::surface_raised())
+        .border_t_1()
         .border_b_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::border())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_muted())
-        .child(number(None, 56.0))
+        .child(number(None, NUMBERS).child("#"))
         .children(table.head.iter().enumerate().map(|(column, name)| {
             let numeric = table.numbers.get(column) == Some(&true);
             let by = sort.filter(|(by, _)| *by == column).map(|(_, down)| down);
@@ -1223,6 +1332,7 @@ pub(crate) fn table_view(
                 .cursor_pointer()
                 .hover(|cell| cell.text_color(theme::text()))
                 .when(numeric, |cell| cell.justify_end())
+                .when(by.is_some(), |cell| cell.text_color(theme::accent()))
                 // Up, down, and back to the order of the file.
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.workspace_v4.table_sort = match model.workspace_v4.table_sort {
@@ -1257,30 +1367,19 @@ pub(crate) fn table_view(
                 .map(|row| {
                     let at = shown[row];
                     div()
-                        .h(px(26.0))
+                        .h(px(28.0))
                         .flex()
                         .items_center()
                         .w(px(total))
                         .border_b_1()
                         .border_color(theme::border())
                         .hover(|s| s.bg(theme::surface_hover()))
-                        .child(number(Some(at + 1), 56.0))
+                        .child(number(Some(at + 1), NUMBERS))
                         .children((0..drawn.head.len()).map(|column| {
                             let cell = drawn.rows[at].get(column).cloned().unwrap_or_default();
                             let numeric = drawn.numbers.get(column) == Some(&true);
-                            let ink = match cell.to_ascii_lowercase().as_str() {
-                                "ok" | "pass" | "passed" => theme::success(),
-                                "fail" | "failed" | "error" => theme::danger(),
-                                _ => theme::text(),
-                            };
-                            div()
-                                .w(px(column_widths[column]))
-                                .flex_shrink_0()
-                                .px(px(10.0))
-                                .truncate()
-                                .text_color(ink)
-                                .when(numeric, |c| c.text_right())
-                                .child(cell)
+                            let width = column_widths[column];
+                            table_cell(cell, numeric, width, most[column])
                         }))
                         .into_any_element()
                 })
@@ -1298,27 +1397,24 @@ pub(crate) fn table_view(
         .flex()
         .flex_col()
         .text_size(px(12.5))
-        .font_family(theme::FONT_MONO)
         .child(
             div()
                 .flex_shrink_0()
-                .h(px(34.0))
+                .h(px(38.0))
                 .px(px(12.0))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .font_family(theme::FONT_UI)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(theme::text_subtle())
                 .child(icon(Icon::Search, px(12.0), theme::text_subtle()))
                 .child(
                     div()
                         .debug_selector(|| "ws-table-filter".into())
-                        .w(px(220.0))
-                        .text_size(px(12.0))
+                        .w(px(230.0))
+                        .text_size(px(12.5))
                         .child(input),
                 )
-                .child(div().flex_1())
                 .child(if count == all {
                     format!(
                         "{}{all} {} · {columns} {}",
@@ -1344,16 +1440,159 @@ pub(crate) fn table_view(
         .into_any_element()
 }
 
+/// The room of the numbers of the rows.
+const NUMBERS: f32 = 48.0;
+
+/// The largest value of a column, when its values are worth comparing by eye: amounts that
+/// change, not names of rows nor the same limit in all of them.
+fn longest_bar(table: &ikore_editor::tables::Table, column: usize) -> Option<f64> {
+    let name = table.head.get(column)?.to_lowercase();
+    if table.numbers.get(column) != Some(&true) || name == "id" || name.ends_with("_id") {
+        return None;
+    }
+    let values = || {
+        table
+            .rows
+            .iter()
+            .filter_map(|row| row.get(column))
+            .filter_map(|cell| ikore_editor::tables::number(cell))
+    };
+    let (least, most) = values().fold((f64::MAX, f64::MIN), |(least, most), value| {
+        (least.min(value), most.max(value))
+    });
+    (least >= 0.0 && most > least && most.is_finite()).then_some(most)
+}
+
+fn table_cell(cell: String, numeric: bool, width: f32, most: Option<f64>) -> Div {
+    let frame = div()
+        .relative()
+        .w(px(width))
+        .h_full()
+        .flex_shrink_0()
+        .px(px(10.0))
+        .flex()
+        .items_center();
+    if numeric {
+        let bar = most
+            .zip(ikore_editor::tables::number(&cell))
+            .map(|(most, value)| (value / most).clamp(0.0, 1.0) as f32);
+        return frame
+            .justify_end()
+            .font_family(theme::FONT_MONO)
+            .text_size(px(12.0))
+            .children(bar.map(|part| {
+                div()
+                    .absolute()
+                    .right(px(4.0))
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .w(px((width - 8.0) * part))
+                    .rounded(px(3.0))
+                    .bg(theme::mix(theme::running(), theme::bg(), 0.15))
+            }))
+            .child(div().relative().min_w_0().truncate().child(cell));
+    }
+    let told = match cell.to_ascii_lowercase().as_str() {
+        "ok" | "pass" | "passed" => Some((theme::success(), theme::success_soft())),
+        "fail" | "failed" | "error" => Some((theme::danger(), theme::danger_soft())),
+        _ => None,
+    };
+    match told {
+        Some((ink, ground)) => frame.child(
+            div()
+                .h(px(19.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(ground)
+                .text_size(px(11.5))
+                .text_color(ink)
+                .child(cell),
+        ),
+        None => frame.child(div().min_w_0().truncate().child(cell)),
+    }
+}
+
 // ------------------------------------------------------------------ logs
 
 fn level_ink(level: LogLevel) -> Rgba {
     match level {
         LogLevel::Error => theme::danger(),
         LogLevel::Warn => theme::warning(),
-        LogLevel::Info => theme::text(),
-        LogLevel::Debug => theme::text_subtle(),
-        LogLevel::Other => theme::text_muted(),
+        LogLevel::Info => theme::running(),
+        LogLevel::Debug | LogLevel::Other => theme::text_subtle(),
     }
+}
+
+/// A line in columns: when, how serious, who and what. Each part is a stretch of the line, so
+/// what is picked and what is found is still counted in the line.
+#[allow(clippy::too_many_arguments)]
+fn log_line(
+    row: Div,
+    line: &str,
+    at: usize,
+    level: LogLevel,
+    parts: &LogParts,
+    (time, target): (f32, f32),
+    over: &[(Range<usize>, Rgba)],
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let mut part = |range: &Range<usize>, width: Option<f32>, ink: Rgba| {
+        let marks: Vec<(Range<usize>, Rgba)> = over
+            .iter()
+            .filter(|(mark, _)| mark.start < range.end && mark.end > range.start)
+            .map(|(mark, ground)| {
+                let from = mark.start.max(range.start) - range.start;
+                let to = mark.end.min(range.end) - range.start;
+                (from..to, *ground)
+            })
+            .collect();
+        let (styled, tabs) = marked(&line[range.clone()], &[], &marks);
+        let layout = styled.layout().clone();
+        let cell = div()
+            .h_full()
+            .flex()
+            .items_center()
+            .text_color(ink)
+            .map(|cell| match width {
+                Some(width) => cell.w(px(width)).flex_shrink_0().overflow_hidden(),
+                None => cell.flex_1().pr(px(24.0)),
+            })
+            .child(styled);
+        super::pick::pickable_from(
+            cell,
+            layout,
+            line.to_owned(),
+            (at, 0),
+            range.start,
+            tabs,
+            cx,
+        )
+    };
+    let quiet = level == LogLevel::Debug;
+    let words = match level {
+        LogLevel::Error => theme::danger(),
+        LogLevel::Debug => theme::text_muted(),
+        _ => theme::text(),
+    };
+    let when = (time > 0.0).then(|| part(&parts.time, Some(time), theme::text_subtle()));
+    let serious =
+        part(&parts.level, Some(58.0), level_ink(level)).font_weight(FontWeight::SEMIBOLD);
+    let who = (target > 0.0).then(|| {
+        let ink = if quiet {
+            theme::text_subtle()
+        } else {
+            theme::text_muted()
+        };
+        part(&parts.target, Some(target), ink)
+    });
+    let what = part(&parts.message, None, words);
+    row.children(when)
+        .child(serious)
+        .children(who)
+        .child(what)
+        .into_any_element()
 }
 
 pub(crate) fn log(
@@ -1363,91 +1602,158 @@ pub(crate) fn log(
 ) -> AnyElement {
     let only = model.workspace_v4.log_only;
     let made_of = (&doc.key, &doc.revision, format!("{only:?}"));
-    let lines: Rc<Vec<usize>> = model.workspace_v4.memo.get("log", made_of, || {
-        (0..doc.line_count())
+    let shown: Rc<(Vec<usize>, usize)> = model.workspace_v4.memo.get("log", made_of, || {
+        let lines: Vec<usize> = (0..doc.line_count())
             .filter(|&at| only.is_none_or(|level| log_level(doc.line(at)) == level))
-            .collect()
+            .collect();
+        // The widest of the lines shown, which says how far they scroll sideways.
+        let widest = (0..lines.len())
+            .max_by_key(|&row| doc.line(lines[row]).len())
+            .unwrap_or(0);
+        (lines, widest)
     });
-    let count = lines.len();
+    // How many there are of each, and the room the time and the module of a line take.
+    let about = model
+        .workspace_v4
+        .memo
+        .get("log-about", (&doc.key, &doc.revision), || {
+            let mut counts = [0_usize; 5];
+            let (mut time, mut target) = (0, 0);
+            for at in 0..doc.line_count() {
+                let line = doc.line(at);
+                counts[log_level(line) as usize] += 1;
+                if at < 2_000
+                    && let Some(parts) = log_parts(line)
+                {
+                    time = time.max(parts.time.len());
+                    target = target.max(line[parts.target].chars().count());
+                }
+            }
+            let room = |letters: usize, most: usize| match letters.min(most) {
+                0 => 0.0,
+                letters => letters as f32 * 7.1 + 14.0,
+            };
+            (counts, room(time, 32), room(target, 30))
+        });
+    let (count, widest) = (shown.0.len(), shown.1);
     let drawn = Arc::clone(doc);
     let marks = model.ws_marks(&doc.key);
+    let columns = (about.1, about.2);
     let list = uniform_list(
         "ws-log-rows",
         count,
         cx.processor(move |_, range: Range<usize>, _, cx| {
             range
                 .map(|row| {
-                    let at = lines[row];
+                    let at = shown.0[row];
                     let line = drawn.line(at);
                     let level = log_level(line);
-                    let colors = drawn.colors.get(at).map_or(&[][..], Vec::as_slice);
-                    let (styled, tabs) = marked(line, colors, &marks.over(at, 0, line.len()));
-                    let layout = styled.layout().clone();
                     let row = div()
                         .h(px(CODE_LINE))
                         .min_w_full()
                         .flex()
                         .items_center()
                         .whitespace_nowrap()
-                        .text_color(level_ink(level))
                         .when(level == LogLevel::Error, |row| {
-                            row.bg(theme::mix(theme::danger(), theme::surface(), 0.10))
+                            row.bg(theme::mix(theme::danger(), theme::bg(), 0.10))
                         })
-                        .child(number(Some(at + 1), 52.0))
-                        .child(div().pr(px(24.0)).child(styled));
-                    super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx)
-                        .into_any_element()
+                        .child(number(Some(at + 1), 48.0));
+                    let over = marks.over(at, 0, line.len());
+                    match log_parts(line) {
+                        Some(parts) => log_line(row, line, at, level, &parts, columns, &over, cx),
+                        // A line of another shape, such as one of a stack trace, as it is.
+                        None => {
+                            let (styled, tabs) = marked(line, &[], &over);
+                            let layout = styled.layout().clone();
+                            let row = row
+                                .text_color(theme::text_muted())
+                                .child(div().pr(px(24.0)).child(styled));
+                            super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx)
+                                .into_any_element()
+                        }
+                    }
                 })
                 .collect::<Vec<_>>()
         }),
     )
     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-    .with_width_from_item(Some(doc.longest_line()))
+    .with_width_from_item(Some(widest))
     .track_scroll(model.workspace_v4.line_scroll.clone())
     .size_full();
-    let chip = |words: &'static str, level: Option<LogLevel>| {
+    let chip = |words: &'static str, level: LogLevel| {
         let id = SharedString::from(format!("ws-log:{words}"));
         let selector = id.clone();
+        let on = only == Some(level);
         div()
             .id(id)
             .debug_selector(move || selector.to_string())
+            .h(px(24.0))
             .px(px(9.0))
-            .py(px(2.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
             .rounded_full()
-            .text_size(px(11.5))
-            .cursor_pointer()
-            .when(only == level, |c| {
-                c.bg(theme::surface_raised()).text_color(theme::text())
+            .border_1()
+            .border_color(if on {
+                theme::accent()
+            } else {
+                theme::border_strong()
             })
-            .when(only != level, |c| c.text_color(theme::text_muted()))
-            .hover(|c| c.text_color(theme::text()))
+            .when(on, |chip| chip.bg(theme::accent_soft()))
+            .text_size(px(12.0))
+            .text_color(if on {
+                theme::accent()
+            } else {
+                theme::text_muted()
+            })
+            .cursor_pointer()
+            .hover(|chip| chip.bg(theme::surface_hover()))
+            .child(div().size(px(7.0)).rounded_full().bg(level_ink(level)))
             .child(words)
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.0))
+                    .text_color(if on {
+                        theme::accent()
+                    } else {
+                        theme::text_subtle()
+                    })
+                    .child(about.0[level as usize].to_string()),
+            )
     };
+    let levels: Vec<_> = [
+        ("error", LogLevel::Error),
+        ("warn", LogLevel::Warn),
+        ("info", LogLevel::Info),
+        ("debug", LogLevel::Debug),
+    ]
+    .into_iter()
+    .filter(|(_, level)| about.0[*level as usize] > 0 || only == Some(*level))
+    .map(|(words, level)| {
+        // A second click shows them all again.
+        chip(words, level).on_click(cx.listener(move |model, _, _, cx| {
+            let only = &mut model.workspace_v4.log_only;
+            *only = (*only != Some(level)).then_some(level);
+            cx.notify();
+        }))
+    })
+    .collect();
     let toolbar = div()
         .flex_shrink_0()
-        .h(px(32.0))
-        .px(px(10.0))
+        .h(px(38.0))
+        .px(px(12.0))
         .flex()
         .items_center()
-        .gap(px(2.0))
+        .gap(px(6.0))
         .border_b_1()
         .border_color(theme::border())
-        .children(
-            [
-                ("All", None),
-                ("Errors", Some(LogLevel::Error)),
-                ("Warnings", Some(LogLevel::Warn)),
-                ("Info", Some(LogLevel::Info)),
-                ("Debug", Some(LogLevel::Debug)),
-            ]
-            .into_iter()
-            .map(|(words, level)| {
-                chip(words, level).on_click(cx.listener(move |model, _, _, cx| {
-                    model.workspace_v4.log_only = level;
-                    cx.notify();
-                }))
-            }),
-        );
+        .text_size(px(12.0))
+        .text_color(theme::text_subtle())
+        .when(levels.is_empty(), |bar| {
+            bar.child("No line of this file says how serious it is.")
+        })
+        .children(levels);
     div()
         .id("ws-log")
         .debug_selector(|| "ws-log".into())

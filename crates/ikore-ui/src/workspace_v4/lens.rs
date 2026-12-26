@@ -16,6 +16,8 @@ use super::view_bars::action;
 use super::{FileKey, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::pipelines_v4::thumb::paint_grid;
+use crate::pipelines_v4::world::Camera;
 use crate::theme;
 use crate::widgets::{icon, text_tooltip};
 
@@ -23,6 +25,8 @@ const LEAST: f32 = 0.05;
 const MOST: f32 = 16.0;
 /// One press of `+` or `-`.
 const STEP: f32 = 1.25;
+/// The room left around a picture that takes the whole reading.
+const AIR: f32 = 22.0;
 /// How much of what is looked at stays in sight, however far it is dragged.
 const IN_SIGHT: f32 = 48.0;
 
@@ -32,15 +36,18 @@ pub(crate) struct Lens {
     /// Scale, and the place of the top left corner in the frame. None fits the frame.
     pub(crate) at: Option<(f32, f32, f32)>,
     frame: Rc<Cell<Bounds<Pixels>>>,
+    /// The room around it when it fits the frame.
+    air: f32,
     /// Where the pointer took it, and where it was then.
     grab: Option<(Point<Pixels>, f32, f32)>,
 }
 
 type Size = (f32, f32);
 
-fn fitted((w, h): Size, (room_w, room_h): Size) -> (f32, f32, f32) {
-    let scale = (room_w / w.max(1.0))
-        .min(room_h / h.max(1.0))
+fn fitted((w, h): Size, (room_w, room_h): Size, air: f32) -> (f32, f32, f32) {
+    let inside = |room: f32| (room - 2.0 * air).max(1.0);
+    let scale = (inside(room_w) / w.max(1.0))
+        .min(inside(room_h) / h.max(1.0))
         .clamp(LEAST, 1.0);
     (
         scale,
@@ -77,7 +84,8 @@ impl Lens {
     }
 
     pub(crate) fn placed(&self, content: Size) -> (f32, f32, f32) {
-        self.at.unwrap_or_else(|| fitted(content, self.room()))
+        self.at
+            .unwrap_or_else(|| fitted(content, self.room(), self.air))
     }
 
     /// Zooms around a point of the window, or the middle of the frame.
@@ -242,12 +250,14 @@ pub(crate) fn lens(
     whole: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    let state = model
+    let mut state = model
         .workspace_v4
         .lenses
         .get(id)
         .cloned()
         .unwrap_or_default();
+    state.air = if whole { AIR } else { 0.0 };
+    let air = state.air;
     let frame = Rc::clone(&state.frame);
     let measured = state.room().0 > 1.0;
     let (scale, left, top) = state.placed(content);
@@ -268,7 +278,8 @@ pub(crate) fn lens(
                 .child(
                     img(Arc::clone(picture))
                         .id(SharedString::from(format!("{id}:img")))
-                        .size_full(),
+                        .size_full()
+                        .rounded(px(if whole { 6.0 } else { 0.0 })),
                 ),
         ),
         Look::Painted(_) => None,
@@ -293,8 +304,18 @@ pub(crate) fn lens(
         },
         move |bounds, hitbox, window, cx| {
             let room = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let (scale, left, top) = kept.unwrap_or_else(|| fitted(content, room));
+            let (scale, left, top) = kept.unwrap_or_else(|| fitted(content, room, air));
             if let Some(painter) = &painter {
+                // Over the whole reading a drawing stands on the ground the canvases of the app
+                // have, which moves and grows with it.
+                if whole {
+                    let ground = Camera {
+                        x: left,
+                        y: top,
+                        k: scale,
+                    };
+                    paint_grid(window, bounds, ground);
+                }
                 painter(
                     point(bounds.origin.x + px(left), bounds.origin.y + px(top)),
                     scale,
@@ -397,9 +418,38 @@ pub(crate) fn lens(
         .relative()
         .size_full()
         .overflow_hidden()
+        .when(whole && picture.is_some(), |frame| frame.child(squares()))
         .children(picture)
         .child(surface)
         .into_any_element()
+}
+
+/// The ground of a picture, in squares, so what is see-through in it is told apart.
+fn squares() -> impl IntoElement {
+    const SIDE: f32 = 9.0;
+    canvas(
+        |_, _, _| {},
+        |bounds, (), window, _| {
+            let ink = theme::mix(theme::surface_raised(), theme::bg(), 0.75);
+            let across = (f32::from(bounds.size.width) / SIDE).ceil() as usize;
+            let down = (f32::from(bounds.size.height) / SIDE).ceil() as usize;
+            // They never overlap: one layer draws them all together.
+            window.paint_layer(bounds, |window| {
+                for row in 0..down {
+                    for column in (row % 2..across).step_by(2) {
+                        let at = point(
+                            bounds.left() + px(column as f32 * SIDE),
+                            bounds.top() + px(row as f32 * SIDE),
+                        );
+                        let square = Bounds::new(at, gpui::size(px(SIDE), px(SIDE)));
+                        window.paint_quad(gpui::fill(square, ink));
+                    }
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// A picture that takes the whole reading: its facts, its size and itself.
@@ -429,7 +479,7 @@ pub(crate) fn full(
         .child(
             div()
                 .flex_shrink_0()
-                .h(px(32.0))
+                .h(px(36.0))
                 .px(px(12.0))
                 .flex()
                 .items_center()
@@ -452,7 +502,6 @@ pub(crate) fn full(
             div()
                 .flex_1()
                 .min_h_0()
-                .bg(theme::bg())
                 .child(lens(model, id, content, look, true, cx)),
         )
         .into_any_element()
@@ -547,7 +596,7 @@ mod tests {
     fn a_zoom_keeps_what_is_under_the_pointer() {
         let content = (400.0, 200.0);
         let room = (800.0, 600.0);
-        let fit = fitted(content, room);
+        let fit = fitted(content, room, 0.0);
         assert_eq!(fit, (1.0, 200.0, 200.0));
         let pointer = (300.0, 250.0);
         let before = ((pointer.0 - fit.1) / fit.0, (pointer.1 - fit.2) / fit.0);
@@ -555,7 +604,9 @@ mod tests {
         let after = ((pointer.0 - next.1) / next.0, (pointer.1 - next.2) / next.0);
         assert!((before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01);
         // Larger than the frame, it shrinks to fit; it never grows past its own size alone.
-        assert_eq!(fitted((1_600.0, 600.0), room).0, 0.5);
+        assert_eq!(fitted((1_600.0, 600.0), room, 0.0).0, 0.5);
+        // With room around it, it keeps it.
+        assert_eq!(fitted((1_600.0, 600.0), room, 20.0), (0.475, 20.0, 157.5));
         assert_eq!(zoomed(fit, 1_000.0, pointer).0, MOST);
         assert_eq!(zoomed(fit, 0.000_1, pointer).0, LEAST);
     }

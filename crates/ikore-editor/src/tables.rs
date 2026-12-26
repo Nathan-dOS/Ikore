@@ -148,7 +148,8 @@ fn is_number(cell: &str) -> bool {
 }
 
 /// The number of a cell, written as `1234.5`, `1,234.50` or `R$ 1.234,50`.
-fn number(cell: &str) -> Option<f64> {
+#[must_use]
+pub fn number(cell: &str) -> Option<f64> {
     let cell = cell.trim().trim_end_matches('%').trim_end();
     let cell = ["R$", "US$", "$", "€", "£"]
         .iter()
@@ -241,6 +242,80 @@ pub enum LogLevel {
     Other,
 }
 
+/// Where the parts of a line of a log are, in bytes: when, how serious, who and what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogParts {
+    pub time: std::ops::Range<usize>,
+    pub level: std::ops::Range<usize>,
+    /// The module that wrote it, when the line names one.
+    pub target: std::ops::Range<usize>,
+    pub message: std::ops::Range<usize>,
+}
+
+/// The parts of a line that is written `when LEVEL who: what`, as most logs are. A line of
+/// another shape, such as the ones of a stack trace, has none.
+#[must_use]
+pub fn log_parts(line: &str) -> Option<LogParts> {
+    const LEVELS: [&str; 12] = [
+        "ERROR", "ERR", "FATAL", "PANIC", "CRITICAL", "WARN", "WARNING", "INFO", "NOTICE", "DEBUG",
+        "TRACE", "VERBOSE",
+    ];
+    let skip = |from: usize, also: &[char]| {
+        line[from..]
+            .find(|c: char| !c.is_whitespace() && !also.contains(&c))
+            .map_or(line.len(), |at| from + at)
+    };
+    let word = |from: usize| {
+        line[from..]
+            .find(char::is_whitespace)
+            .map_or(line.len(), |at| from + at)
+    };
+    let start = skip(0, &['[']);
+    // The time is what comes before the level and is made of digits and their signs.
+    let mut at = start;
+    let mut time = start..start;
+    let level = loop {
+        let end = word(at);
+        let token = line[at..end].trim_end_matches([']', ':', ',']);
+        let bare = token.trim_start_matches('[');
+        if LEVELS.iter().any(|level| bare.eq_ignore_ascii_case(level)) {
+            let from = at + token.len() - bare.len();
+            break from..from + bare.len();
+        }
+        let clock = !token.is_empty()
+            && token.starts_with(|c: char| c.is_ascii_digit())
+            && token
+                .chars()
+                .all(|c| c.is_ascii_digit() || "-:.,/+TZ".contains(c));
+        if !clock || at - start > 48 {
+            return None;
+        }
+        time = start..at + token.len();
+        at = skip(end, &[]);
+        if at >= line.len() {
+            return None;
+        }
+    };
+    let from = skip(level.end, &[']', ':', '-', '|']);
+    let end = word(from);
+    let token = &line[from..end];
+    let named = token.len() <= 80 && (token.contains("::") || token.ends_with(':'));
+    let (target, message) = if named && end < line.len() {
+        (
+            from..from + token.trim_end_matches(':').len(),
+            skip(end, &[])..line.len(),
+        )
+    } else {
+        (from..from, from..line.len())
+    };
+    Some(LogParts {
+        time,
+        level,
+        target,
+        message,
+    })
+}
+
 pub fn log_level(line: &str) -> LogLevel {
     let upper: String = line
         .chars()
@@ -271,6 +346,44 @@ pub fn log_level(line: &str) -> LogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_a_log_tells_its_parts() {
+        let parts = |line: &str| {
+            log_parts(line).map(|parts| {
+                [parts.time, parts.level, parts.target, parts.message]
+                    .map(|range| line[range].to_owned())
+            })
+        };
+        let some = |words: [&str; 4]| Some(words.map(str::to_owned));
+        assert_eq!(
+            parts("2026-12-03 09:14:02 INFO ikore::app started, version 0.1.0"),
+            some([
+                "2026-12-03 09:14:02",
+                "INFO",
+                "ikore::app",
+                "started, version 0.1.0"
+            ])
+        );
+        assert_eq!(
+            parts("2026-12-03T09:14:02.120Z  WARN ikore_runtime: quota at 92%"),
+            some([
+                "2026-12-03T09:14:02.120Z",
+                "WARN",
+                "ikore_runtime",
+                "quota at 92%"
+            ])
+        );
+        assert_eq!(
+            parts("[error] não abriu: ação negada"),
+            some(["", "error", "", "não abriu: ação negada"])
+        );
+        assert_eq!(parts("    at main.rs:12"), None);
+        assert_eq!(parts("informação sem nível"), None);
+        assert_eq!(parts(""), None);
+        assert_eq!(parts("2026"), None);
+        assert_eq!(parts("INFO"), some(["", "INFO", "", ""]));
+    }
 
     #[test]
     fn a_sheet_tells_what_parts_its_columns() {

@@ -538,10 +538,9 @@ fn markdown(line: &str, open: &mut Open) -> Vec<(Range<usize>, Token)> {
     }
     let mut out = Vec::new();
     if trimmed.starts_with('>') {
-        out.push((0..line.len(), Token::Comment));
-        return out;
-    }
-    if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        let at = line.len() - trimmed.len();
+        out.push((at..at + 1, Token::Punct));
+    } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
         let at = line.len() - trimmed.len();
         out.push((at..at + 1, Token::Keyword));
     }

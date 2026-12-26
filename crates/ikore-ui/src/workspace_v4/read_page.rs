@@ -15,13 +15,14 @@ use ikore_editor::mermaid::{Diagram, Head, LINE_HEIGHT, ShapeKind};
 use ikore_editor::rich::{Align, Block, ListItem, Rich};
 
 use super::pick::Row;
-use super::view::star_state;
+use super::view::{star_ink, star_state};
 use super::{FileKey, STAR_FLASHES, files};
 use crate::app_model::AppModel;
+use crate::coded_text::{CodedText, code_ground};
 use crate::icons::Icon;
 use crate::motion::{ease_out_cubic, reduced_motion};
 use crate::theme;
-use crate::widgets::{icon, text_tooltip};
+use crate::widgets::{edged, icon, text_tooltip};
 
 /// The measure of a page: wide enough for a table, narrow enough to read.
 const MEASURE: f32 = 780.0;
@@ -74,8 +75,7 @@ pub(crate) fn rich_text(
             highlight.font_style = Some(FontStyle::Italic);
         }
         if style.code {
-            highlight.background_color = Some(theme::surface_raised().into());
-            highlight.color = Some(theme::mix(theme::accent(), theme::text(), 0.55).into());
+            highlight.background_color = Some(code_ground());
         }
         if style.strike {
             highlight.strikethrough = Some(StrikethroughStyle {
@@ -98,7 +98,15 @@ pub(crate) fn rich_text(
     } else {
         rich.text.clone()
     };
-    let styled = StyledText::new(text).with_highlights(super::pick::dressed(highlights, &marks));
+    let code: Vec<Range<usize>> = rich
+        .styles
+        .iter()
+        .filter(|(_, style)| style.code)
+        .map(|(range, _)| range.clone())
+        .collect();
+    let length = text.len();
+    let styles = super::pick::dressed(highlights, &marks);
+    let styled = StyledText::new(text);
     let layout = styled.layout().clone();
     let picking = |element: Div, cx: &mut Context<AppModel>| match spot {
         Some(spot) => {
@@ -107,25 +115,125 @@ pub(crate) fn rich_text(
         None => element,
     };
     if rich.links.is_empty() {
-        return picking(div().child(styled), cx).into_any_element();
+        let words = CodedText::new(styled, length, styles, code, |text| text.into_any_element());
+        return picking(div().child(words), cx).into_any_element();
     }
     let links = rich.links.clone();
     let ranges: Vec<Range<usize>> = links.iter().map(|link| link.range.clone()).collect();
     let from = from.clone();
     let model = cx.entity().downgrade();
     let selector = id.clone();
-    picking(div(), cx)
-        .debug_selector(move || selector.to_string())
-        .child(
-            InteractiveText::new(id, styled).on_click(ranges, move |at, _, cx| {
+    let words = CodedText::new(styled, length, styles, code, move |text| {
+        InteractiveText::new(id, text)
+            .on_click(ranges, move |at, _, cx| {
                 let Some(link) = links.get(at).cloned() else {
                     return;
                 };
                 let _ = model.update(cx, |model, cx| {
                     model.ws_follow(&from, &link.target, link.wiki, cx)
                 });
-            }),
+            })
+            .into_any_element()
+    });
+    picking(div(), cx)
+        .debug_selector(move || selector.to_string())
+        .child(words)
+        .into_any_element()
+}
+
+/// What a page says about itself before its first line: a name and a value on each row, as they
+/// are written.
+fn properties(fields: &[(String, String)]) -> AnyElement {
+    let value = |name: &str, value: &str| -> AnyElement {
+        let listed = value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .filter(|inner| !inner.starts_with('['));
+        let chip = |words: String, ink: Rgba, ground: Rgba| {
+            div()
+                .h(px(19.0))
+                .px(px(7.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(ground)
+                .text_size(px(11.5))
+                .text_color(ink)
+                .child(words)
+        };
+        match listed {
+            Some(items) => div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.0))
+                .children(
+                    items
+                        .split(',')
+                        .map(|item| item.trim().trim_matches(['"', '\'']).to_owned())
+                        .filter(|item| !item.is_empty())
+                        .map(|item| chip(item, theme::text_muted(), theme::surface_raised())),
+                )
+                .into_any_element(),
+            None if name == "status" => {
+                let (ink, ground) = match value.to_lowercase().as_str() {
+                    "accepted" | "aceita" | "aceito" | "done" | "active" => {
+                        (theme::success(), theme::success_soft())
+                    }
+                    "proposed" | "proposta" | "draft" => (theme::running(), theme::running_soft()),
+                    "rejected" | "deprecated" | "superseded" => {
+                        (theme::danger(), theme::danger_soft())
+                    }
+                    _ => (theme::text_muted(), theme::surface_raised()),
+                };
+                div()
+                    .flex()
+                    .child(chip(value.to_owned(), ink, ground))
+                    .into_any_element()
+            }
+            None => value.to_owned().into_any_element(),
+        }
+    };
+    div()
+        .debug_selector(|| "ws-properties".into())
+        .mb(px(16.0))
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface())
+        .flex()
+        .flex_col()
+        .text_size(px(12.5))
+        .line_height(px(19.0))
+        .child(
+            div()
+                .pb(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .text_color(theme::text_subtle())
+                .child(icon(Icon::Outline, px(13.0), theme::text_subtle()))
+                .child("Properties"),
         )
+        .children(fields.iter().map(|(name, written)| {
+            div()
+                .py(px(2.0))
+                .flex()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(150.0))
+                        .flex_shrink_0()
+                        .truncate()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(12.0))
+                        .text_color(theme::text_muted())
+                        .child(name.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(value(name, written)))
+        }))
         .into_any_element()
 }
 
@@ -160,36 +268,30 @@ pub(crate) fn block(
     let key = &page.doc.key;
     let id = |suffix: &str| SharedString::from(format!("ws-md:{path}:{suffix}"));
     match block {
-        Block::FrontMatter(fields) => div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.0))
-            .pb(px(8.0))
-            .children(fields.iter().map(|(name, value)| {
-                div()
-                    .px(px(8.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme::border())
-                    .text_size(px(11.0))
-                    .text_color(theme::text_muted())
-                    .child(format!("{name}: {value}"))
-            }))
-            .into_any_element(),
+        Block::FrontMatter(fields) if fields.is_empty() => div().into_any_element(),
+        Block::FrontMatter(fields) => properties(fields),
         Block::Heading { level, text, .. } => {
-            let (size_px, top) = match level {
-                1 => (24.0, 6.0),
-                2 => (18.0, 14.0),
-                3 => (15.5, 10.0),
-                _ => (14.0, 8.0),
+            let (size_px, top, bottom) = match level {
+                1 => (26.0, 4.0, 10.0),
+                2 => (19.0, 18.0, 6.0),
+                3 => (15.5, 12.0, 7.0),
+                _ => (13.5, 8.0, 6.0),
             };
             div()
                 .pt(px(top))
-                .pb(px(8.0))
+                .pb(px(bottom))
                 .text_size(px(size_px))
-                .line_height(px(size_px * 1.35))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme::text())
+                .line_height(px(size_px * 1.3))
+                .font_weight(if *level == 1 {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                })
+                .text_color(if *level > 3 {
+                    theme::text_muted()
+                } else {
+                    theme::text()
+                })
                 .when(*level == 2, |h| {
                     h.border_b_1().border_color(theme::border()).mb(px(10.0))
                 })
@@ -229,21 +331,21 @@ pub(crate) fn block(
                     let kind = kind.clone();
                     move || format!("ws-callout:{kind}")
                 })
-                .mb(px(12.0))
+                .mb(px(14.0))
                 .relative()
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .bg(theme::mix(tone, theme::surface(), 0.08))
-                .pl(px(14.0))
-                .pr(px(12.0))
-                .pt(px(8.0))
+                .pl(px(15.0))
+                .pr(px(14.0))
+                .pt(px(9.0))
                 .child(
                     div()
                         .absolute()
                         .left_0()
                         .top_0()
                         .bottom_0()
-                        .w(px(2.5))
-                        .rounded_l(px(6.0))
+                        .w(px(3.0))
+                        .rounded_l(px(8.0))
                         .bg(tone),
                 )
                 .child(
@@ -523,6 +625,19 @@ pub(crate) fn code_block(
     row: Option<&Row<'_>>,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    code_box(id, language, language, code, row, cx)
+}
+
+/// Code in a box, with the words over it apart from the language it is coloured in: a notebook is
+/// all of one language, which none of its cells repeats.
+pub(crate) fn code_box(
+    id: SharedString,
+    language: &str,
+    label: &str,
+    code: &str,
+    row: Option<&Row<'_>>,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let lang = Language::of(language);
     let colors = kept((language, code), || {
         highlight(lang, code.trim_end_matches('\n'))
@@ -569,23 +684,23 @@ pub(crate) fn code_block(
         .child(
             div()
                 .id(id.clone())
-                .rounded(px(8.0))
+                .rounded(px(9.0))
                 .border_1()
                 .border_color(theme::border())
-                .bg(theme::bg())
+                .bg(theme::surface())
                 .px(px(14.0))
                 .py(px(10.0))
                 .font_family(theme::FONT_MONO)
                 .text_size(px(12.0))
                 .text_color(theme::text())
                 .overflow_x_scroll()
-                .when(!language.is_empty(), |block| {
+                .when(!label.is_empty(), |block| {
                     block.child(
                         div()
                             .text_size(px(10.5))
                             .text_color(theme::text_subtle())
                             .pb(px(4.0))
-                            .child(language.to_owned()),
+                            .child(label.to_owned()),
                     )
                 })
                 .children(lines),
@@ -596,7 +711,7 @@ pub(crate) fn code_block(
                 .top(px(5.0))
                 .right(px(5.0))
                 .rounded(px(6.0))
-                .bg(theme::bg())
+                .bg(theme::surface())
                 // Not over a drag of what is under it; it does not cover it either, which would
                 // end the hover that shows it.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -702,7 +817,13 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.ws_stage(Some(stage.clone()), cx);
                 }))
-                .child(img(picture).w(px(width)).h(px(height)))
+                // The frame does not cut the corners of a picture: it has its own.
+                .child(
+                    img(picture)
+                        .w(px(width - 2.0))
+                        .h(px(height - 2.0))
+                        .rounded(px(7.0)),
+                )
                 .child(
                     super::lens::large_hint()
                         .invisible()
@@ -858,7 +979,7 @@ pub(crate) fn diagram_painter(diagram: Arc<Diagram>) -> super::lens::Painter {
     std::rc::Rc::new(
         move |origin: Point<Pixels>, scale: f32, window: &mut gpui::Window, cx: &mut gpui::App| {
             let place = Placed { origin, scale };
-            let ground = theme::bg();
+            let ground = theme::surface();
             let edge = theme::border_strong();
             let ink = theme::text();
             let soft = theme::text_muted();
@@ -971,9 +1092,8 @@ pub(crate) fn diagram_painter(diagram: Arc<Diagram>) -> super::lens::Painter {
                 let middle = point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
                 let bounds = gpui::Bounds::new(a, size(b.x - a.x, b.y - a.y));
                 let fill_ink = match shape.kind {
-                    ShapeKind::Actor => theme::surface_raised(),
                     ShapeKind::Note => theme::mix(theme::warning(), theme::surface(), 0.12),
-                    _ => ground,
+                    _ => theme::surface_raised(),
                 };
                 let line_ink = match shape.kind {
                     ShapeKind::Note => theme::mix(theme::warning(), theme::surface(), 0.4),
@@ -1257,57 +1377,65 @@ fn star_card(
     let note = state.notes.get(&doc.key.path);
     let surveyed = note.and_then(|note| note.stars.get(&star.id));
     let (words_state, tone) = star_state(surveyed);
+    let ink = star_ink(surveyed);
+    let asks = matches!(words_state, "set aside" | "stale");
     let by_hand = note.is_some_and(|note| note.by_hand.contains(&star.id));
     let id = star.id.clone();
     let selected = state.selected_star.as_deref() == Some(star.id.as_str());
     let pick = id.clone();
+    let flashing = state
+        .flashed_star
+        .as_ref()
+        .is_some_and(|(flashed, at)| flashed == &star.id && at.elapsed() < STAR_FLASHES)
+        && !reduced_motion();
     let mut card = div()
-        .id(SharedString::from(format!("ws-star:{id}")))
-        .debug_selector(move || format!("ws-star:{id}"))
-        .mb(px(10.0))
         .relative()
-        .rounded(px(8.0))
-        .pl(px(14.0))
-        .pr(px(12.0))
+        .pl(px(13.0))
+        .pr(px(14.0))
         .py(px(10.0))
-        .bg(if selected {
-            theme::mix(tone, theme::surface(), 0.08)
+        // What asks for something has its colour in the ground too.
+        .bg(if asks || selected {
+            theme::mix(ink, theme::surface(), 0.05)
         } else {
-            theme::bg()
+            theme::surface()
         })
-        .cursor_pointer()
-        .on_click(cx.listener(move |model, _, _, cx| {
-            model.ws_select_star(pick.clone(), cx);
-        }))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(px(2.5))
-                .rounded_l(px(8.0))
-                .bg(tone),
-        )
+        .when(flashing, |card| {
+            card.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(8.0))
+                    .bg(theme::success())
+                    .with_animation(
+                        SharedString::from(format!("ws-star-flash:{}", star.id)),
+                        Animation::new(STAR_FLASHES).with_easing(ease_out_cubic),
+                        |glow, part| glow.opacity(0.28 * (1.0 - part)),
+                    ),
+            )
+        })
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon(Icon::Star, px(12.0), tone))
+                .child(icon(Icon::Star, px(13.0), ink))
                 .child(
                     div()
+                        .font_family(theme::FONT_MONO)
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::mix(tone, theme::text(), 0.5))
+                        .text_color(ink)
                         .child(star.kind.clone()),
                 )
                 .child(
                     div()
+                        .h(px(19.0))
                         .px(px(7.0))
+                        .flex()
+                        .items_center()
                         .rounded_full()
                         .bg(theme::mix(tone, theme::surface(), 0.16))
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(tone)
                         .child(words_state),
                 )
@@ -1331,10 +1459,10 @@ fn star_card(
         .child(
             div()
                 .pt(px(5.0))
-                .pb(px(6.0))
-                .text_size(px(13.5))
-                .line_height(px(21.0))
-                .child(star.text.clone()),
+                .pb(px(7.0))
+                .text_size(px(14.5))
+                .line_height(px(22.0))
+                .child(CodedText::quoted(&star.text)),
         );
     let chips = star.coordinates.iter().enumerate().map(|(at, coordinate)| {
         let (path, symbol) = files::split_coordinate(coordinate);
@@ -1349,17 +1477,20 @@ fn star_card(
                 let id = star.id.clone();
                 move || format!("ws-coordinate:{id}:{at}")
             })
+            .flex_shrink_0()
+            .h(px(24.0))
             .flex()
             .items_center()
             .gap(px(5.0))
-            .px(px(8.0))
-            .py(px(2.0))
-            .rounded(px(6.0))
+            .px(px(9.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(theme::border_strong())
             .bg(theme::surface_raised())
             .font_family(theme::FONT_MONO)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .cursor_pointer()
-            .hover(|c| c.bg(theme::surface_hover()))
+            .hover(|c| c.border_color(theme::accent()))
             .on_click(cx.listener(move |model, _, _, cx| {
                 cx.stop_propagation();
                 model.ws_coordinate(&target, cx);
@@ -1398,28 +1529,39 @@ fn star_card(
         let name = target.clone();
         div()
             .id(SharedString::from(format!("ws-line-to:{}:{at}", star.id)))
+            .h(px(24.0))
+            .px(px(9.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .text_size(px(11.5))
-            .text_color(theme::text_muted())
+            .gap(px(6.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme::border_strong())
+            .text_size(px(12.0))
             .cursor_pointer()
-            .hover(|c| c.text_color(theme::accent()))
+            .hover(|c| c.bg(theme::surface_hover()))
             .on_click(cx.listener(move |model, _, _, cx| {
                 cx.stop_propagation();
                 model.ws_note_named(&name, cx);
             }))
-            .child(format!("{kind} →"))
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(theme::purple())
+                    .child(kind.clone()),
+            )
+            .child(icon(Icon::ArrowRight, px(11.0), theme::text_subtle()))
             .child(div().text_color(theme::accent()).child(target.clone()))
     });
     card = card.child(div().flex().flex_wrap().gap(px(6.0)).children(chips));
     if !star.lines.is_empty() {
         card = card.child(
             div()
-                .pt(px(6.0))
+                .pt(px(7.0))
                 .flex()
                 .flex_wrap()
-                .gap(px(12.0))
+                .gap(px(6.0))
                 .children(lines),
         );
     }
@@ -1429,8 +1571,9 @@ fn star_card(
         card = card.child(
             div()
                 .pt(px(8.0))
+                .ml(px(-8.0))
                 .flex()
-                .gap(px(6.0))
+                .gap(px(2.0))
                 .when_some(coordinate, |row, coordinate| {
                     row.child(
                         super::view_bars::action(
@@ -1465,20 +1608,64 @@ fn star_card(
                 }),
         );
     }
-    let flashing = state
-        .flashed_star
-        .as_ref()
-        .is_some_and(|(flashed, at)| flashed == &star.id && at.elapsed() < STAR_FLASHES);
-    if flashing && !reduced_motion() {
-        card.with_animation(
-            SharedString::from(format!("ws-star-flash:{}", star.id)),
-            Animation::new(STAR_FLASHES).with_easing(ease_out_cubic),
-            move |card, part| card.bg(theme::mix(tone, theme::bg(), 0.28 * (1.0 - part))),
-        )
+    edged(ink, card)
+        .id(SharedString::from(format!("ws-star:{id}")))
+        .debug_selector(move || format!("ws-star:{id}"))
+        .mb(px(12.0))
+        .when(selected, |card| {
+            card.child(crate::widgets::ring(
+                theme::mix(ink, theme::bg(), 0.55),
+                1.5,
+                0.0,
+                9.0,
+            ))
+        })
+        .cursor_pointer()
+        .on_click(cx.listener(move |model, _, _, cx| {
+            model.ws_select_star(pick.clone(), cx);
+        }))
         .into_any_element()
-    } else {
-        card.into_any_element()
-    }
+}
+
+/// The name of a part of a note: a quiet word over what it holds, since its Stars are what is
+/// read. What people wrote says so.
+fn note_part(name: &str, words: AnyElement) -> AnyElement {
+    div()
+        .pt(px(16.0))
+        .pb(px(9.0))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::text_muted())
+        .child(words)
+        .when(by_people(name), |part| {
+            part.child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(theme::text_subtle())
+                    .child("written by people"),
+            )
+        })
+        .into_any_element()
+}
+
+fn by_people(part: &str) -> bool {
+    part.trim().eq_ignore_ascii_case("human notes")
+}
+
+/// Whether a block of a note is under the part people write.
+fn is_human(blocks: &[Block], at: usize) -> bool {
+    blocks[..at]
+        .iter()
+        .rev()
+        .find_map(|block| match block {
+            Block::Heading { text, .. } => Some(by_people(&text.text)),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// The header of a note: what it is, where it belongs, and the way to the Sky.
@@ -1502,20 +1689,8 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
             None => states.push((words, 1, tone)),
         }
     }
-    let chip = |text: String| {
-        div()
-            .px(px(8.0))
-            .rounded_full()
-            .border_1()
-            .border_color(theme::border())
-            .text_size(px(11.0))
-            .font_family(theme::FONT_MONO)
-            .text_color(theme::text_muted())
-            .child(text)
-    };
     div()
-        .pb(px(12.0))
-        .mb(px(12.0))
+        .pb(px(14.0))
         .border_b_1()
         .border_color(theme::border())
         .flex()
@@ -1527,16 +1702,17 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                 .items_center()
                 .children(field("type").map(|kind| {
                     div()
+                        .h(px(22.0))
                         .flex()
                         .items_center()
                         .gap(px(5.0))
                         .px(px(9.0))
-                        .py(px(1.0))
                         .rounded_full()
                         .bg(theme::accent_soft())
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::accent())
-                        .child(icon(Icon::Vault, px(11.0), theme::accent()))
+                        .child(icon(Icon::Vault, px(13.0), theme::accent()))
                         .child(kind)
                 }))
                 .child(div().flex_1())
@@ -1552,7 +1728,8 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
         )
         .child(
             div()
-                .text_size(px(22.0))
+                .text_size(px(26.0))
+                .line_height(px(33.0))
                 .font_weight(FontWeight::BOLD)
                 .child(field("title").unwrap_or_else(|| doc.key.name().to_owned())),
         )
@@ -1561,19 +1738,46 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
-                .children(field("region").map(chip))
-                .children(field("id").map(chip))
-                .child(div().flex_1())
-                .children(states.into_iter().map(|(words, count, tone)| {
+                .gap_x(px(10.0))
+                .gap_y(px(6.0))
+                .children(field("region").map(|region| {
                     div()
+                        .h(px(22.0))
                         .px(px(8.0))
-                        .rounded_full()
-                        .bg(theme::mix(tone, theme::surface(), 0.14))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(11.5))
+                        .text_color(theme::text_muted())
+                        .child(icon(Icon::Folder, px(12.0), theme::text_muted()))
+                        .child(region)
+                }))
+                .children(field("id").map(|id| {
+                    div()
+                        .font_family(theme::FONT_MONO)
                         .text_size(px(11.0))
-                        .text_color(tone)
-                        .child(format!("{count} {words}"))
-                })),
+                        .text_color(theme::text_subtle())
+                        .child(id)
+                }))
+                .child(div().flex_1())
+                .child(div().flex().gap(px(4.0)).children(states.into_iter().map(
+                    |(words, count, tone)| {
+                        div()
+                            .h(px(19.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(theme::mix(tone, theme::surface(), 0.16))
+                            .text_size(px(11.5))
+                            .text_color(tone)
+                            .child(format!("{count} {words}"))
+                    },
+                ))),
         )
         .into_any_element()
 }
@@ -1615,6 +1819,25 @@ pub(crate) fn note(
                         match each {
                             Block::FrontMatter(_) => div().into_any_element(),
                             Block::Heading { level: 1, .. } => div().into_any_element(),
+                            Block::Heading { level: 2, text, .. } => {
+                                let id = SharedString::from(format!("ws-md:{at}:part"));
+                                let row = page.row.as_ref();
+                                let words = rich_text(id, text, &drawn.key, row, cx);
+                                note_part(&text.text, words)
+                            }
+                            Block::Paragraph { .. } if is_human(&drawn.blocks, at - 1) => {
+                                let ink = theme::warning();
+                                let element = div()
+                                    .mb(px(10.0))
+                                    .px(px(14.0))
+                                    .pt(px(10.0))
+                                    .rounded(px(9.0))
+                                    .border_1()
+                                    .border_color(theme::mix(ink, theme::border(), 0.22))
+                                    .bg(theme::mix(ink, theme::surface(), 0.07))
+                                    .child(block(&page, each, &at.to_string(), cx));
+                                editing_by(element.into_any_element(), &drawn, at - 1, cx)
+                            }
                             Block::Callout { kind, line, .. } if kind == "star" => {
                                 match drawn.stars.iter().find(|star| star.line == *line) {
                                     Some(star) => star_card(model, &drawn, star, cx),

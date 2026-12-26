@@ -75,7 +75,7 @@ const TOOLCHAIN: &str =
 
 const CI: &str = "name: CI\non:\n  pull_request:\n    branches: [main]\njobs:\n  test:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo nextest run --workspace\n  lint:\n    runs-on: windows-latest\n    steps:\n      - run: cargo clippy --workspace -- -D warnings\n";
 
-const API: &str = "openapi: 3.0.3\ninfo:\n  title: GitHub REST, the part the PR pipeline uses\n  version: \"2022-11-28\"\n  description: Only the endpoints Ikore calls. The whole API is at docs.github.com.\npaths:\n  /repos/{owner}/{repo}/pulls:\n    post:\n      tags: [pulls]\n      summary: Open a pull request\n      parameters:\n        - name: owner\n          in: path\n          required: true\n          schema:\n            type: string\n      responses:\n        \"201\":\n          description: The pull request that opened.\n  /repos/{owner}/{repo}/pulls/{number}:\n    get:\n      tags: [pulls]\n      summary: Read a pull request\n      responses:\n        \"200\":\n          description: The pull request.\n  /repos/{owner}/{repo}/commits/{ref}/check-runs:\n    get:\n      tags: [checks]\n      summary: The checks of a commit\n      responses:\n        \"200\":\n          description: The check runs.\n";
+const API: &str = "openapi: 3.1.0\ninfo:\n  title: GitHub REST, the part the PR pipeline uses\n  version: \"2022-11-28\"\n  description: Only the endpoints Ikore calls. The whole API is at docs.github.com.\nservers:\n  - url: https://api.github.com\npaths:\n  /repos/{owner}/{repo}/pulls:\n    post:\n      tags: [pulls]\n      summary: Open a pull request\n      operationId: pulls/create\n      parameters:\n        - name: owner\n          in: path\n          required: true\n          schema:\n            type: string\n        - name: repo\n          in: path\n          required: true\n          schema:\n            type: string\n      requestBody:\n        content:\n          application/json:\n            schema:\n              type: object\n              required: [title, head, base]\n              properties:\n                title:\n                  type: string\n                head:\n                  type: string\n                  description: The branch with the changes.\n                base:\n                  type: string\n                  description: The branch they go to.\n                draft:\n                  type: boolean\n      responses:\n        \"201\":\n          description: The pull request that opened.\n        \"422\":\n          description: The validation failed.\n  /repos/{owner}/{repo}/pulls/{number}:\n    get:\n      tags: [pulls]\n      summary: Read a pull request\n      operationId: pulls/get\n      responses:\n        \"200\":\n          description: The pull request.\n  /repos/{owner}/{repo}/commits/{ref}/check-runs:\n    get:\n      tags: [checks]\n      summary: The checks of a commit\n      operationId: checks/list-for-ref\n      responses:\n        \"200\":\n          description: The check runs.\n";
 
 const SCHEMA: &str = "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"Test plan\",\n  \"type\": \"object\",\n  \"required\": [\"suite\", \"cases\"],\n  \"properties\": {\n    \"suite\": {\"type\": \"string\", \"description\": \"The name of the suite.\"},\n    \"cases\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\"name\"],\n        \"properties\": {\n          \"name\": {\"type\": \"string\"},\n          \"level\": {\"enum\": [\"unit\", \"integration\", \"smoke\"]},\n          \"seconds\": {\"type\": \"number\", \"description\": \"Time it takes.\"}\n        }\n      }\n    }\n  }\n}\n";
 
@@ -83,13 +83,96 @@ const CSV: &str = "screen,scenario,p50_ms,p95_ms,p99_ms,frames,limit_ms,result\n
 
 const ENV: &str = "# Only on this machine. Never goes to Git.\nIKORE_LOG=info\nIKORE_DATA_DIR=%LOCALAPPDATA%\\Ikore\nANTHROPIC_API_KEY=sk-ant-demo-000000000000\nOPENAI_API_KEY=sk-demo-000000000000\nGITHUB_TOKEN=ghp_demo000000000000\nSKY_EMBEDDINGS=local\n";
 
-const NOTEBOOK: &str = "{\"cells\":[{\"cell_type\":\"markdown\",\"source\":[\"# Frame budget\\n\",\"Three scenarios pass the limit: the canvas with 300 nodes, the live replay and the sky with 10,000 notes.\"]},{\"cell_type\":\"code\",\"execution_count\":1,\"source\":[\"import pandas as pd\\n\",\"frames = pd.read_csv('bench/frame-times.csv')\\n\",\"frames[frames.p99_ms > frames.limit_ms]\"],\"outputs\":[{\"data\":{\"text/plain\":[\"3 rows\"]}}]}],\"nbformat\":4}\n";
+/// What the notebook of the demonstration read from `frame-times.csv`: screen and P95.
+const P95: [(&str, f32); 7] = [
+    ("Home", 6.9),
+    ("Workspace", 9.4),
+    ("Logs", 11.0),
+    ("Pulsations", 13.5),
+    ("Observatory", 12.2),
+    ("Pipelines", 15.1),
+    ("Sky, 10,000 notes", 18.9),
+];
+
+fn notebook() -> String {
+    let table: String = P95
+        .iter()
+        .map(|(screen, ms)| format!("{screen:<20}{ms:>5.1}\\n"))
+        .collect();
+    let chart = base64(&frame_chart());
+    let words = "# Frame budget\\n\\nHow long each screen takes, from `bench/frame-times.csv`. \
+                 The limit is 16.7 ms, 60 frames a second.";
+    let read = "import pandas as pd\\n\\nframes = pd.read_csv('../bench/frame-times.csv')\\n\
+                frames.groupby('screen')['p95_ms'].max().sort_values()";
+    let drawn = "ax = frames.plot.barh(x='scenario', y='p95_ms', legend=False)\\n\
+                 ax.axvline(16.7, color='red', linestyle='--')";
+    format!(
+        r#"{{"cells":[
+{{"cell_type":"markdown","source":["{words}"]}},
+{{"cell_type":"code","execution_count":1,"source":["{read}"],"outputs":[{{"data":{{"text/plain":["{table}"]}}}}]}},
+{{"cell_type":"code","execution_count":2,"source":["{drawn}"],"outputs":[{{"data":{{"image/png":"{chart}"}}}}]}}
+],"nbformat":4}}
+"#
+    )
+}
+
+/// The chart of the notebook: a bar for each screen and the limit across them.
+fn frame_chart() -> Vec<u8> {
+    let (w, h) = (1120u32, 330u32);
+    let mut picture = image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 0]));
+    let mut fill = |x: u32, y: u32, bw: u32, bh: u32, color: [u8; 4]| {
+        for py in y..(y + bh).min(h) {
+            for px in x..(x + bw).min(w) {
+                picture.put_pixel(px, py, image::Rgba(color));
+            }
+        }
+    };
+    let across = |ms: f32| (ms / 21.0 * (w - 40) as f32) as u32;
+    for (at, (_, ms)) in P95.iter().enumerate() {
+        let ink = if *ms > 16.7 {
+            [255, 123, 114, 220]
+        } else {
+            [96, 160, 232, 220]
+        };
+        fill(0, 10 + at as u32 * 44, across(*ms), 28, ink);
+    }
+    for step in 0..h / 16 {
+        fill(across(16.7), step * 16, 3, 9, [255, 123, 114, 255]);
+    }
+    let mut bytes = Vec::new();
+    let _ = picture.write_to(
+        &mut std::io::Cursor::new(&mut bytes),
+        image::ImageFormat::Png,
+    );
+    bytes
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for part in bytes.chunks(3) {
+        let group = [
+            part[0],
+            *part.get(1).unwrap_or(&0),
+            *part.get(2).unwrap_or(&0),
+        ];
+        let bits = u32::from(group[0]) << 16 | u32::from(group[1]) << 8 | u32::from(group[2]);
+        for at in 0..4 {
+            out.push(if at <= part.len() {
+                LETTERS[(bits >> (18 - 6 * at) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
 
 const PREVIEW_HTML: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Ikore · documentation preview</title>\n</head>\n<body>\n  <header>\n    <h1>Ikore</h1>\n    <nav><a href=\"#start\">Start</a> · <a href=\"#screens\">Screens</a></nav>\n  </header>\n</body>\n</html>\n";
 
 const LOGO_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"240\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"5\" fill=\"#22d3ee\"/><path d=\"M8 8h8M12 8v8M9 16h6\" stroke=\"#07090d\" stroke-width=\"2\" fill=\"none\"/></svg>\n";
 
-const LOG: &str = "2026-12-03 09:14:02 INFO ikore::app started, version 0.1.0\n2026-12-03 09:14:03 DEBUG ikore::sky index loaded, 1042 notes\n2026-12-03 09:14:08 INFO ikore::runtime run Implementation #43 started\n2026-12-03 09:15:40 WARN ikore::runtime quota of Claude at 92%\n2026-12-03 09:16:12 ERROR ikore::ui frame over budget: 24.6 ms in observatory\n2026-12-03 09:16:13 INFO ikore::ui degraded the Lines beyond 900 notes\n2026-12-03 09:18:30 INFO ikore::runtime run star-repair #7 started\n2026-12-03 09:19:02 DEBUG ikore::git status refreshed\n";
+const LOG: &str = "2026-12-03 09:14:02 INFO ikore::app started, version 0.1.0 (windows x64)\n2026-12-03 09:14:02 INFO ikore_core::history opened ikore.db (schema V79)\n2026-12-03 09:14:03 DEBUG ikore_sky::index index loaded, 1042 notes\n2026-12-03 09:14:08 INFO ikore_runtime: run started: Implementation #43 · Ferro\n2026-12-03 09:15:10 DEBUG ikore_runtime::cli claude-code session resumed (turn 3)\n2026-12-03 09:15:40 WARN ikore_runtime::quota claude account at 92%; back at 15:00\n2026-12-03 09:16:02 INFO ikore_core::exchange patch-notes.md delivered: Ferro to Lince\n2026-12-03 09:16:12 ERROR ikore_ui::frame over budget: 24.6 ms in observatory\n2026-12-03 09:16:13 INFO ikore_ui::frame degraded the Lines beyond 900 notes\n2026-12-03 09:17:48 ERROR ikore_runtime: Lince: cargo nextest exited with 100 (3 failed)\n2026-12-03 09:18:30 INFO ikore_core::links star-repair #7 started by the Commit pipeline\n2026-12-03 09:18:52 WARN ikore_sky::repair star-repair #6: the literal is not unique (attempt 2)\n2026-12-03 09:19:02 DEBUG ikore_core::git status refreshed\n";
 
 const DRAWING: &str = "{\"schema_version\":1,\"background_mode\":\"dark\",\"show_grid\":true,\"elements\":[{\"shape\":\"rectangle\",\"x\":40,\"y\":40,\"width\":180,\"height\":62,\"label\":\"ikore-ui\\nthe screens, in GPUI\",\"stroke_color\":\"accent\"},{\"shape\":\"rectangle\",\"x\":300,\"y\":40,\"width\":180,\"height\":62,\"label\":\"ikore-core\\npipelines and history\"},{\"shape\":\"rectangle\",\"x\":560,\"y\":40,\"width\":190,\"height\":62,\"label\":\"ikore-runtime\\nCLIs and quotas\"},{\"shape\":\"ellipse\",\"x\":40,\"y\":190,\"width\":180,\"height\":62,\"label\":\"ikore.db\"},{\"shape\":\"rectangle\",\"x\":300,\"y\":190,\"width\":180,\"height\":62,\"label\":\"ikore-sky\\nObservatory and search\",\"stroke_color\":\"purple\"},{\"shape\":\"arrow\",\"x\":220,\"y\":71,\"width\":80,\"height\":0,\"label\":\"commands\"},{\"shape\":\"arrow\",\"x\":480,\"y\":71,\"width\":80,\"height\":0,\"label\":\"runs\"},{\"shape\":\"arrow\",\"x\":390,\"y\":102,\"width\":0,\"height\":88,\"label\":\"Stars\"},{\"shape\":\"arrow\",\"x\":300,\"y\":90,\"width\":-90,\"height\":110,\"label\":\"events\"},{\"shape\":\"text\",\"x\":40,\"y\":300,\"width\":420,\"height\":24,\"label\":\"The Observatory never goes into the copy the CLIs receive.\"}]}\n";
 
@@ -286,7 +369,7 @@ impl DemoBackend {
             ("docs/schemas/test-plan.schema.json", SCHEMA.to_owned()),
             ("docs/preview/index.html", PREVIEW_HTML.to_owned()),
             ("assets/brand/logo.svg", LOGO_SVG.to_owned()),
-            ("notebooks/frame-budget.ipynb", NOTEBOOK.to_owned()),
+            ("notebooks/frame-budget.ipynb", notebook()),
             ("observatory/hub.md", HUB.to_owned()),
             (
                 "observatory/glossary.md",
@@ -517,8 +600,18 @@ impl DemoBackend {
         } else {
             90_000
         };
+        // The ids the other demonstrations give them, so each has one colour in every screen.
+        let role = |agent: &str| match agent {
+            "Ferro" => "code",
+            "Lince" => "tests",
+            "Vidro" => "visual-tests",
+            "Bruma" => "reviewer",
+            "Quartzo" => "repairer",
+            _ => "docs-writer",
+        };
         let touch = |agent: &str, path: &str, execution: &str, ago: i64| AgentTouch {
             agent: agent.into(),
+            agent_id: role(agent).into(),
             path: path.into(),
             execution: execution.into(),
             at_ms: self.now - ago,

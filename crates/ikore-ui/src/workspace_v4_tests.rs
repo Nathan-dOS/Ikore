@@ -1214,6 +1214,129 @@ fn words_are_picked_found_and_copied(cx: &mut TestAppContext) {
     });
 }
 
+/// A log reads in columns, and what is picked over them is still the line as it is written.
+#[gpui::test]
+fn a_log_in_columns_is_picked_as_it_is_written(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Log);
+    let line = model.read_with(visual, |m, _| {
+        let doc = m
+            .workspace_v4
+            .docs
+            .values()
+            .find(|doc| doc.key.path.ends_with(".log"))
+            .cloned()
+            .expect("the log");
+        doc.line(0).to_owned()
+    });
+    assert!(line.contains(" INFO ikore::app "), "{line}");
+    let log = visual.debug_bounds("ws-log").expect("the log");
+    let y = log.top() + px(38.0 + 4.0 + 10.0);
+    let (from, to) = (
+        point(log.left() + px(49.0), y),
+        point(log.left() + px(560.0), y),
+    );
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    let picked = model
+        .read_with(visual, |m, _| m.ws_picked_text())
+        .expect("a stretch of the line");
+    assert!(line.starts_with(&picked), "{picked}");
+    assert!(picked.contains("INFO ikore::app started"), "{picked}");
+    // Only one level, then all of them again.
+    let lines = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, _| m.workspace_v4.log_only.is_some())
+    };
+    click(visual, "ws-log:error");
+    assert!(lines(visual));
+    click(visual, "ws-log:error");
+    assert!(!lines(visual));
+}
+
+/// The first operation of an API is open and the others are one line, each file on its own.
+#[gpui::test]
+fn the_operations_of_an_api_fold_by_file(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Api);
+    let height = |visual: &mut VisualTestContext, at: usize| {
+        let first = visual
+            .debug_bounds(leak(format!("ws-endpoint:{at}")))
+            .expect("the operation");
+        let next = visual
+            .debug_bounds(leak(format!("ws-endpoint:{}", at + 1)))
+            .expect("the one after it");
+        f32::from(next.top() - first.top())
+    };
+    let open_first = height(visual, 0);
+    assert!(
+        open_first > 90.0,
+        "the first shows what it holds: {open_first}"
+    );
+    click(visual, "ws-endpoint:0");
+    let folded = height(visual, 0);
+    assert!(folded < open_first, "{folded}");
+    let key = model
+        .read_with(visual, |m, _| m.workspace_v4.current.clone())
+        .expect("a file");
+    model.read_with(visual, |m, _| {
+        assert_eq!(m.workspace_v4.open_cells.len(), 1);
+        assert!(m.workspace_v4.open_cells.contains(&(key.clone(), 0)));
+        assert!(
+            !m.workspace_v4
+                .open_cells
+                .contains(&(FileKey::project("other.yaml"), 0))
+        );
+    });
+}
+
+/// An agent has the colour of its role here too: the one Logs and Pipelines give it.
+#[gpui::test]
+fn an_agent_has_the_colour_of_its_role(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Live);
+    model.read_with(visual, |m, _| {
+        let touch = m
+            .workspace_v4
+            .agents
+            .touches
+            .iter()
+            .find(|touch| touch.agent == "Ferro")
+            .expect("Ferro wrote something");
+        let role = touch.agent_id.replace("_agent", "");
+        assert!(!role.is_empty());
+        assert_eq!(
+            m.workspace_v4.agent_ink("Ferro"),
+            crate::pipelines_v4::blocks::role_color(&role)
+        );
+    });
+}
+
+/// The place in a page is told by its title, as the place in code is told by its symbol.
+#[gpui::test]
+fn the_top_line_follows_the_titles_of_a_page(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Nebula);
+    // Low enough for the page to scroll.
+    visual.simulate_resize(size(px(1440.0), px(480.0)));
+    visual.run_until_parked();
+    let place = |visual: &mut VisualTestContext| {
+        model
+            .read_with(visual, |m, _| m.ws_symbol())
+            .map(|(name, _)| name)
+    };
+    let first = place(visual);
+    model.update(visual, |m, cx| {
+        let (_, _, list) = m.workspace_v4.page_list.as_ref().expect("a page");
+        list.scroll_to(gpui::ListOffset {
+            item_ix: list.item_count() - 1,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let last = place(visual);
+    assert!(last.is_some(), "a title is over the end of the page");
+    assert_ne!(first, last);
+}
+
 /// The editor opens where it was being read.
 #[gpui::test]
 fn editing_begins_where_it_was_read(cx: &mut TestAppContext) {

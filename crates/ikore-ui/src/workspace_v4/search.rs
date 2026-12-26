@@ -372,6 +372,8 @@ pub(crate) fn field(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
 
 fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
+    // The one `Enter` opens is told apart from the one under the pointer.
+    let lit = theme::mix(theme::text(), theme::surface_raised(), 0.10);
     let rows = state.search_hits.iter().enumerate().map(|(at, hit)| {
         let highlights = hit
             .matched
@@ -393,7 +395,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .id(("ws-hit", at))
             .debug_selector(move || format!("ws-hit:{at}"))
             .flex_shrink_0()
-            .h(px(28.0))
+            .h(px(30.0))
             .mx(px(6.0))
             .px(px(8.0))
             .rounded(px(7.0))
@@ -401,10 +403,10 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .items_center()
             .gap(px(8.0))
             .cursor_pointer()
-            .when(at == state.search_row, |row| row.bg(theme::surface_hover()))
+            .when(at == state.search_row, |row| row.bg(lit))
             .hover(|row| row.bg(theme::surface_hover()))
             .on_click(cx.listener(move |model, _, window, cx| model.ws_pick(at, window, cx)))
-            .child(icon(hit.glyph, px(12.0), ink))
+            .child(icon(hit.glyph, px(14.0), ink))
             .child(
                 div()
                     .flex_1()
@@ -418,7 +420,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .flex_shrink_0()
                     .max_w(px(200.0))
                     .truncate()
-                    .text_size(px(11.0))
+                    .text_size(px(11.5))
                     .text_color(theme::text_subtle())
                     .child(hit.detail.clone()),
             )

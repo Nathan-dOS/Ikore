@@ -438,7 +438,8 @@ fn controls(
     div()
         .flex_shrink_0()
         .h(px(44.0))
-        .px(px(14.0))
+        // Under a recording the keys stand on the edges of its wave.
+        .when(seek, |keys| keys.px(px(14.0)))
         .flex()
         .items_center()
         .gap(px(8.0))

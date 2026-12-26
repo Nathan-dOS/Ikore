@@ -307,6 +307,22 @@ fn file_row(root: Root, path: &str, name: &str, depth: usize) -> Row {
     }
 }
 
+/// A decision told by its number and its words: `ADR-044-sky-in-repo` is `044`, `Sky in repo`.
+pub(crate) fn decision_words(name: &str) -> Option<(&str, String)> {
+    let rest = name.strip_prefix("ADR-").or(name.strip_prefix("adr-"))?;
+    let (number, words) = rest.split_once('-')?;
+    if number.is_empty() || !number.bytes().all(|letter| letter.is_ascii_digit()) {
+        return None;
+    }
+    let words = words.replace(['-', '_'], " ");
+    let mut letters = words.trim().chars();
+    let first = letters.next()?;
+    Some((
+        number,
+        first.to_uppercase().chain(letters).collect::<String>(),
+    ))
+}
+
 /// A group of a profile: its id, its name, its note and what belongs to it.
 type ProfileGroup<'a> = (&'a str, &'a str, &'a str, &'a dyn Fn(&str) -> bool);
 
@@ -827,6 +843,19 @@ mod tests {
                 "(Other documents)"
             ]
         );
+    }
+
+    #[test]
+    fn a_decision_is_told_by_its_number_and_its_words() {
+        let told = |name| decision_words(name).map(|(number, words)| format!("{number} {words}"));
+        assert_eq!(
+            told("ADR-044-sky-stars-and-host_search").as_deref(),
+            Some("044 Sky stars and host search")
+        );
+        assert_eq!(told("adr-7-\u{e1}rvore").as_deref(), Some("7 \u{c1}rvore"));
+        for name in ["ADR-044", "ADR-044-", "ADR-x-y", "README"] {
+            assert_eq!(told(name), None, "{name}");
+        }
     }
 
     #[test]

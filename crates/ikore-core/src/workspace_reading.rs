@@ -133,6 +133,8 @@ pub struct FileHolder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTouch {
     pub agent: String,
+    /// The id of the agent in its pipeline, which says its role.
+    pub agent_id: String,
     pub execution: String,
     pub path: String,
     pub at_ms: i64,
@@ -770,7 +772,7 @@ impl AppCore {
         let Ok(db) = self.persistence().connection() else {
             return Vec::new();
         };
-        let query = "SELECT agent_name, execution, path, written_at FROM write_history
+        let query = "SELECT agent_name, agent_id, execution, path, written_at FROM write_history
              WHERE project=?1 AND author_kind='agent' AND state<>'aborted'
                AND (?2 IS NULL OR path=?2 COLLATE NOCASE)
              ORDER BY seq DESC LIMIT 2000";
@@ -781,9 +783,10 @@ impl AppCore {
             .query_map(params![project_id, path], |row| {
                 Ok(AgentTouch {
                     agent: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                    execution: row.get(1)?,
-                    path: row.get::<_, String>(2)?.replace('\\', "/"),
-                    at_ms: millis(&row.get::<_, String>(3)?),
+                    agent_id: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    execution: row.get(2)?,
+                    path: row.get::<_, String>(3)?.replace('\\', "/"),
+                    at_ms: millis(&row.get::<_, String>(4)?),
                 })
             })
             .map(|rows| rows.filter_map(Result::ok).collect())
