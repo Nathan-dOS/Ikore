@@ -246,7 +246,7 @@ fn body(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -> V
             .text_color(theme::text_muted())
     };
     let words = if ready {
-        note.display_title()
+        super::title_of(note)
     } else {
         super::card::raw_words(note)
     };
@@ -660,7 +660,7 @@ pub(crate) fn raw_words_section(
                     .text_color(theme::text_muted())
                     .child(selectable(
                         format!("note-raw:{}", note.id),
-                        note.raw_input.clone(),
+                        super::readable(&note.raw_input),
                         13.0,
                     )),
             )

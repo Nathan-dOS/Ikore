@@ -455,6 +455,33 @@ pub(crate) fn when_long(created: &str, now: chrono::DateTime<chrono::Utc>) -> St
     }
 }
 
+/// Words as they are read: the mark a removed secret leaves names its kind in one long word, which
+/// ran out of a card. The one that is kept does not change.
+pub(crate) fn readable(words: &str) -> String {
+    const MARK: &str = "<REDACTED_SECRET";
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        out.push_str("[removed]");
+        let mark = &rest[at..];
+        // A title that was cut may hold only the beginning of one.
+        let end = mark
+            .find(|c: char| c == '>' || c.is_whitespace())
+            .map_or(mark.len(), |end| {
+                end + usize::from(mark[end..].starts_with('>'))
+            });
+        rest = &mark[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The title of a note as it is read.
+pub(crate) fn title_of(note: &CompanionNote) -> String {
+    readable(&note.display_title())
+}
+
 /// `1 note`, `3 notes`: the words of a count, never `(s)`.
 pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })

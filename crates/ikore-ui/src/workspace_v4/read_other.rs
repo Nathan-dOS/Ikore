@@ -1156,11 +1156,11 @@ pub(crate) fn html(
                 ),
         )
         .child(
-            action(
+            // The page itself is there: it is what comes next.
+            primary(
                 "ws-open-browser",
                 Some(Icon::ExternalLink),
                 "Open in browser",
-                false,
             )
             .on_click(cx.listener(move |model, _, _, cx| model.ws_open_in_browser(&key, cx))),
         );

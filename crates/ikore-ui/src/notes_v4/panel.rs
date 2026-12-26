@@ -322,7 +322,7 @@ fn note_tab(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) 
         )),
     )
     .child(
-        words(note.raw_input.clone())
+        words(super::readable(&note.raw_input))
             .debug_selector(|| "notes-panel-raw".into())
             .px(px(10.0))
             .py(px(8.0))

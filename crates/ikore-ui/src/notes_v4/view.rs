@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, KeyDownEvent, StyledText, Window, canvas,
     deferred, div, prelude::*, px,
 };
-use ikore_core::companion_notes::{CompanionNote, NoteSource};
+use ikore_core::companion_notes::NoteSource;
 use ikore_core::voice::Dictation;
 
 use super::{
@@ -224,7 +224,7 @@ pub(crate) fn crumbs(model: &AppModel) -> Option<String> {
         .open
         .as_deref()
         .and_then(|id| model.notes.note(id))
-        .map(CompanionNote::display_title)
+        .map(super::title_of)
 }
 
 /// "Notes" on the top line: out of the review or the page, back to the wall.
@@ -263,7 +263,7 @@ fn find(model: &AppModel) -> Vec<Found> {
             ("your words", Some(note.raw_input.as_str())),
         ];
         let hit = fields.iter().find_map(|(name, value)| {
-            let value = value.as_ref()?.replace(['*', '`', '\n'], " ");
+            let value = super::readable(value.as_ref()?).replace(['*', '`', '\n'], " ");
             let at = find_folded(&value, &query)?;
             Some((*name, value, at))
         });
@@ -272,7 +272,7 @@ fn find(model: &AppModel) -> Vec<Found> {
             found.push(Found {
                 note: note.id.clone(),
                 voice: note.source_type == NoteSource::Voice,
-                title: note.display_title(),
+                title: super::title_of(note),
                 field,
                 snippet,
                 matched,
