@@ -62,6 +62,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
         .min_h_0()
         .flex()
         .flex_col()
+        .line_height(gpui::relative(1.4))
         .child(
             div()
                 .id("work-panel-tabs")
@@ -104,15 +105,15 @@ fn section(name: &'static str, about: Option<(&'static str, &'static str)>) -> D
         .border_color(theme::border())
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .child(
             div()
-                .pb(px(3.0))
+                .pb(px(2.0))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
                 .child(name)
                 .children(about.map(|(id, words)| info_tip(id, words))),
@@ -138,7 +139,6 @@ fn line(name: SharedString, value: String) -> Div {
     div()
         .flex()
         .gap(px(8.0))
-        .py(px(1.0))
         .text_size(px(12.5))
         .child(div().flex_1().min_w_0().truncate().child(name))
         .child(div().text_color(theme::text_muted()).child(value))
@@ -153,7 +153,12 @@ fn words(text: impl Into<SharedString>) -> Div {
 }
 
 fn buttons() -> Div {
-    div().mt(px(5.0)).flex().flex_wrap().gap(px(6.0))
+    div()
+        .mt(px(4.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
 }
 
 // ------------------------------------------------------------------ the notebook
@@ -177,18 +182,28 @@ fn notebook(model: &AppModel) -> Vec<Div> {
             "notes-panel-notebook",
             "Every idea you wrote down, of every project. Click a note to see it here.",
         )),
-    )
-    .child(fact("Notes", live.len().to_string()))
-    .child(fact("New", notes.new_notes().len().to_string()))
-    .child(fact(
-        "Pinned",
-        live.iter().filter(|n| n.pinned).count().to_string(),
-    ))
-    .child(fact(
-        "Archived",
-        all.iter().filter(|n| n.archived).count().to_string(),
-    ))
-    .child(fact("Became features", became.to_string()));
+    );
+    if !notes.known() {
+        return vec![
+            numbers.child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child("The notes were not read yet."),
+            ),
+        ];
+    }
+    let numbers = numbers
+        .child(fact("Notes", live.len().to_string()))
+        .child(fact("New", notes.new_notes().len().to_string()))
+        .child(fact(
+            "Pinned",
+            live.iter().filter(|n| n.pinned).count().to_string(),
+        ))
+        .child(fact(
+            "Archived",
+            all.iter().filter(|n| n.archived).count().to_string(),
+        ))
+        .child(fact("Became features", became.to_string()));
     let tags = NoteTag::ALL
         .into_iter()
         .fold(section("By tag", None), |list, tag| {
@@ -216,6 +231,10 @@ fn notebook(model: &AppModel) -> Vec<Div> {
                     )),
                 }
             });
+    if live.is_empty() {
+        // Nothing to tell apart: no title over nothing.
+        return vec![numbers];
+    }
     vec![numbers, tags, projects]
 }
 

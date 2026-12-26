@@ -183,7 +183,7 @@ fn card(
     ];
     match note.status {
         NoteStatus::Ready => {
-            blocks.extend(summary_block(note, None));
+            blocks.extend(summary_block(note, None, theme::surface_raised()));
             blocks.extend(bullets(note, None));
         }
         NoteStatus::Failed => {
@@ -349,15 +349,18 @@ fn done(review: &Review, cx: &mut Context<AppModel>) -> AnyElement {
     let total = review.ids.len();
     let mut block: Div = div()
         .debug_selector(|| "notes-review-done".into())
-        .pt(px(64.0))
+        .pt(px(72.0))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(4.0))
+        .text_size(px(13.0))
         .text_color(theme::text_muted())
         .child(icon(Icon::Check, px(30.0), theme::success()))
         .child(
             div()
+                .pt(px(6.0))
+                .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text())
                 .child(format!(
@@ -366,7 +369,7 @@ fn done(review: &Review, cx: &mut Context<AppModel>) -> AnyElement {
                 )),
         )
         .child(summary_words(&review.tally));
-    block = block.child(div().pt(px(6.0)).child(button(
+    block = block.child(div().pt(px(12.0)).child(button(
         "notes-review-back",
         None,
         "Back to the wall",

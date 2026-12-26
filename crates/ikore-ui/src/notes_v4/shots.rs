@@ -21,6 +21,7 @@ pub(crate) enum Shot {
     Project,
     Archived,
     Empty,
+    Unread,
     Large,
     Search,
     Capture,
@@ -39,7 +40,7 @@ pub(crate) enum Shot {
 }
 
 impl Shot {
-    const ALL: [(Self, &'static str); 25] = [
+    const ALL: [(Self, &'static str); 26] = [
         (Self::Wall, "demo-4d6"),
         (Self::Page, "4d6-page"),
         (Self::Refined, "4d6-refined"),
@@ -51,6 +52,7 @@ impl Shot {
         (Self::Project, "4d6-one-project"),
         (Self::Archived, "4d6-archived"),
         (Self::Empty, "4d6-empty"),
+        (Self::Unread, "4d6-unread"),
         (Self::Large, "4d6-large"),
         (Self::Search, "4d6-search"),
         (Self::Capture, "4d6-capture"),
@@ -174,6 +176,11 @@ impl AppModel {
                 snapshot.notes.clear();
                 snapshot.features.clear();
                 self.take_notes(snapshot, cx);
+            }
+            Shot::Unread => {
+                self.notes.snapshot = Default::default();
+                self.notes.loaded = false;
+                self.notes.error = Some("The database is in use by another program.".into());
             }
             Shot::Search => {
                 self.notes

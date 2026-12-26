@@ -16,10 +16,12 @@ use super::{CARD_GAP, Group, NotesAction, WALL_PAD, count};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
 use crate::theme;
-use crate::widgets::{icon, info_tip};
+use crate::widgets::{ButtonVariant, icon, info_tip};
 
 /// The card that stands for a voice note still being transcribed: it is not stored yet.
 pub(crate) const TRANSCRIBING: &str = "voice:transcribing";
+/// The room a field keeps before its words.
+const FIELD_INSET: f32 = 9.0;
 /// The widest the capture box goes.
 const CAPTURE_WIDTH: f32 = 900.0;
 
@@ -47,6 +49,8 @@ pub(crate) enum Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Empty {
     Loading,
+    /// The notes could not be read, and there are none from before.
+    Unread,
     NoNotes,
     NoMatches,
 }
@@ -66,7 +70,9 @@ pub(crate) fn rows(model: &AppModel, open_project: Option<&str>) -> Vec<Row> {
             .as_deref()
             .is_none_or(|project| open_project == Some(project));
     if listed.is_empty() && !transcribing {
-        rows.push(Row::Empty(if !notes.loaded && !notes.demo {
+        rows.push(Row::Empty(if !notes.known() && notes.error.is_some() {
+            Empty::Unread
+        } else if !notes.known() {
             Empty::Loading
         } else if notes.filtering() {
             Empty::NoMatches
@@ -177,11 +183,13 @@ fn row(
         return div().into_any_element();
     };
     let last = index + 1 == rows.len();
+    // Cards leave the room between them below; what follows a group counts it.
+    let after_cards = index > 0 && matches!(rows.get(index - 1), Some(Row::Cards { .. }));
     let body = match row {
         Row::Capture => capture(model, window, cx),
         Row::Tools => tools(model, cx),
-        Row::Empty(empty) => nothing(*empty, model),
-        Row::Header { group, count, open } => header(*group, *count, *open, cx),
+        Row::Empty(empty) => nothing(*empty, model, cx),
+        Row::Header { group, count, open } => header(*group, *count, *open, after_cards, cx),
         Row::Cards {
             ids,
             first,
@@ -360,6 +368,8 @@ fn capture(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> Any
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                // The words stand on the edge of what is under them.
+                                .ml(px(-FIELD_INSET))
                                 .text_size(px(14.0))
                                 .child(model.notes.capture.clone()),
                         )
@@ -544,7 +554,7 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let tagged = !tags.is_empty();
     div()
         .debug_selector(|| "notes-tools".into())
-        .pt(px(8.0))
+        .pt(px(2.0))
         .pb(px(2.0))
         .flex()
         .flex_wrap()
@@ -571,7 +581,13 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
 
 // ------------------------------------------------------------------ the groups
 
-fn header(group: Group, total: usize, open: bool, cx: &mut Context<AppModel>) -> AnyElement {
+fn header(
+    group: Group,
+    total: usize,
+    open: bool,
+    after_cards: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let words = div()
         .flex()
         .items_center()
@@ -579,7 +595,7 @@ fn header(group: Group, total: usize, open: bool, cx: &mut Context<AppModel>) ->
         .child(group.words())
         .child(div().child(total.to_string()));
     let row = div()
-        .pt(px(18.0))
+        .pt(px(if after_cards { 18.0 - CARD_GAP } else { 18.0 }))
         .pb(px(8.0))
         .flex()
         .items_center()
@@ -657,9 +673,16 @@ fn cards(
     row.into_any_element()
 }
 
-fn nothing(empty: Empty, model: &AppModel) -> AnyElement {
+fn nothing(empty: Empty, model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let (title, words) = match empty {
         Empty::Loading => ("", "Reading the notes…".to_owned()),
+        Empty::Unread => (
+            "The notes could not be read.",
+            format!(
+                "They are still where they were. {}",
+                model.notes.error.as_deref().unwrap_or_default()
+            ),
+        ),
         Empty::NoNotes => (
             "No notes yet.",
             "Write an idea in the box above and press Enter, or hold the voice shortcut on any \
@@ -688,6 +711,7 @@ fn nothing(empty: Empty, model: &AppModel) -> AnyElement {
         .debug_selector(move || {
             match empty {
                 Empty::Loading => "notes-loading",
+                Empty::Unread => "notes-unread",
                 Empty::NoNotes => "notes-empty",
                 Empty::NoMatches => "notes-no-matches",
             }
@@ -703,6 +727,8 @@ fn nothing(empty: Empty, model: &AppModel) -> AnyElement {
                 .flex_col()
                 .items_center()
                 .gap(px(4.0))
+                .text_size(px(13.0))
+                .line_height(px(20.0))
                 .text_color(theme::text_muted())
                 .when(!title.is_empty(), |block| {
                     block.child(
@@ -712,7 +738,18 @@ fn nothing(empty: Empty, model: &AppModel) -> AnyElement {
                             .child(title),
                     )
                 })
-                .child(div().text_center().child(words)),
+                .child(div().text_center().child(words))
+                .when(empty == Empty::Unread, |block| {
+                    block.child(div().pt(px(8.0)).child(crate::forge_v4::view::button(
+                        "notes-read-again",
+                        Some(Icon::RotateCw),
+                        "Try again",
+                        ButtonVariant::Secondary,
+                        true,
+                        cx,
+                        |model, _, cx| model.refresh_notes(cx),
+                    )))
+                }),
         )
         .into_any_element()
 }

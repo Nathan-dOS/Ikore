@@ -318,6 +318,11 @@ impl NotesUi {
         self.fixed_now.unwrap_or_else(chrono::Utc::now)
     }
 
+    /// Whether the notes were read: before that, none is not what is known.
+    pub(crate) fn known(&self) -> bool {
+        self.loaded || (self.demo && self.error.is_none())
+    }
+
     pub(crate) fn note(&self, id: &str) -> Option<&CompanionNote> {
         self.snapshot.notes.iter().find(|note| note.id == id)
     }
@@ -1386,12 +1391,19 @@ impl AppModel {
                         if let Some(id) = reading.captured {
                             model.arrived_on_wall(&id, cx);
                         }
-                        if let Some(error) = reading.error {
+                        if let Some(error) = &reading.error {
                             model.push_header_notice(HeaderNoticeKind::Warning, error.clone(), cx);
-                            model.notes.error = Some(error);
                         }
+                        model.notes.error = reading.error;
                     }
-                    Err(error) => model.notes.error = Some(error),
+                    Err(error) => {
+                        // The wall says it while it has nothing to show; over notes already read,
+                        // and for what was asked, a notice does.
+                        if !background || (model.notes.loaded && model.notes.error.is_none()) {
+                            model.push_header_notice(HeaderNoticeKind::Warning, error.clone(), cx);
+                        }
+                        model.notes.error = Some(error);
+                    }
                 }
                 if let Some(next) = model.notes.queued.pop_front() {
                     model.run_notes(next, cx);

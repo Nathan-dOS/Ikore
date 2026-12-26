@@ -5,8 +5,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, FontWeight, HighlightStyle, Hsla, Pixels, SharedString,
-    StyledText, div, prelude::*, px,
+    AnyElement, Bounds, Context, Div, FontWeight, Hsla, Pixels, SharedString, div, prelude::*, px,
 };
 use ikore_core::companion_notes::{
     CompanionNote, NoteSource, NoteStatus, NoteTurn, NoteTurnKind, explain_note_failure,
@@ -18,6 +17,7 @@ use super::{
     WORDS_LEAVE, Zoom, content_lines, count, when_long,
 };
 use crate::app_model::AppModel;
+use crate::coded_text::CodedText;
 use crate::forge_v4::view::button;
 use crate::icons::Icon;
 use crate::motion;
@@ -262,6 +262,7 @@ fn body(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -> V
         blocks.extend(summary_block(
             note,
             lit.and_then(|(c, s)| c.summary.then_some(s)),
+            theme::surface(),
         ));
         blocks.extend(bullets(note, lit));
         blocks.extend(notices(model, &note.id));
@@ -508,7 +509,12 @@ fn working_line(
         }))
 }
 
-pub(crate) fn summary_block(note: &CompanionNote, strength: Option<f32>) -> Option<AnyElement> {
+/// `ground` is a step from what the summary stands on, so it reads as a part of its own.
+pub(crate) fn summary_block(
+    note: &CompanionNote,
+    strength: Option<f32>,
+    ground: gpui::Rgba,
+) -> Option<AnyElement> {
     let summary = note.summary.clone()?;
     Some(
         div()
@@ -518,7 +524,16 @@ pub(crate) fn summary_block(note: &CompanionNote, strength: Option<f32>) -> Opti
             .border_l_3()
             .border_color(theme::accent())
             .rounded_r(px(9.0))
-            .bg(strength.map_or_else(|| theme::surface().into(), glow_of))
+            .bg(ground)
+            .relative()
+            .children(strength.map(|strength| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_r(px(9.0))
+                    .bg(glow_of(strength))
+            }))
+            .text_size(px(14.0))
             .child(selectable(format!("note-summary:{}", note.id), summary))
             .into_any_element(),
     )
@@ -541,7 +556,7 @@ pub(crate) fn bullets(note: &CompanionNote, lit: Option<(&Changed, f32)>) -> Opt
                     .text_color(theme::text_muted())
                     .child("•"),
             )
-            .child(marked(div().min_w_0().flex_1(), strength).child(coded(&line)))
+            .child(marked(div().min_w_0().flex_1(), strength).child(CodedText::quoted(&line)))
     });
     Some(
         div()
@@ -555,26 +570,6 @@ pub(crate) fn bullets(note: &CompanionNote, lit: Option<(&Changed, f32)>) -> Opt
             .children(rows)
             .into_any_element(),
     )
-}
-
-/// Text with the parts between back quotes on a ground of their own.
-fn coded(line: &str) -> StyledText {
-    let mut text = String::new();
-    let mut spans = Vec::new();
-    let code = HighlightStyle {
-        background_color: Some(theme::surface_raised().into()),
-        ..Default::default()
-    };
-    for (at, part) in line.split('`').enumerate() {
-        if at % 2 == 1 {
-            let start = text.len();
-            text.push_str(part);
-            spans.push((start..text.len(), code));
-        } else {
-            text.push_str(part);
-        }
-    }
-    StyledText::new(text).with_highlights(spans)
 }
 
 /// What the host accepted the latest structuring with a reservation about.
@@ -654,6 +649,7 @@ pub(crate) fn raw_words_section(
                     .border_1()
                     .border_color(theme::border())
                     .bg(theme::surface_raised())
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child(selectable(
                         format!("note-raw:{}", note.id),
@@ -779,6 +775,9 @@ pub(crate) fn suggestions(note: &CompanionNote) -> [&'static str; 2] {
     ["Make the note shorter", other]
 }
 
+/// The conversation reads a little smaller than the note it is about.
+const TALK: f32 = 12.0;
+
 fn scribe_name() -> Div {
     div()
         .flex_shrink_0()
@@ -809,6 +808,7 @@ fn exchange(
                     .border_1()
                     .border_color(theme::mix(theme::accent(), theme::border(), 0.3))
                     .bg(theme::accent_soft())
+                    .text_size(px(TALK))
                     .child(selectable(format!("note-you:{}", turn.id), message.clone())),
             ),
         );
@@ -835,7 +835,7 @@ fn exchange(
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(13.0))
+                .text_size(px(TALK))
                 .child(scribe_name())
                 .child(selectable(
                     format!("note-scribe:{}", turn.id),
@@ -844,7 +844,7 @@ fn exchange(
                 .when(can_undo, |line| {
                     line.child(button(
                         "note-undo",
-                        None,
+                        Some(Icon::Undo),
                         "Undo",
                         ButtonVariant::Secondary,
                         !model.notes.busy,
@@ -904,7 +904,7 @@ fn exchange(
                 .debug_selector(|| "note-undone".into())
                 .flex()
                 .gap(px(8.0))
-                .text_size(px(13.0))
+                .text_size(px(TALK))
                 .child(scribe_name())
                 .child("Back to the previous version."),
         );

@@ -43,6 +43,29 @@ fn settle(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
     }
 }
 
+/// A failed reading says so, with a way to try again, instead of reading for ever.
+#[gpui::test]
+fn notes_that_cannot_be_read_say_so(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |m, cx| m.open_notes_shot(Shot::Unread, cx));
+    settle(&model, visual);
+    assert!(there(visual, "notes-unread"));
+    assert!(there(visual, "notes-read-again"));
+    let kept = model.read_with(visual, |m, _| super::wall::rows(m, None));
+    assert!(kept.contains(&super::wall::Row::Empty(super::wall::Empty::Unread)));
+    // A reading that works takes its place.
+    model.update(visual, |m, cx| {
+        m.notes.error = None;
+        m.seed_notes_demo(false, cx);
+    });
+    settle(&model, visual);
+    let kept = model.read_with(visual, |m, _| super::wall::rows(m, None));
+    assert!(
+        kept.iter()
+            .any(|row| matches!(row, super::wall::Row::Cards { .. }))
+    );
+}
+
 fn leak(selector: String) -> &'static str {
     Box::leak(selector.into_boxed_str())
 }
