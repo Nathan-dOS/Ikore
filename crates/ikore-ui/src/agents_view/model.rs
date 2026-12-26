@@ -11,8 +11,8 @@ use ikore_core::terminals::{
 };
 
 use crate::agents::AgentIdentifier;
-use crate::animated_icon::AnimClip;
 use crate::app_model::AppModel;
+use crate::live_icon::LiveIcon;
 use crate::settings::SettingsSnapshot;
 use crate::theme;
 
@@ -51,13 +51,13 @@ pub(super) struct AgentItem {
 }
 
 /// Animated icon clip for a canonical role based on its execution mode and pipeline position.
-pub(super) fn canonical_clip(role: AgentRole, mode: AgentExecutionMode) -> AnimClip {
+pub(super) fn canonical_clip(role: AgentRole, mode: AgentExecutionMode) -> LiveIcon {
     if mode == AgentExecutionMode::ApiDirect {
-        AnimClip::AgentsApi
+        LiveIcon::Chip
     } else if PIPELINE.contains(&role) {
-        AnimClip::AgentsTerminal
+        LiveIcon::Terminal
     } else {
-        AnimClip::AgentsWand
+        LiveIcon::Companion
     }
 }
 
@@ -73,18 +73,18 @@ impl AgentItem {
             })
     }
 
-    pub(super) fn clip(&self) -> AnimClip {
+    pub(super) fn clip(&self) -> LiveIcon {
         match self.id {
             AgentIdentifier::Canonical(role) => canonical_clip(role, self.execution_mode),
             AgentIdentifier::FreeForm(_) => {
                 if self.execution_mode == AgentExecutionMode::ApiDirect {
-                    AnimClip::AgentsApi
+                    LiveIcon::Chip
                 } else {
-                    AnimClip::AgentsWand
+                    LiveIcon::Companion
                 }
             }
-            AgentIdentifier::PipelineStep { .. } => AnimClip::AgentsTerminal,
-            AgentIdentifier::StageVerifier(_) => AnimClip::AgentsOracle,
+            AgentIdentifier::PipelineStep { .. } => LiveIcon::Terminal,
+            AgentIdentifier::StageVerifier(_) => LiveIcon::Eye,
         }
     }
 }
@@ -317,19 +317,19 @@ mod tests {
     fn agent_clips_match_role_and_execution_mode() {
         assert_eq!(
             canonical_clip(AgentRole::BackendAgent, AgentExecutionMode::CliProcess),
-            AnimClip::AgentsTerminal
+            LiveIcon::Terminal
         );
         assert_eq!(
             canonical_clip(AgentRole::BackendAgent, AgentExecutionMode::ApiDirect),
-            AnimClip::AgentsApi
+            LiveIcon::Chip
         );
         assert_eq!(
             canonical_clip(AgentRole::FeatureAgent, AgentExecutionMode::CliProcess),
-            AnimClip::AgentsWand
+            LiveIcon::Companion
         );
         assert_eq!(
             canonical_clip(AgentRole::FeatureAgent, AgentExecutionMode::ApiDirect),
-            AnimClip::AgentsApi
+            LiveIcon::Chip
         );
         let free_form_cli = AgentItem {
             id: AgentIdentifier::FreeForm("slot-1".into()),
@@ -341,11 +341,11 @@ mod tests {
             fallbacks: 0,
             units: 0,
         };
-        assert_eq!(free_form_cli.clip(), AnimClip::AgentsWand);
+        assert_eq!(free_form_cli.clip(), LiveIcon::Companion);
         let free_form_api = AgentItem {
             execution_mode: AgentExecutionMode::ApiDirect,
             ..free_form_cli
         };
-        assert_eq!(free_form_api.clip(), AnimClip::AgentsApi);
+        assert_eq!(free_form_api.clip(), LiveIcon::Chip);
     }
 }

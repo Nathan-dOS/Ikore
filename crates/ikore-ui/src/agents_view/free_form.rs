@@ -590,9 +590,9 @@ pub(super) fn free_form_card(
                 subtitle: Some("Free-form".into()),
                 color: theme::accent(),
                 clip: if slot.execution_mode == AgentExecutionMode::ApiDirect {
-                    crate::animated_icon::AnimClip::AgentsApi
+                    crate::live_icon::LiveIcon::Chip
                 } else {
-                    crate::animated_icon::AnimClip::AgentsWand
+                    crate::live_icon::LiveIcon::Companion
                 },
                 status,
                 status_color: status_color(active_run.map(|run| run.status)),

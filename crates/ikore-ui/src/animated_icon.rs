@@ -14,7 +14,6 @@
 //! states, and every animation obeys [`crate::motion::reduced_motion`].
 
 use std::cell::Cell;
-use std::f32::consts::PI;
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,7 +21,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent,
-    Pixels, SharedString, Style, TransformationMatrix, Window, point, px, radians, size,
+    Pixels, SharedString, Style, Window, px, size,
 };
 
 use crate::icons::Icon;
@@ -30,124 +29,34 @@ use crate::live_icon::{Ease, LiveIcon, Mat, Motion, REST, current_area};
 use crate::pipeline_status::StatusTone;
 use crate::theme;
 
-/// Baked monochrome SVG keyframe sequences (`assets/icons/anim/<slug>/f00.svg`).
-#[allow(dead_code)]
+/// Baked monochrome SVG keyframe sequences (`assets/icons/anim/<slug>/f00.svg`): the states of a
+/// run. They are information and not decoration, so they keep their frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AnimClip {
-    /// No screen shows it since the header stopped repeating the name in the window title. It
-    /// stays with the set `scripts/bake_lottie_icons.py` bakes.
-    #[cfg_attr(not(test), allow(dead_code))]
-    IkoreBrand,
     StatusSaved,
     StatusLoading,
     StatusIdle,
     StatusAttention,
     StatusError,
-    InfoTip,
-    NavHome,
-    NavNewWork,
-    NavProjects,
-    NavForge,
-    NavPulsations,
-    NavObservatory,
-    NavPipelines,
-    NavLogs,
-    NavLearning,
-    NavChat,
-    NavNotes,
-    NavCanvas,
-    NavWorkspace,
-    NavRepo,
-    NavBranch,
-    NavSettings,
-    HeaderHealth,
-    HeaderPalette,
-    HeaderBell,
-    PanelClose,
-    PanelOpen,
-    ActionPlay,
-    AgentsGhost,
-    AgentsTerminal,
-    AgentsApi,
-    AgentsWand,
-    AgentsOracle,
 }
 
 impl AnimClip {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 34] = [
-        Self::IkoreBrand,
+    pub(crate) const ALL: [Self; 5] = [
         Self::StatusSaved,
         Self::StatusLoading,
         Self::StatusIdle,
         Self::StatusAttention,
         Self::StatusError,
-        Self::InfoTip,
-        Self::NavHome,
-        Self::NavNewWork,
-        Self::NavProjects,
-        Self::NavForge,
-        Self::NavPulsations,
-        Self::NavObservatory,
-        Self::NavPipelines,
-        Self::NavLogs,
-        Self::NavLearning,
-        Self::NavChat,
-        Self::NavNotes,
-        Self::NavCanvas,
-        Self::NavWorkspace,
-        Self::NavRepo,
-        Self::NavBranch,
-        Self::NavSettings,
-        Self::HeaderHealth,
-        Self::HeaderPalette,
-        Self::HeaderBell,
-        Self::PanelClose,
-        Self::PanelOpen,
-        Self::ActionPlay,
-        Self::AgentsGhost,
-        Self::AgentsTerminal,
-        Self::AgentsApi,
-        Self::AgentsWand,
-        Self::AgentsOracle,
     ];
 
     pub(crate) const fn slug(self) -> &'static str {
         match self {
-            Self::IkoreBrand => "ikore-brand",
             Self::StatusSaved => "status-saved",
             Self::StatusLoading => "status-loading",
             Self::StatusIdle => "status-idle",
             Self::StatusAttention => "status-attention",
             Self::StatusError => "status-error",
-            Self::InfoTip => "info-tip",
-            Self::NavHome => "nav-home",
-            Self::NavNewWork => "nav-new-work",
-            Self::NavProjects => "nav-projects",
-            Self::NavForge => "nav-forge",
-            Self::NavPulsations => "nav-pulsations",
-            Self::NavObservatory => "nav-observatory",
-            Self::NavPipelines => "nav-pipelines",
-            Self::NavLogs => "nav-logs",
-            Self::NavLearning => "nav-learning",
-            Self::NavChat => "nav-chat",
-            Self::NavNotes => "nav-notes",
-            Self::NavCanvas => "nav-canvas",
-            Self::NavWorkspace => "nav-workspace",
-            Self::NavRepo => "nav-repo",
-            Self::NavBranch => "nav-branch",
-            Self::NavSettings => "nav-settings",
-            Self::HeaderHealth => "header-health",
-            Self::HeaderPalette => "header-palette",
-            Self::HeaderBell => "header-bell",
-            Self::PanelClose => "panel-close",
-            Self::PanelOpen => "panel-open",
-            Self::ActionPlay => "action-play",
-            Self::AgentsGhost => "agents-ghost",
-            Self::AgentsTerminal => "agents-terminal",
-            Self::AgentsApi => "agents-api",
-            Self::AgentsWand => "agents-wand",
-            Self::AgentsOracle => "agents-oracle",
         }
     }
 
@@ -174,47 +83,28 @@ impl AnimClip {
     pub(crate) const fn default_duration(self) -> Duration {
         match self {
             Self::StatusLoading => Duration::from_millis(1_200),
-            Self::IkoreBrand => Duration::from_millis(1_400),
             Self::StatusAttention => Duration::from_millis(520),
-            Self::AgentsApi => Duration::from_millis(740),
-            Self::AgentsTerminal => Duration::from_millis(700),
-            Self::NavChat | Self::NavNotes | Self::StatusIdle => Duration::from_millis(680),
-            Self::AgentsGhost | Self::AgentsWand => Duration::from_millis(660),
-            Self::NavForge | Self::NavObservatory | Self::NavPipelines | Self::NavLearning => {
-                Duration::from_millis(540)
-            }
-            Self::HeaderPalette | Self::HeaderBell | Self::PanelClose | Self::PanelOpen => {
-                Duration::from_millis(480)
-            }
-            Self::ActionPlay | Self::NavRepo | Self::NavBranch | Self::NavSettings => {
-                Duration::from_millis(500)
-            }
+            Self::StatusIdle => Duration::from_millis(680),
             _ => Duration::from_millis(560),
         }
     }
 
     pub(crate) const fn click_effect(self) -> ClickEffect {
         match self {
-            Self::NavForge => ClickEffect::StrikeConfirm,
-            Self::NavSettings | Self::NavObservatory | Self::NavNewWork => ClickEffect::TwistSnap,
-            Self::HeaderBell | Self::StatusAttention | Self::InfoTip => ClickEffect::RingConfirm,
-            Self::ActionPlay | Self::PanelOpen | Self::NavBranch => ClickEffect::NudgeRight,
-            Self::NavPulsations | Self::HeaderHealth | Self::NavPipelines => {
-                ClickEffect::PulseRipple
-            }
+            Self::StatusAttention => ClickEffect::RingConfirm,
             _ => ClickEffect::TactilePop,
         }
     }
 }
 
-/// GPU-native transformation animations applied to static SVGs on hover.
-#[allow(dead_code)]
+/// What an icon without a scene of its own does on hover: one movement of the whole drawing, with
+/// the same spring as the scenes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GpuEffect {
-    HammerStrike,
-    VaultSpin,
-    GearRotate,
-    BellRing,
+    /// A quarter of a turn, past the point and back. For drawings that a quarter leaves the same.
+    QuarterTurn,
+    /// Leans to one side, to the other, and stands again.
+    Rock,
     SpinFull,
     SubtleLift,
     PulseScale,
@@ -222,95 +112,107 @@ pub(crate) enum GpuEffect {
 }
 
 impl GpuEffect {
+    const fn motion(self) -> (f32, Motion) {
+        use Ease::{Out, Soft};
+        match self {
+            Self::QuarterTurn => (
+                560.0,
+                Motion {
+                    r: &[
+                        (0.0, 0.0, Soft),
+                        (80.0, -10.0, Out),
+                        (330.0, 102.0, Soft),
+                        (460.0, 86.0, Soft),
+                        (560.0, 90.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::Rock => (
+                560.0,
+                Motion {
+                    r: &[
+                        (0.0, 0.0, Soft),
+                        (130.0, -18.0, Out),
+                        (300.0, 11.0, Soft),
+                        (440.0, -4.0, Soft),
+                        (560.0, 0.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::SpinFull => (
+                680.0,
+                Motion {
+                    r: &[
+                        (0.0, 0.0, Soft),
+                        (80.0, -14.0, Out),
+                        (460.0, 376.0, Soft),
+                        (580.0, 354.0, Soft),
+                        (680.0, 360.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::SubtleLift => (
+                420.0,
+                Motion {
+                    y: &[
+                        (0.0, 0.0, Soft),
+                        (60.0, 0.6, Out),
+                        (180.0, -2.4, Out),
+                        (300.0, 0.5, Soft),
+                        (420.0, 0.0, Soft),
+                    ],
+                    s: &[
+                        (0.0, 1.0, Soft),
+                        (60.0, 0.97, Out),
+                        (180.0, 1.06, Out),
+                        (420.0, 1.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::PulseScale => (
+                440.0,
+                Motion {
+                    s: &[
+                        (0.0, 1.0, Soft),
+                        (70.0, 0.92, Out),
+                        (190.0, 1.15, Out),
+                        (310.0, 0.97, Soft),
+                        (440.0, 1.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::NudgeRight => (
+                420.0,
+                Motion {
+                    x: &[
+                        (0.0, 0.0, Soft),
+                        (70.0, -1.2, Out),
+                        (190.0, 3.0, Out),
+                        (310.0, -0.6, Soft),
+                        (420.0, 0.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+        }
+    }
+
     pub(crate) const fn duration(self) -> Duration {
-        match self {
-            Self::HammerStrike => Duration::from_millis(520),
-            Self::VaultSpin => Duration::from_millis(540),
-            Self::GearRotate => Duration::from_millis(500),
-            Self::BellRing => Duration::from_millis(560),
-            Self::SpinFull => Duration::from_millis(640),
-            Self::SubtleLift => Duration::from_millis(320),
-            Self::PulseScale => Duration::from_millis(360),
-            Self::NudgeRight => Duration::from_millis(320),
-        }
+        Duration::from_millis(self.motion().0 as u64)
     }
 
-    /// Relative pivot `(x, y)` in `[0.0, 1.0]` inside the icon bounds.
-    const fn pivot(self) -> (f32, f32) {
-        match self {
-            Self::HammerStrike => (0.30, 0.80),
-            Self::BellRing => (0.50, 0.15),
-            _ => (0.50, 0.50),
+    /// Where the effect is at `t`, from 0 to 1.
+    fn matrix(self, t: f32) -> Mat {
+        if t <= 0.0 || t >= 1.0 {
+            return Mat::UNIT;
         }
-    }
-
-    fn matrix(self, bounds: Bounds<Pixels>, scale_factor: f32, t: f32) -> TransformationMatrix {
-        let t = t.clamp(0.0, 1.0);
-        let (angle_deg, scale, dx_px, dy_px) = match self {
-            Self::HammerStrike => {
-                let deg = if t < 0.30 {
-                    lerp(0.0, -28.0, ease_in_out(t / 0.30))
-                } else if t < 0.60 {
-                    lerp(-28.0, 18.0, ease_in_out((t - 0.30) / 0.30))
-                } else if t < 0.80 {
-                    lerp(18.0, -6.0, ease_in_out((t - 0.60) / 0.20))
-                } else {
-                    lerp(-6.0, 0.0, ease_in_out((t - 0.80) / 0.20))
-                };
-                (deg, 1.0, 0.0, 0.0)
-            }
-            Self::VaultSpin => {
-                let deg = if t < 0.55 {
-                    lerp(0.0, 90.0, ease_in_out(t / 0.55))
-                } else {
-                    lerp(90.0, 0.0, ease_in_out((t - 0.55) / 0.45))
-                };
-                let scale = 1.0 + 0.06 * (PI * t).sin();
-                (deg, scale, 0.0, 0.0)
-            }
-            Self::GearRotate => {
-                let eased = 1.0 - (1.0 - t).powi(5);
-                // 6-fold tooth symmetry lands seamlessly back at rest.
-                (120.0 * eased, 1.0, 0.0, 0.0)
-            }
-            Self::BellRing => {
-                let deg = if t < 0.22 {
-                    lerp(0.0, 16.0, ease_in_out(t / 0.22))
-                } else if t < 0.46 {
-                    lerp(16.0, -14.0, ease_in_out((t - 0.22) / 0.24))
-                } else if t < 0.68 {
-                    lerp(-14.0, 9.0, ease_in_out((t - 0.46) / 0.22))
-                } else if t < 0.85 {
-                    lerp(9.0, -5.0, ease_in_out((t - 0.68) / 0.17))
-                } else {
-                    lerp(-5.0, 0.0, ease_in_out((t - 0.85) / 0.15))
-                };
-                (deg, 1.0, 0.0, 0.0)
-            }
-            Self::SpinFull => (360.0 * ease_in_out(t), 1.0, 0.0, 0.0),
-            Self::SubtleLift => {
-                let wave = (PI * t).sin();
-                (0.0, 1.0 + 0.05 * wave, 0.0, -1.6 * wave)
-            }
-            Self::PulseScale => {
-                let wave = (PI * t).sin();
-                (0.0, 1.0 + 0.12 * wave, 0.0, 0.0)
-            }
-            Self::NudgeRight => {
-                let wave = (PI * t).sin();
-                (0.0, 1.0 + 0.04 * wave, 2.0 * wave, 0.0)
-            }
-        };
-
-        compose_transform(
-            bounds,
-            scale_factor,
-            self.pivot(),
-            angle_deg,
-            scale,
-            dx_px,
-            dy_px,
-        )
+        let (duration, motion) = self.motion();
+        motion.matrix(t * duration)
     }
 }
 
@@ -327,6 +229,8 @@ pub(crate) enum ClickEffect {
     RingConfirm,
     /// Forward push.
     NudgeRight,
+    /// The same, to the left.
+    NudgeLeft,
     /// Energetic pulse (`0.84 -> 1.16 -> 1`).
     PulseRipple,
 }
@@ -406,6 +310,19 @@ impl ClickEffect {
                     ..REST
                 },
             ),
+            Self::NudgeLeft => (
+                260.0,
+                Motion {
+                    x: &[
+                        (0.0, 0.0, Soft),
+                        (90.0, -3.0, Out),
+                        (180.0, 0.7, Soft),
+                        (260.0, 0.0, Soft),
+                    ],
+                    s: &[(0.0, 1.0, Soft), (90.0, 0.95, Out), (260.0, 1.0, Soft)],
+                    ..REST
+                },
+            ),
             Self::PulseRipple => (
                 280.0,
                 Motion {
@@ -433,30 +350,6 @@ impl ClickEffect {
         let (duration, motion) = self.motion();
         motion.matrix(t * duration)
     }
-}
-
-fn compose_transform(
-    bounds: Bounds<Pixels>,
-    scale_factor: f32,
-    (px_rel, py_rel): (f32, f32),
-    angle_deg: f32,
-    scale: f32,
-    dx_px: f32,
-    dy_px: f32,
-) -> TransformationMatrix {
-    let pivot = point(
-        bounds.origin.x + bounds.size.width * px_rel,
-        bounds.origin.y + bounds.size.height * py_rel,
-    );
-    let pivot_scaled = pivot.scale(scale_factor);
-    let neg_pivot = point(-pivot.x, -pivot.y).scale(scale_factor);
-    let offset = point(px(dx_px), px(dy_px)).scale(scale_factor);
-
-    TransformationMatrix::unit()
-        .translate(point(pivot_scaled.x + offset.x, pivot_scaled.y + offset.y))
-        .rotate(radians(angle_deg.to_radians()))
-        .scale(size(scale, scale))
-        .translate(neg_pivot)
 }
 
 /// Source specification for an animated icon (baked frame clip or GPU transform on a static SVG).
@@ -510,24 +403,28 @@ pub(crate) const fn hover_spec(icon: Icon) -> Option<IconHoverSpec> {
         Icon::BookOpen => Some(IconHoverSpec::Live(LiveIcon::Learning)),
         Icon::MessageSquare => Some(IconHoverSpec::Live(LiveIcon::Companion)),
         Icon::NotebookPen => Some(IconHoverSpec::Live(LiveIcon::Notes)),
-        Icon::Repo => Some(IconHoverSpec::Clip(AnimClip::NavRepo)),
-        Icon::GitBranch => Some(IconHoverSpec::Clip(AnimClip::NavBranch)),
+        Icon::Repo => Some(IconHoverSpec::Live(LiveIcon::Repo)),
+        Icon::GitBranch => Some(IconHoverSpec::Live(LiveIcon::Branch)),
         Icon::Settings => Some(IconHoverSpec::Live(LiveIcon::Settings)),
-        Icon::Command => Some(IconHoverSpec::Clip(AnimClip::HeaderPalette)),
-        Icon::Bell => Some(IconHoverSpec::Clip(AnimClip::HeaderBell)),
-        Icon::PanelRightClose => Some(IconHoverSpec::Clip(AnimClip::PanelClose)),
-        Icon::PanelRightOpen => Some(IconHoverSpec::Clip(AnimClip::PanelOpen)),
-        Icon::Play => Some(IconHoverSpec::Clip(AnimClip::ActionPlay)),
-        Icon::Terminal => Some(IconHoverSpec::Clip(AnimClip::AgentsTerminal)),
-        Icon::Info => Some(IconHoverSpec::Clip(AnimClip::InfoTip)),
-        Icon::Bot => Some(IconHoverSpec::Clip(AnimClip::AgentsGhost)),
+        Icon::Command => Some(IconHoverSpec::Live(LiveIcon::Palette)),
+        Icon::Bell => Some(IconHoverSpec::Live(LiveIcon::Bell)),
+        Icon::PanelRightClose => Some(IconHoverSpec::Live(LiveIcon::PanelClose)),
+        Icon::PanelRightOpen => Some(IconHoverSpec::Live(LiveIcon::PanelOpen)),
+        Icon::Play => Some(IconHoverSpec::Live(LiveIcon::Play)),
+        Icon::Terminal => Some(IconHoverSpec::Live(LiveIcon::Terminal)),
+        Icon::Info => Some(IconHoverSpec::Live(LiveIcon::Info)),
+        Icon::Bot => Some(IconHoverSpec::Live(LiveIcon::Bot)),
         Icon::RotateCw | Icon::Loop => Some(IconHoverSpec::Gpu {
             icon,
             effect: GpuEffect::SpinFull,
         }),
-        Icon::Sun | Icon::Moon => Some(IconHoverSpec::Gpu {
+        Icon::Sun => Some(IconHoverSpec::Gpu {
             icon,
-            effect: GpuEffect::GearRotate,
+            effect: GpuEffect::QuarterTurn,
+        }),
+        Icon::Moon => Some(IconHoverSpec::Gpu {
+            icon,
+            effect: GpuEffect::Rock,
         }),
         Icon::ArrowRight | Icon::ChevronRight | Icon::Send => Some(IconHoverSpec::Gpu {
             icon,
@@ -680,6 +577,22 @@ impl AnimatedIcon {
         }
     }
 
+    /// An icon with a scene of its own, which plays when it is looked at.
+    pub(crate) fn live(
+        id: impl Into<SharedString>,
+        icon: LiveIcon,
+        size: Pixels,
+        color: gpui::Rgba,
+    ) -> Self {
+        Self::from_spec(
+            id,
+            IconHoverSpec::Live(icon),
+            PlayMode::HoverOneshot,
+            size,
+            color,
+        )
+    }
+
     pub(crate) fn from_spec(
         id: impl Into<SharedString>,
         spec: IconHoverSpec,
@@ -770,7 +683,6 @@ impl AnimatedIcon {
             (Some(effect), Some(t)) => effect.matrix(t),
             _ => Mat::UNIT,
         };
-        let factor = window.scale_factor();
         let (path, matrix) = match self.spec {
             IconHoverSpec::Live(live) => {
                 let play = progress.map(|t| t * live.scene().duration_ms);
@@ -786,17 +698,14 @@ impl AnimatedIcon {
                     }
                     None => clip.rest_frame(),
                 };
-                (clip.frame_path(frame), TransformationMatrix::unit())
+                (clip.frame_path(frame), Mat::UNIT)
             }
             IconHoverSpec::Gpu { icon, effect } => {
-                let matrix = match progress {
-                    Some(t) => effect.matrix(bounds, factor, t),
-                    None => TransformationMatrix::unit(),
-                };
+                let matrix = progress.map_or(Mat::UNIT, |t| effect.matrix(t));
                 (SharedString::from(icon.path()), matrix)
             }
         };
-        let matrix = click.in_window(bounds, factor).compose(matrix);
+        let matrix = click.then(matrix).in_window(bounds, window.scale_factor());
         let _ = window.paint_svg(bounds, path, matrix, color.into(), cx);
     }
 }
@@ -1139,18 +1048,6 @@ pub(crate) fn status_bar_glyph(status: &str, needs_resync: bool) -> (StatusGlyph
     (StatusGlyph::Success, theme::success())
 }
 
-fn ease_in_out(t: f32) -> f32 {
-    if t < 0.5 {
-        2.0 * t * t
-    } else {
-        1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
-    }
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1179,19 +1076,19 @@ mod tests {
         );
         assert_eq!(
             hover_spec(Icon::Command),
-            Some(IconHoverSpec::Clip(AnimClip::HeaderPalette))
+            Some(IconHoverSpec::Live(LiveIcon::Palette))
         );
         assert_eq!(
             hover_spec(Icon::Bell),
-            Some(IconHoverSpec::Clip(AnimClip::HeaderBell))
+            Some(IconHoverSpec::Live(LiveIcon::Bell))
         );
         assert_eq!(
             hover_spec(Icon::PanelRightClose),
-            Some(IconHoverSpec::Clip(AnimClip::PanelClose))
+            Some(IconHoverSpec::Live(LiveIcon::PanelClose))
         );
         assert_eq!(
             hover_spec(Icon::PanelRightOpen),
-            Some(IconHoverSpec::Clip(AnimClip::PanelOpen))
+            Some(IconHoverSpec::Live(LiveIcon::PanelOpen))
         );
         assert_eq!(
             hover_spec(Icon::Settings),
@@ -1199,15 +1096,15 @@ mod tests {
         );
         assert_eq!(
             hover_spec(Icon::Play),
-            Some(IconHoverSpec::Clip(AnimClip::ActionPlay))
+            Some(IconHoverSpec::Live(LiveIcon::Play))
         );
         assert_eq!(
             hover_spec(Icon::Info),
-            Some(IconHoverSpec::Clip(AnimClip::InfoTip))
+            Some(IconHoverSpec::Live(LiveIcon::Info))
         );
         assert_eq!(
             hover_spec(Icon::Bot),
-            Some(IconHoverSpec::Clip(AnimClip::AgentsGhost))
+            Some(IconHoverSpec::Live(LiveIcon::Bot))
         );
         // Every icon receives a guaranteed interactive fallback spec.
         for icon in Icon::ALL {
@@ -1224,6 +1121,7 @@ mod tests {
             ClickEffect::TwistSnap,
             ClickEffect::RingConfirm,
             ClickEffect::NudgeRight,
+            ClickEffect::NudgeLeft,
             ClickEffect::PulseRipple,
         ];
         for effect in effects {
@@ -1275,23 +1173,37 @@ mod tests {
     }
 
     #[test]
-    fn gear_rotation_settles_on_6_tooth_symmetry_and_frame_paths_clamp() {
+    fn frame_paths_clamp_and_states_rest_where_they_did() {
         assert_eq!(
             AnimClip::StatusAttention.frame_path(999),
             SharedString::from("anim/status-attention/f13.svg")
         );
         assert_eq!(AnimClip::StatusSaved.rest_frame(), 15);
         assert_eq!(AnimClip::StatusIdle.rest_frame(), 0);
-        let m = GpuEffect::GearRotate.matrix(
-            Bounds {
-                origin: point(px(0.0), px(0.0)),
-                size: size(px(18.0), px(18.0)),
-            },
-            1.0,
-            1.0,
-        );
-        // cos(120 deg) = -0.5, sin(120 deg) = 0.8660254
-        assert!((m.rotation_scale[0][0] - (-0.5)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn generic_effects_pass_the_point_and_settle_without_a_jump() {
+        let turned = |angle: f32| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            [cos, sin, -sin, cos]
+        };
+        for (effect, end) in [
+            (GpuEffect::QuarterTurn, 90.0),
+            (GpuEffect::Rock, 0.0),
+            (GpuEffect::SpinFull, 0.0),
+            (GpuEffect::SubtleLift, 0.0),
+            (GpuEffect::PulseScale, 0.0),
+            (GpuEffect::NudgeRight, 0.0),
+        ] {
+            assert_eq!(effect.matrix(0.0), Mat::UNIT, "{effect:?}");
+            assert_eq!(effect.matrix(1.0), Mat::UNIT, "{effect:?}");
+            let last = effect.matrix(0.999).0;
+            for (value, rest) in last.iter().zip(turned(end)) {
+                assert!((value - rest).abs() < 0.01, "{effect:?} jumps at the end");
+            }
+            assert_ne!(effect.matrix(0.4), Mat::UNIT, "{effect:?}");
+        }
     }
 
     #[test]

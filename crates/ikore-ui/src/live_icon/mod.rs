@@ -12,6 +12,8 @@ mod area;
 pub(crate) mod gallery;
 #[rustfmt::skip]
 mod scenes;
+#[rustfmt::skip]
+mod scenes_around;
 #[cfg(test)]
 mod tests;
 
@@ -179,10 +181,24 @@ pub(crate) enum LiveIcon {
     Notes,
     Workspace,
     Settings,
+    // Around the rail: the top line, the panels, the buttons and the agents.
+    Palette,
+    Health,
+    Bell,
+    PanelOpen,
+    PanelClose,
+    Repo,
+    Branch,
+    Play,
+    Info,
+    Bot,
+    Terminal,
+    Chip,
+    Eye,
 }
 
 impl LiveIcon {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::Home,
         Self::NewWork,
         Self::Projects,
@@ -196,7 +212,26 @@ impl LiveIcon {
         Self::Notes,
         Self::Workspace,
         Self::Settings,
+        Self::Palette,
+        Self::Health,
+        Self::Bell,
+        Self::PanelOpen,
+        Self::PanelClose,
+        Self::Repo,
+        Self::Branch,
+        Self::Play,
+        Self::Info,
+        Self::Bot,
+        Self::Terminal,
+        Self::Chip,
+        Self::Eye,
     ];
+
+    /// The ones of the rail, which come first and have the richest scenes.
+    #[cfg(test)]
+    pub(crate) fn rail() -> &'static [Self] {
+        &Self::ALL[..13]
+    }
 
     pub(crate) const fn scene(self) -> &'static Scene {
         match self {
@@ -213,6 +248,19 @@ impl LiveIcon {
             Self::Notes => &scenes::NOTES,
             Self::Workspace => &scenes::WORKSPACE,
             Self::Settings => &scenes::SETTINGS,
+            Self::Palette => &scenes_around::PALETTE,
+            Self::Health => &scenes_around::HEALTH,
+            Self::Bell => &scenes_around::BELL,
+            Self::PanelOpen => &scenes_around::PANEL_OPEN,
+            Self::PanelClose => &scenes_around::PANEL_CLOSE,
+            Self::Repo => &scenes_around::REPO,
+            Self::Branch => &scenes_around::BRANCH,
+            Self::Play => &scenes_around::PLAY,
+            Self::Info => &scenes_around::INFO,
+            Self::Bot => &scenes_around::BOT,
+            Self::Terminal => &scenes_around::TERMINAL,
+            Self::Chip => &scenes_around::CHIP,
+            Self::Eye => &scenes_around::EYE,
         }
     }
 }
@@ -225,7 +273,7 @@ impl Mat {
     pub(crate) const UNIT: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 
     /// `self` after `inner`.
-    fn then(self, inner: Self) -> Self {
+    pub(crate) fn then(self, inner: Self) -> Self {
         let (m, n) = (self.0, inner.0);
         Self([
             m[0] * n[0] + m[2] * n[1],
