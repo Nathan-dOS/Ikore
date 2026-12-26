@@ -1,6 +1,7 @@
 //! Hybrid GPUI vector animation engine for `ikore-ui` (no GIF, WebP, or MP4).
 //!
-//! Two complementary layers keep every icon unified under the Proposta B Pulso grammar
+//! The rail and the icons that share its drawings play the pieces of [`crate::live_icon`].
+//! Two older layers keep every other icon unified under the Proposta B Pulso grammar
 //! (`24x24`, `1.7` stroke, round caps/joins, monochrome `currentColor`) and vector-crisp
 //! through GPUI's `paint_svg` alpha-mask atlas:
 //! 1. [`AnimClip`]: 14–16 clean monochrome `.svg` keyframes baked in Proposta B geometry.
@@ -25,10 +26,12 @@ use gpui::{
 };
 
 use crate::icons::Icon;
+use crate::live_icon::{Ease, LiveIcon, Mat, Motion, REST, current_area};
 use crate::pipeline_status::StatusTone;
 use crate::theme;
 
 /// Baked monochrome SVG keyframe sequences (`assets/icons/anim/<slug>/f00.svg`).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AnimClip {
     /// No screen shows it since the header stopped repeating the name in the window title. It
@@ -311,101 +314,124 @@ impl GpuEffect {
     }
 }
 
-/// Crisp tactile oneshot confirmation played when an interactive icon is clicked.
+/// Short confirmation added to whatever an icon is doing when it is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ClickEffect {
-    /// Clean spring press (`0.88 -> 1.08 -> 1.0`).
+    /// Spring press (`0.82 -> 1.1 -> 1`).
     TactilePop,
-    /// Brief downward forge/confirm strike.
+    /// Brief downward strike.
     StrikeConfirm,
-    /// Quick 16° snap twist and settle.
+    /// Quick 22 degree twist.
     TwistSnap,
-    /// Short alert/bell chime settle.
+    /// Short bell chime.
     RingConfirm,
-    /// Forward horizontal pulse (`+2.2px -> 0`).
+    /// Forward push.
     NudgeRight,
-    /// Energetic radial pulse (`0.9 -> 1.12 -> 1.0`).
+    /// Energetic pulse (`0.84 -> 1.16 -> 1`).
     PulseRipple,
 }
 
 impl ClickEffect {
-    pub(crate) const fn duration(self) -> Duration {
+    const fn motion(self) -> (f32, Motion) {
+        use Ease::{Out, Soft};
         match self {
-            Self::TactilePop => Duration::from_millis(200),
-            Self::StrikeConfirm => Duration::from_millis(240),
-            Self::TwistSnap => Duration::from_millis(220),
-            Self::RingConfirm => Duration::from_millis(240),
-            Self::NudgeRight => Duration::from_millis(190),
-            Self::PulseRipple => Duration::from_millis(220),
+            Self::TactilePop => (
+                260.0,
+                Motion {
+                    s: &[
+                        (0.0, 1.0, Soft),
+                        (70.0, 0.82, Out),
+                        (160.0, 1.1, Out),
+                        (260.0, 1.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::StrikeConfirm => (
+                280.0,
+                Motion {
+                    pivot: (9.0, 19.0),
+                    r: &[
+                        (0.0, 0.0, Soft),
+                        (90.0, 13.0, Out),
+                        (190.0, -3.0, Soft),
+                        (280.0, 0.0, Soft),
+                    ],
+                    s: &[(0.0, 1.0, Soft), (90.0, 0.9, Out), (280.0, 1.0, Soft)],
+                    ..REST
+                },
+            ),
+            Self::TwistSnap => (
+                280.0,
+                Motion {
+                    r: &[
+                        (0.0, 0.0, Soft),
+                        (100.0, 22.0, Out),
+                        (200.0, -5.0, Soft),
+                        (280.0, 0.0, Soft),
+                    ],
+                    s: &[
+                        (0.0, 1.0, Soft),
+                        (100.0, 0.88, Out),
+                        (200.0, 1.05, Soft),
+                        (280.0, 1.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::RingConfirm => (
+                280.0,
+                Motion {
+                    pivot: (12.0, 4.0),
+                    r: &[
+                        (0.0, 0.0, Soft),
+                        (60.0, 13.0, Out),
+                        (130.0, -10.0, Soft),
+                        (205.0, 5.0, Soft),
+                        (280.0, 0.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
+            Self::NudgeRight => (
+                260.0,
+                Motion {
+                    x: &[
+                        (0.0, 0.0, Soft),
+                        (90.0, 3.0, Out),
+                        (180.0, -0.7, Soft),
+                        (260.0, 0.0, Soft),
+                    ],
+                    s: &[(0.0, 1.0, Soft), (90.0, 0.95, Out), (260.0, 1.0, Soft)],
+                    ..REST
+                },
+            ),
+            Self::PulseRipple => (
+                280.0,
+                Motion {
+                    s: &[
+                        (0.0, 1.0, Soft),
+                        (70.0, 0.84, Out),
+                        (170.0, 1.16, Out),
+                        (280.0, 1.0, Soft),
+                    ],
+                    ..REST
+                },
+            ),
         }
     }
 
-    pub(crate) fn matrix(
-        self,
-        bounds: Bounds<Pixels>,
-        scale_factor: f32,
-        t: f32,
-    ) -> TransformationMatrix {
-        let t = t.clamp(0.0, 1.0);
-        if t <= 0.0 || t >= 1.0 {
-            return TransformationMatrix::unit();
-        }
-        let (pivot, angle_deg, scale, dx_px, dy_px) = match self {
-            Self::TactilePop => {
-                let scale = if t < 0.35 {
-                    lerp(1.0, 0.88, ease_in_out(t / 0.35))
-                } else if t < 0.72 {
-                    lerp(0.88, 1.08, ease_in_out((t - 0.35) / 0.37))
-                } else {
-                    lerp(1.08, 1.0, ease_in_out((t - 0.72) / 0.28))
-                };
-                ((0.50, 0.50), 0.0, scale, 0.0, 0.0)
-            }
-            Self::StrikeConfirm => {
-                let (deg, scale) = if t < 0.40 {
-                    (
-                        lerp(0.0, 18.0, ease_in_out(t / 0.40)),
-                        lerp(1.0, 0.92, t / 0.40),
-                    )
-                } else {
-                    (
-                        lerp(18.0, 0.0, ease_in_out((t - 0.40) / 0.60)),
-                        lerp(0.92, 1.0, (t - 0.40) / 0.60),
-                    )
-                };
-                ((0.35, 0.75), deg, scale, 0.0, 0.0)
-            }
-            Self::TwistSnap => {
-                let deg = if t < 0.45 {
-                    lerp(0.0, 22.0, ease_in_out(t / 0.45))
-                } else {
-                    lerp(22.0, 0.0, ease_in_out((t - 0.45) / 0.55))
-                };
-                let scale = 1.0 - 0.08 * (PI * t).sin();
-                ((0.50, 0.50), deg, scale, 0.0, 0.0)
-            }
-            Self::RingConfirm => {
-                let deg = 12.0 * (2.0 * PI * t).sin() * (1.0 - t);
-                let scale = 1.0 + 0.06 * (PI * t).sin();
-                ((0.50, 0.18), deg, scale, 0.0, 0.0)
-            }
-            Self::NudgeRight => {
-                let wave = (PI * t).sin();
-                ((0.50, 0.50), 0.0, 1.0 - 0.05 * wave, 2.2 * wave, 0.0)
-            }
-            Self::PulseRipple => {
-                let scale = if t < 0.30 {
-                    lerp(1.0, 0.90, ease_in_out(t / 0.30))
-                } else if t < 0.65 {
-                    lerp(0.90, 1.12, ease_in_out((t - 0.30) / 0.35))
-                } else {
-                    lerp(1.12, 1.0, ease_in_out((t - 0.65) / 0.35))
-                };
-                ((0.50, 0.50), 0.0, scale, 0.0, 0.0)
-            }
-        };
+    pub(crate) const fn duration(self) -> Duration {
+        Duration::from_millis(self.motion().0 as u64)
+    }
 
-        compose_transform(bounds, scale_factor, pivot, angle_deg, scale, dx_px, dy_px)
+    /// Where the effect is at `t`, from 0 to 1. Both ends are exactly the drawing at rest.
+    pub(crate) fn matrix(self, t: f32) -> Mat {
+        if t <= 0.0 || t >= 1.0 {
+            return Mat::UNIT;
+        }
+        let (duration, motion) = self.motion();
+        motion.matrix(t * duration)
     }
 }
 
@@ -436,6 +462,7 @@ fn compose_transform(
 /// Source specification for an animated icon (baked frame clip or GPU transform on a static SVG).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum IconHoverSpec {
+    Live(LiveIcon),
     Clip(AnimClip),
     Gpu { icon: Icon, effect: GpuEffect },
 }
@@ -443,6 +470,7 @@ pub(crate) enum IconHoverSpec {
 impl IconHoverSpec {
     pub(crate) const fn click_effect(self) -> ClickEffect {
         match self {
+            Self::Live(live) => live.scene().click,
             Self::Clip(clip) => clip.click_effect(),
             Self::Gpu { icon, .. } => click_effect_for_icon(icon),
         }
@@ -470,21 +498,21 @@ pub(crate) const fn click_effect_for_icon(icon: Icon) -> ClickEffect {
 /// Maps static [`Icon`] glyphs to their signature hover animation.
 pub(crate) const fn hover_spec(icon: Icon) -> Option<IconHoverSpec> {
     match icon {
-        Icon::House => Some(IconHoverSpec::Clip(AnimClip::NavHome)),
-        Icon::Plus => Some(IconHoverSpec::Clip(AnimClip::NavNewWork)),
-        Icon::Folder | Icon::FolderOpen => Some(IconHoverSpec::Clip(AnimClip::NavProjects)),
-        Icon::Hammer => Some(IconHoverSpec::Clip(AnimClip::NavForge)),
-        Icon::Activity => Some(IconHoverSpec::Clip(AnimClip::NavPulsations)),
-        Icon::Vault => Some(IconHoverSpec::Clip(AnimClip::NavObservatory)),
-        Icon::Workflow => Some(IconHoverSpec::Clip(AnimClip::NavPipelines)),
-        Icon::ScrollText => Some(IconHoverSpec::Clip(AnimClip::NavLogs)),
-        Icon::BookOpen => Some(IconHoverSpec::Clip(AnimClip::NavLearning)),
-        Icon::MessageSquare => Some(IconHoverSpec::Clip(AnimClip::NavChat)),
-        Icon::NotebookPen => Some(IconHoverSpec::Clip(AnimClip::NavNotes)),
-        Icon::Network => Some(IconHoverSpec::Clip(AnimClip::NavCanvas)),
+        Icon::House => Some(IconHoverSpec::Live(LiveIcon::Home)),
+        Icon::Plus => Some(IconHoverSpec::Live(LiveIcon::NewWork)),
+        Icon::Folder | Icon::FolderOpen => Some(IconHoverSpec::Live(LiveIcon::Projects)),
+        Icon::Hammer => Some(IconHoverSpec::Live(LiveIcon::Forge)),
+        Icon::Activity => Some(IconHoverSpec::Live(LiveIcon::Pulsations)),
+        Icon::Vault => Some(IconHoverSpec::Live(LiveIcon::Observatory)),
+        // The canvas of agents has the drawing of the pipelines.
+        Icon::Workflow | Icon::Network => Some(IconHoverSpec::Live(LiveIcon::Pipelines)),
+        Icon::ScrollText => Some(IconHoverSpec::Live(LiveIcon::Logs)),
+        Icon::BookOpen => Some(IconHoverSpec::Live(LiveIcon::Learning)),
+        Icon::MessageSquare => Some(IconHoverSpec::Live(LiveIcon::Companion)),
+        Icon::NotebookPen => Some(IconHoverSpec::Live(LiveIcon::Notes)),
         Icon::Repo => Some(IconHoverSpec::Clip(AnimClip::NavRepo)),
         Icon::GitBranch => Some(IconHoverSpec::Clip(AnimClip::NavBranch)),
-        Icon::Settings => Some(IconHoverSpec::Clip(AnimClip::NavSettings)),
+        Icon::Settings => Some(IconHoverSpec::Live(LiveIcon::Settings)),
         Icon::Command => Some(IconHoverSpec::Clip(AnimClip::HeaderPalette)),
         Icon::Bell => Some(IconHoverSpec::Clip(AnimClip::HeaderBell)),
         Icon::PanelRightClose => Some(IconHoverSpec::Clip(AnimClip::PanelClose)),
@@ -546,6 +574,8 @@ struct AnimState {
     click_started_at: Rc<Cell<Option<Instant>>>,
     last_key: Option<u64>,
     last_click_key: Option<u64>,
+    #[cfg(test)]
+    epoch: u64,
 }
 
 impl Default for AnimState {
@@ -557,8 +587,59 @@ impl Default for AnimState {
             click_started_at: Rc::new(Cell::new(None)),
             last_key: None,
             last_click_key: None,
+            #[cfg(test)]
+            epoch: 0,
         }
     }
+}
+
+impl AnimState {
+    /// Starts to play, unless it is already playing: a pointer that leaves and comes back finds the
+    /// same movement still going.
+    fn call(&mut self, called: bool, now: Instant, duration_secs: f32) -> bool {
+        let playing = self
+            .started_at
+            .is_some_and(|started| now.duration_since(started).as_secs_f32() < duration_secs);
+        let starts = called && !playing;
+        if starts {
+            self.started_at = Some(now);
+        }
+        starts
+    }
+}
+
+thread_local! {
+    /// Frames the icons of this thread have asked for since the app started.
+    static FRAMES_ASKED: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static PLAYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The icons that started to play since the last call, in order.
+#[cfg(test)]
+pub(crate) fn take_plays() -> Vec<String> {
+    PLAYS.take()
+}
+
+/// Lets every icon start again, as if the ones that play had finished.
+#[cfg(test)]
+pub(crate) fn forget_plays() {
+    PLAYS.take();
+    EPOCH.set(EPOCH.get() + 1);
+}
+
+#[cfg(test)]
+thread_local! {
+    static EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many frames the icons have asked for. An icon at rest asks for none.
+#[allow(dead_code)]
+pub(crate) fn frames_asked() -> u64 {
+    FRAMES_ASKED.get()
 }
 
 /// GPUI `Element` rendering a monochrome vector icon with baked keyframes, GPU hover motion,
@@ -574,6 +655,7 @@ pub(crate) struct AnimatedIcon {
     size: Pixels,
     hover_pad: Pixels,
     color: gpui::Rgba,
+    hover_color: Option<gpui::Rgba>,
 }
 
 impl AnimatedIcon {
@@ -595,6 +677,7 @@ impl AnimatedIcon {
             size,
             hover_pad: px(0.0),
             color,
+            hover_color: None,
         }
     }
 
@@ -606,6 +689,9 @@ impl AnimatedIcon {
         color: gpui::Rgba,
     ) -> Self {
         let duration = match spec {
+            IconHoverSpec::Live(live) => {
+                Duration::from_millis(live.scene().duration_ms.round() as u64)
+            }
             IconHoverSpec::Clip(clip) => clip.default_duration(),
             IconHoverSpec::Gpu { effect, .. } => effect.duration(),
         };
@@ -620,6 +706,7 @@ impl AnimatedIcon {
             size,
             hover_pad: px(0.0),
             color,
+            hover_color: None,
         }
     }
 
@@ -640,6 +727,12 @@ impl AnimatedIcon {
 
     pub(crate) fn hover_pad(mut self, pad: Pixels) -> Self {
         self.hover_pad = pad;
+        self
+    }
+
+    /// Ink while the pointer is on the button around the icon.
+    pub(crate) fn hover_color(mut self, color: gpui::Rgba) -> Self {
+        self.hover_color = Some(color);
         self
     }
 
@@ -670,10 +763,21 @@ impl AnimatedIcon {
         bounds: Bounds<Pixels>,
         progress: Option<f32>,
         click_progress: Option<f32>,
+        color: gpui::Rgba,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (path, base_matrix) = match self.spec {
+        let click = match (self.click_effect, click_progress) {
+            (Some(effect), Some(t)) => effect.matrix(t),
+            _ => Mat::UNIT,
+        };
+        let factor = window.scale_factor();
+        let (path, matrix) = match self.spec {
+            IconHoverSpec::Live(live) => {
+                let play = progress.map(|t| t * live.scene().duration_ms);
+                crate::live_icon::paint(live, bounds, play, click, color, window, cx);
+                return;
+            }
             IconHoverSpec::Clip(clip) => {
                 let frame = match progress {
                     Some(t) => {
@@ -687,28 +791,14 @@ impl AnimatedIcon {
             }
             IconHoverSpec::Gpu { icon, effect } => {
                 let matrix = match progress {
-                    Some(t) => effect.matrix(bounds, window.scale_factor(), t),
+                    Some(t) => effect.matrix(bounds, factor, t),
                     None => TransformationMatrix::unit(),
                 };
                 (SharedString::from(icon.path()), matrix)
             }
         };
-
-        let matrix = match (self.click_effect, click_progress) {
-            (Some(effect), Some(ct)) => {
-                let click_matrix = effect.matrix(bounds, window.scale_factor(), ct);
-                if progress.is_some() && matches!(self.spec, IconHoverSpec::Gpu { .. }) {
-                    // Combine hover matrix and click matrix cleanly by prioritizing click pulse.
-                    click_matrix
-                } else {
-                    let _ = base_matrix;
-                    click_matrix
-                }
-            }
-            _ => base_matrix,
-        };
-
-        let _ = window.paint_svg(bounds, path, matrix, self.color.into(), cx);
+        let matrix = click.in_window(bounds, factor).compose(matrix);
+        let _ = window.paint_svg(bounds, path, matrix, color.into(), cx);
     }
 }
 
@@ -756,7 +846,8 @@ impl Element for AnimatedIcon {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        if self.is_interactive_hitbox() {
+        // Inside a live area the whole button answers, so the drawing needs no hitbox of its own.
+        if self.is_interactive_hitbox() && current_area().is_none() {
             let hit_bounds = if self.hover_pad > px(0.0) {
                 bounds.dilate(self.hover_pad)
             } else {
@@ -778,8 +869,19 @@ impl Element for AnimatedIcon {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let area = current_area();
+        let hovered = area.map_or_else(
+            || hitbox.as_ref().is_some_and(|hb| hb.is_hovered(window)),
+            |area| area.hovered,
+        );
+        let focused = self.focused || area.is_some_and(|area| area.focused);
+        let click_key = area.map(|area| area.presses).or(self.click_key);
+        let color = match self.hover_color {
+            Some(hover) if hovered => hover,
+            _ => self.color,
+        };
         let Some(global_id) = global_id else {
-            self.paint_frame(bounds, None, None, window, cx);
+            self.paint_frame(bounds, None, None, color, window, cx);
             return;
         };
 
@@ -788,22 +890,22 @@ impl Element for AnimatedIcon {
                 let mut state = state.unwrap_or_default();
                 state.started_at = None;
                 state.click_started_at.set(None);
-                state.was_focused = self.focused;
+                state.was_focused = focused;
+                state.was_hovered = hovered;
                 if let PlayMode::RevealOnKey { key } = self.mode {
                     state.last_key = Some(key);
                 } else {
                     state.last_key = Some(0);
                 }
-                if let Some(ck) = self.click_key {
+                if let Some(ck) = click_key {
                     state.last_click_key = Some(ck);
                 }
                 ((), state)
             });
-            self.paint_frame(bounds, None, None, window, cx);
+            self.paint_frame(bounds, None, None, color, window, cx);
             return;
         }
 
-        let hovered = hitbox.as_ref().is_some_and(|hb| hb.is_hovered(window));
         let now = Instant::now();
         let duration_secs = self.duration.as_secs_f32().max(0.05);
         let click_duration_secs = self
@@ -814,18 +916,27 @@ impl Element for AnimatedIcon {
             .with_element_state::<AnimState, _>(global_id, |state, window| {
                 let mut state = state.unwrap_or_default();
                 let prev_hovered = state.was_hovered;
-                let newly_focused = self.focused && !state.was_focused;
-                state.was_focused = self.focused;
+                let newly_focused = focused && !state.was_focused;
+                state.was_focused = focused;
 
-                if let Some(ck) = self.click_key {
+                let mut pressed = false;
+                if let Some(ck) = click_key {
                     if let Some(prev_ck) = state.last_click_key
                         && prev_ck != ck
                     {
                         state.click_started_at.set(Some(now));
+                        pressed = true;
                     }
                     state.last_click_key = Some(ck);
                 }
+                let called = (hovered && !prev_hovered) || newly_focused || pressed;
 
+                #[cfg(test)]
+                if state.epoch != EPOCH.get() {
+                    state.epoch = EPOCH.get();
+                    state.started_at = None;
+                }
+                let mut started_now = false;
                 let mut needs_frame = false;
                 let frac = match self.mode {
                     PlayMode::Loop => {
@@ -836,10 +947,8 @@ impl Element for AnimatedIcon {
                     }
                     PlayMode::HoverOneshot => {
                         state.last_key = Some(0);
-                        if (hovered && !prev_hovered) || newly_focused {
-                            state.started_at = Some(now);
-                        }
                         state.was_hovered = hovered;
+                        started_now = state.call(called, now, duration_secs);
                         if let Some(started) = state.started_at {
                             let f = now.duration_since(started).as_secs_f32() / duration_secs;
                             if f < 1.0 {
@@ -860,10 +969,8 @@ impl Element for AnimatedIcon {
                             state.started_at = Some(now);
                         }
                         state.last_key = Some(key);
-                        if (hovered && !prev_hovered) || newly_focused {
-                            state.started_at = Some(now);
-                        }
                         state.was_hovered = hovered;
+                        started_now = state.call(called, now, duration_secs);
                         if let Some(started) = state.started_at {
                             let f = now.duration_since(started).as_secs_f32() / duration_secs;
                             if f < 1.0 {
@@ -892,7 +999,13 @@ impl Element for AnimatedIcon {
                     None
                 };
 
+                #[cfg(test)]
+                if started_now {
+                    PLAYS.with_borrow_mut(|plays| plays.push(self.id.to_string()));
+                }
+                let _ = started_now;
                 if needs_frame {
+                    FRAMES_ASKED.set(FRAMES_ASKED.get() + 1);
                     window.request_animation_frame();
                 }
 
@@ -924,7 +1037,7 @@ impl Element for AnimatedIcon {
             }
         }
 
-        self.paint_frame(bounds, progress, click_progress, window, cx);
+        self.paint_frame(bounds, progress, click_progress, color, window, cx);
     }
 }
 
@@ -1047,23 +1160,23 @@ mod tests {
     fn hover_specs_cover_all_v4_navigation_header_and_panel_icons() {
         assert_eq!(
             hover_spec(Icon::House),
-            Some(IconHoverSpec::Clip(AnimClip::NavHome))
+            Some(IconHoverSpec::Live(LiveIcon::Home))
         );
         assert_eq!(
             hover_spec(Icon::Hammer),
-            Some(IconHoverSpec::Clip(AnimClip::NavForge))
+            Some(IconHoverSpec::Live(LiveIcon::Forge))
         );
         assert_eq!(
             hover_spec(Icon::Vault),
-            Some(IconHoverSpec::Clip(AnimClip::NavObservatory))
+            Some(IconHoverSpec::Live(LiveIcon::Observatory))
         );
         assert_eq!(
             hover_spec(Icon::Workflow),
-            Some(IconHoverSpec::Clip(AnimClip::NavPipelines))
+            Some(IconHoverSpec::Live(LiveIcon::Pipelines))
         );
         assert_eq!(
             hover_spec(Icon::BookOpen),
-            Some(IconHoverSpec::Clip(AnimClip::NavLearning))
+            Some(IconHoverSpec::Live(LiveIcon::Learning))
         );
         assert_eq!(
             hover_spec(Icon::Command),
@@ -1083,7 +1196,7 @@ mod tests {
         );
         assert_eq!(
             hover_spec(Icon::Settings),
-            Some(IconHoverSpec::Clip(AnimClip::NavSettings))
+            Some(IconHoverSpec::Live(LiveIcon::Settings))
         );
         assert_eq!(
             hover_spec(Icon::Play),
@@ -1106,10 +1219,6 @@ mod tests {
 
     #[test]
     fn click_effects_settle_at_identity_and_have_non_trivial_midframe() {
-        let bounds = Bounds {
-            origin: point(px(10.0), px(10.0)),
-            size: size(px(18.0), px(18.0)),
-        };
         let effects = [
             ClickEffect::TactilePop,
             ClickEffect::StrikeConfirm,
@@ -1119,14 +1228,16 @@ mod tests {
             ClickEffect::PulseRipple,
         ];
         for effect in effects {
-            let start = effect.matrix(bounds, 1.0, 0.0);
-            let end = effect.matrix(bounds, 1.0, 1.0);
-            assert_eq!(start, TransformationMatrix::unit(), "{effect:?} start");
-            assert_eq!(end, TransformationMatrix::unit(), "{effect:?} end");
-            let mid = effect.matrix(bounds, 1.0, 0.25);
+            assert_eq!(effect.matrix(0.0), Mat::UNIT, "{effect:?} start");
+            assert_eq!(effect.matrix(1.0), Mat::UNIT, "{effect:?} end");
+            // The last instant is already next to the drawing at rest: nothing jumps.
+            let last = effect.matrix(0.999);
+            for (value, rest) in last.0.iter().zip(Mat::UNIT.0) {
+                assert!((value - rest).abs() < 0.01, "{effect:?} jumps at the end");
+            }
             assert_ne!(
-                mid,
-                TransformationMatrix::unit(),
+                effect.matrix(0.25),
+                Mat::UNIT,
                 "{effect:?} should animate at t=0.25"
             );
         }
@@ -1182,6 +1293,23 @@ mod tests {
         );
         // cos(120 deg) = -0.5, sin(120 deg) = 0.8660254
         assert!((m.rotation_scale[0][0] - (-0.5)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_pointer_that_leaves_and_comes_back_finds_the_same_movement() {
+        let start = Instant::now();
+        let ms = |ms| start + Duration::from_millis(ms);
+        let mut state = AnimState::default();
+        assert!(state.call(true, ms(0), 0.7));
+        // Leaving calls nothing and stops nothing.
+        assert!(!state.call(false, ms(200), 0.7));
+        assert_eq!(state.started_at, Some(start));
+        // Coming back in the middle does not start again.
+        assert!(!state.call(true, ms(400), 0.7));
+        assert_eq!(state.started_at, Some(start));
+        // Once it is over, it does.
+        assert!(state.call(true, ms(701), 0.7));
+        assert_eq!(state.started_at, Some(ms(701)));
     }
 
     struct ClickAnimHarness {

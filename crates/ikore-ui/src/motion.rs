@@ -181,6 +181,17 @@ pub(crate) fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// A spring that starts at 0, goes past 1 and settles exactly on it at `t = 1`.
+///
+/// `damping` is how fast it calms down and `turns` how many times it swings on the way.
+pub(crate) fn spring(t: f32, damping: f32, turns: f32) -> f32 {
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let t = t.max(0.0);
+    1.0 - (-damping * t).exp() * (std::f32::consts::TAU * turns * t).cos() * (1.0 - t)
+}
+
 /// Reusable container-transform interpolation (measured origin rect → target rect, `4.6.4`, `4.6.5`).
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]

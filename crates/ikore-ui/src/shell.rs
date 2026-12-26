@@ -893,6 +893,7 @@ impl Render for AppModel {
             .children(crate::sky_view::branch_switcher_overlay(self, window, cx))
             .children(self.safety_surface(cx))
             .children(crate::visual_qa::component_gallery(self, cx))
+            .children(crate::visual_qa::icon_gallery(self, window))
     }
 }
 
@@ -2038,6 +2039,7 @@ fn nav_rail(
             "New work",
             false,
             action_h,
+            compact,
             None,
             cx,
             |model, window, cx| {
@@ -2054,6 +2056,7 @@ fn nav_rail(
             "Projects and branches",
             projects_open,
             action_h,
+            compact,
             Some(projects_focus),
             cx,
             |model, window, cx| {
@@ -2096,6 +2099,7 @@ fn nav_rail(
         "Settings",
         settings_open,
         action_h,
+        compact,
         None,
         cx,
         |model, window, cx| {
@@ -2126,6 +2130,7 @@ fn rail_screen_item(
     let passing = !selected && dist < 0.75;
     let id = SharedString::from(format!("rail-nav-{}", view.id()));
     let debug_id = id.clone();
+    let area_id = format!("rail-area-{}", view.id());
     let anim_id = format!("rail-anim-{}", view.id());
     let tooltip = crate::widgets::Tooltip::new(view.short_label());
     let ink = if selected {
@@ -2136,13 +2141,14 @@ fn rail_screen_item(
         theme::text_muted()
     };
     let spec = if view == AppView::Workspace {
-        crate::animated_icon::IconHoverSpec::Clip(crate::animated_icon::AnimClip::NavWorkspace)
+        // The Workspace has a drawing of its own, or it would repeat the folder of Projects.
+        crate::animated_icon::IconHoverSpec::Live(crate::live_icon::LiveIcon::Workspace)
     } else {
         crate::animated_icon::interactive_hover_spec(view.icon())
     };
     let has_new = badge_count.is_some_and(|c| c > 0);
 
-    div()
+    let button = div()
         .id(id)
         .debug_selector(move || debug_id.to_string())
         .relative()
@@ -2159,6 +2165,7 @@ fn rail_screen_item(
         .gap(if compact { px(1.0) } else { px(3.0) })
         .cursor_pointer()
         .tab_index(0)
+        .text_color(ink)
         .when(!selected, |item| {
             item.hover(|s| s.bg(theme::rail_marker_bg()).text_color(theme::text()))
         })
@@ -2172,10 +2179,10 @@ fn rail_screen_item(
                 anim_id,
                 spec,
                 crate::animated_icon::PlayMode::HoverOneshot,
-                if compact { px(15.0) } else { px(17.0) },
+                if compact { px(16.0) } else { px(20.0) },
                 ink,
             )
-            .hover_pad(if compact { px(12.0) } else { px(16.0) }),
+            .hover_color(theme::text()),
         )
         .child(
             div()
@@ -2188,7 +2195,6 @@ fn rail_screen_item(
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(ink)
                 .truncate()
                 .child(view.short_label()),
         )
@@ -2215,8 +2221,8 @@ fn rail_screen_item(
                         "{count} item(s) needing attention"
                     ))),
             )
-        })
-        .into_any_element()
+        });
+    crate::live_icon::LiveArea::new(area_id, button, None).into_any_element()
 }
 
 /// Icon-only rail action button (`64 × 34 px`, no label underneath per `N305`).
@@ -2227,6 +2233,7 @@ fn rail_action_button(
     tooltip_text: &'static str,
     selected: bool,
     height: gpui::Pixels,
+    compact: bool,
     focus_handle: Option<gpui::FocusHandle>,
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut Window, &mut Context<AppModel>) + 'static,
@@ -2237,7 +2244,7 @@ fn rail_action_button(
     } else {
         theme::text_muted()
     };
-    let mut button = div()
+    let button = div()
         .id(id)
         .debug_selector(move || id.to_string())
         .relative()
@@ -2252,6 +2259,7 @@ fn rail_action_button(
         .justify_center()
         .cursor_pointer()
         .tab_index(0)
+        .text_color(ink)
         .when(selected, |b| b.bg(theme::rail_marker_bg()))
         .hover(|s| s.bg(theme::rail_marker_bg()).text_color(theme::text()))
         .focus_visible(|s| s.border_color(theme::accent()))
@@ -2260,13 +2268,16 @@ fn rail_action_button(
             handler(model, window, cx);
         }))
         .child(
-            crate::animated_icon::AnimatedIcon::interactive(anim_id, glyph, px(17.0), ink)
-                .hover_pad(px(12.0)),
+            crate::animated_icon::AnimatedIcon::interactive(
+                anim_id,
+                glyph,
+                if compact { px(16.0) } else { px(20.0) },
+                ink,
+            )
+            .hover_color(theme::text()),
         );
-    if let Some(handle) = focus_handle {
-        button = button.track_focus(&handle);
-    }
-    button.into_any_element()
+    crate::live_icon::LiveArea::new(format!("rail-area:{id}"), button, focus_handle)
+        .into_any_element()
 }
 
 fn content_panel(

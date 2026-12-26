@@ -123,6 +123,8 @@ pub(crate) enum VisualQaScenario {
     Workspace(crate::workspace_v4::shots::Shot),
     // 4D6: Notes, from the wall to the review and the way to the Forge.
     Notes(crate::notes_v4::shots::Shot),
+    /// 4F: every live icon at eleven instants.
+    LiveIcons,
 }
 
 impl VisualQaScenario {
@@ -216,6 +218,7 @@ impl VisualQaScenario {
             "4d5a-large" => Some(Self::HomeLarge),
             "4d5a-wide" => Some(Self::HomeWide),
             "4d5a-project" => Some(Self::HomeProject),
+            "4f-icons" => Some(Self::LiveIcons),
             raw => crate::logs_v4::shots::Shot::parse(raw)
                 .map(Self::Logs)
                 .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge))
@@ -308,6 +311,7 @@ impl VisualQaScenario {
             Self::HomeLarge => "4d5a-large",
             Self::HomeWide => "4d5a-wide",
             Self::HomeProject => "4d5a-project",
+            Self::LiveIcons => "4f-icons",
             Self::Forge(shot) => shot.id(),
             Self::Logs(shot) => shot.id(),
             Self::Observatory(shot) => shot.id(),
@@ -931,11 +935,13 @@ impl AppModel {
             VisualQaScenario::ShellCollapsedPanel
             | VisualQaScenario::PipelinesTerminals
             | VisualQaScenario::PipelinesResources => (true, false),
+            VisualQaScenario::LiveIcons => (false, false),
             _ => (true, true),
         };
         self.projects_sidebar.open = sidebar;
         self.set_context_rail_collapsed(!panel, cx);
         match scenario {
+            VisualQaScenario::LiveIcons => self.select_view(AppView::Home, cx),
             VisualQaScenario::ShellOverview => self.select_view(AppView::Pulsations, cx),
             VisualQaScenario::ShellLearning => self.select_view(AppView::Learning, cx),
             VisualQaScenario::CompanionTab
@@ -1320,6 +1326,12 @@ pub(crate) fn component_gallery(
             .child(wide)
             .into_any_element(),
     )
+}
+
+/// The movement of the live icons, instant by instant, for the captures only.
+pub(crate) fn icon_gallery(model: &AppModel, window: &Window) -> Option<gpui::AnyElement> {
+    (model.visual_qa.as_ref()?.scenario == VisualQaScenario::LiveIcons)
+        .then(|| crate::live_icon::gallery::sheet(window.viewport_size().height.into()))
 }
 
 #[cfg(test)]

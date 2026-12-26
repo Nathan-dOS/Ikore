@@ -266,6 +266,9 @@ impl AssetSource for IkoreAssets {
         if let Some((_, bytes)) = ASSETS.iter().find(|(asset_path, _)| *asset_path == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
         }
+        if let Some(drawing) = crate::live_icon::load_asset(path) {
+            return Ok(Some(drawing));
+        }
         Ok(load_anim_asset(path).map(Cow::Borrowed))
     }
 

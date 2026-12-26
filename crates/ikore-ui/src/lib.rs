@@ -66,6 +66,7 @@ mod layers_view;
 mod layout_tests;
 mod learning_view;
 mod lifecycle;
+mod live_icon;
 mod logs;
 mod logs_v4;
 #[cfg(test)]
@@ -110,6 +111,8 @@ mod pulsations_v4;
 mod pulsations_v4_tests;
 mod pulsations_view;
 mod quota_bar;
+#[cfg(test)]
+mod rail_tests;
 mod resolution;
 mod resolution_view;
 mod review_brief_view;
