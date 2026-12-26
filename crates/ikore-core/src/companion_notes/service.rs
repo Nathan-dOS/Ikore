@@ -109,6 +109,20 @@ fn read(db: &Connection, project: Option<&str>) -> Result<NotesSnapshot, Error> 
         .collect::<Result<Vec<_>, _>>()?;
     let truncated = notes.len() > LIST_LIMIT;
     notes.truncate(LIST_LIMIT);
+    if truncated && let Some(last) = notes.last() {
+        // A pinned note stays on top however old it is: the ones past the limit come too.
+        let older = db
+            .prepare(&format!(
+                "{NOTE_SELECT} WHERE m.pinned=1 AND (?1 IS NULL OR n.project_id=?1)
+                 AND (n.created_at,n.id)<(?2,?3) ORDER BY n.created_at DESC, n.id DESC LIMIT ?4"
+            ))?
+            .query_map(
+                params![project, last.created_at, last.id, LIST_LIMIT as i64],
+                map_note,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        notes.extend(older);
+    }
     let running = db
         .prepare(
             "SELECT t.note_id,t.id FROM companion_note_turns t
