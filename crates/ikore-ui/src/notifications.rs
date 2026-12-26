@@ -486,7 +486,7 @@ fn notice_words(notice: &HeaderNotice, history: bool, cx: &mut Context<AppModel>
                 .text_size(px(12.5))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(notice_color(notice.kind)())
                         .child(kind),
                 )

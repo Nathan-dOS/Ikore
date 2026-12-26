@@ -329,5 +329,6 @@ WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
 FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
 
 Third-party code keeps its own license: the vendored GPUI in
-[`third_party/gpui`](third_party/gpui/LICENSE-APACHE) is Apache-2.0, and the
-[Lucide icons](crates/ikore-ui/assets/icons/LICENSE-lucide.txt) are ISC.
+[`third_party/gpui`](third_party/gpui/LICENSE-APACHE) is Apache-2.0, the
+[Lucide icons](crates/ikore-ui/assets/icons/LICENSE-lucide.txt) are ISC, and the
+[embedded typefaces](crates/ikore-ui/assets/fonts/README.md) are under the SIL Open Font License.

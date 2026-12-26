@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
 use super::acts::Act;
 use super::desk::{Card, CardState, Column, Criterion, Health, TaskRow, TaskState, ice_words};
@@ -195,7 +195,7 @@ fn head(card: &Card, cx: &mut Context<AppModel>) -> Div {
                         .min_w_0()
                         .text_size(px(19.0))
                         .line_height(px(25.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(card.title.clone()),
                 )
                 .children(card.health.map(health_words)),
@@ -224,7 +224,7 @@ fn section(name: &'static str, about: Option<String>) -> Div {
             .child(
                 div()
                     .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(name),
             )
             .children(about.map(mono)),
@@ -459,7 +459,7 @@ fn progress(card: &Card) -> Div {
                         div()
                             .text_size(px(24.0))
                             .line_height(px(28.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(format!("{:.0}%", part * 100.0)),
                     )
                     .child(

@@ -14,6 +14,7 @@ use ikore_core::persistence_service::{Pulsation, PulsationStage, PulsationStatus
 use serde_json::json;
 
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::typography::{self, Typography};
 use crate::motion;
 use crate::pipelines_v4::{IMPLEMENTATION, PipelinesTab, demo};
 use crate::theme::{self, ThemeMode};
@@ -133,6 +134,8 @@ pub(crate) enum VisualQaScenario {
     QuotaRings,
     /// 4F: the card of one ring, kept open.
     QuotaCard(QuotaCard),
+    /// 4G: the six pairs of typefaces side by side.
+    FontSpecimen,
 }
 
 /// The cards of the quota in the captures.
@@ -260,6 +263,7 @@ impl VisualQaScenario {
             "4f-icons-around" => Some(Self::LiveIconsAround),
             "4f-rings" => Some(Self::QuotaRings),
             "demo-4f" => Some(Self::RingsDemo),
+            "4g-fonts" => Some(Self::FontSpecimen),
             raw if raw.starts_with("4f-card-") => QuotaCard::ALL
                 .into_iter()
                 .find(|(_, id)| *id == raw)
@@ -359,6 +363,7 @@ impl VisualQaScenario {
             Self::LiveIcons => "4f-icons",
             Self::LiveIconsAround => "4f-icons-around",
             Self::RingsDemo => "demo-4f",
+            Self::FontSpecimen => "4g-fonts",
             Self::QuotaRings => "4f-rings",
             Self::QuotaCard(card) => QuotaCard::ALL
                 .into_iter()
@@ -391,10 +396,17 @@ pub(crate) struct VisualQaSession {
 
 impl VisualQaSession {
     pub(crate) fn from_environment() -> Option<Self> {
-        let raw = std::env::var("IKORE_VISUAL_QA_SCENARIO")
-            .ok()
+        let asked = std::env::var("IKORE_VISUAL_QA_SCENARIO").ok();
+        let raw = asked
+            .clone()
             .or_else(|| std::env::var("IKORE_DEMO_FIXTURE").ok())?;
-        let scenario = VisualQaScenario::parse(&raw)?;
+        let scenario = VisualQaScenario::parse(&raw);
+        // Without its scenario the app would open for real, and read the plans of the CLIs here.
+        assert!(
+            scenario.is_some() || asked.is_none_or(|asked| asked.trim().is_empty()),
+            "no visual scenario is called {raw}"
+        );
+        let scenario = scenario?;
         let theme_override = std::env::var("IKORE_VISUAL_QA_THEME")
             .ok()
             .and_then(|v| ThemeMode::from_id(&v));
@@ -424,6 +436,16 @@ impl VisualQaSession {
             started_at: Instant::now(),
             core: None,
         })
+    }
+
+    /// The typefaces of a profile over a scenario, from `IKORE_VISUAL_QA_FONTS`: a person sees a
+    /// pair on a real screen before the profiles can be chosen. An unknown name stops the app, so
+    /// a capture never shows the typefaces of today under another name.
+    pub(crate) fn typography_from_env() -> Option<&'static Typography> {
+        Self::from_environment()?;
+        let id = std::env::var("IKORE_VISUAL_QA_FONTS").ok()?;
+        (!id.trim().is_empty())
+            .then(|| typography::by_id(&id).unwrap_or_else(|| panic!("no profile is called {id}")))
     }
 
     /// Reads optional `IKORE_VISUAL_QA_WINDOW_SIZE` (`WxH`) before creating the window.
@@ -733,6 +755,7 @@ impl AppModel {
                     "status": "ready",
                     "scenario": qa.scenario.id(),
                     "theme": theme::mode().id(),
+                    "fonts": typography::active().id,
                     "reducedMotion": motion::reduced_motion(),
                     "viewportWidth": f32::from(window.viewport_size().width),
                     "viewportHeight": f32::from(window.viewport_size().height),
@@ -989,6 +1012,7 @@ impl AppModel {
             | VisualQaScenario::PipelinesResources => (true, false),
             VisualQaScenario::LiveIcons
             | VisualQaScenario::LiveIconsAround
+            | VisualQaScenario::FontSpecimen
             | VisualQaScenario::QuotaRings => (false, false),
             VisualQaScenario::QuotaCard(_) | VisualQaScenario::RingsDemo => (false, true),
             _ => (true, true),
@@ -998,6 +1022,7 @@ impl AppModel {
         match scenario {
             VisualQaScenario::LiveIcons
             | VisualQaScenario::LiveIconsAround
+            | VisualQaScenario::FontSpecimen
             | VisualQaScenario::QuotaRings => self.select_view(AppView::Home, cx),
             VisualQaScenario::RingsDemo => {
                 self.seed_home_demo(false, cx);
@@ -1464,6 +1489,16 @@ impl AppModel {
 pub(crate) fn ring_gallery(model: &AppModel) -> Option<gpui::AnyElement> {
     (model.visual_qa.as_ref()?.scenario == VisualQaScenario::QuotaRings)
         .then(crate::quota_ring::gallery::sheet)
+}
+
+/// The six pairs of typefaces side by side, for the captures only.
+pub(crate) fn font_specimen(
+    model: &AppModel,
+    window: &Window,
+    cx: &gpui::App,
+) -> Option<gpui::AnyElement> {
+    (model.visual_qa.as_ref()?.scenario == VisualQaScenario::FontSpecimen)
+        .then(|| crate::appearance::specimen::sheet(window, cx))
 }
 
 /// The movement of the live icons, instant by instant, for the captures only.

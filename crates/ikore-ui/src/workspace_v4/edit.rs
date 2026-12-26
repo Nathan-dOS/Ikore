@@ -3,7 +3,7 @@
 //! checked first and nothing is written until it passes. What the developer typed while an agent
 //! wrote the file is kept as a draft and joined with the new version when the file is free.
 
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use ikore_core::workspace_reading::SaveRefusal;
 use ikore_editor::highlight::Language;
 use ikore_editor::merge::merge3;
@@ -740,7 +740,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 .child(
                     div()
                         .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::danger())
                         .child(format!(
                             "{count} {} before saving · nothing was written",
@@ -754,7 +754,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                         .text_size(px(12.0))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_color(theme::danger())
                                 .child(problem.code.clone()),
                         )
@@ -776,7 +776,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 .min_h_0()
                 .overflow_hidden()
                 .pt(px(8.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.5))
                 .line_height(px(20.0))
                 .child(editor),

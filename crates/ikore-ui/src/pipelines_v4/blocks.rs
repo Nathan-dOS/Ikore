@@ -2,8 +2,8 @@
 //! says who works, what it does and how it is going, and offers the three jumps (`N186`).
 
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Render, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, Context, MouseButton, MouseDownEvent, Render, SharedString, Window, div,
+    prelude::*, px,
 };
 use ikore_contracts::custom_pipeline::StepTransport;
 use ikore_contracts::pipeline_file::{ActionNodeKind, AgentBlockV1, LinkKind, PipelineFileV1};
@@ -420,7 +420,7 @@ pub(crate) fn agent_block(
                         .truncate()
                         .text_size(t(13.5))
                         .line_height(s(18.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(name),
                 )
@@ -493,7 +493,7 @@ pub(crate) fn agent_block(
                             .border_color(theme::mix(theme::running(), theme::border(), 0.5))
                             .flex()
                             .items_center()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_size(t(10.5))
                             .text_color(theme::running())
                             .child(round),
@@ -510,7 +510,7 @@ pub(crate) fn agent_block(
                             .border_1()
                             .border_color(theme::border())
                             .truncate()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_size(t(10.5))
                             .line_height(s(16.0))
                             .text_color(theme::text_subtle())
@@ -553,9 +553,9 @@ fn mark_chip(tile: &str, block: &str, mark: Mark, frame: &BlockFrame) -> AnyElem
         .flex()
         .items_center()
         .font_family(if mark.text.is_ascii() {
-            theme::FONT_MONO
+            theme::code_font()
         } else {
-            theme::FONT_UI
+            theme::ui_font()
         })
         .text_size(t(10.0))
         .text_color(mark.ink)
@@ -713,7 +713,7 @@ pub(crate) fn action_block(
                         .truncate()
                         .text_size(t(13.5))
                         .line_height(s(18.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(name),
                 ),
@@ -932,7 +932,7 @@ impl Render for BlockCard {
             .border_color(theme::border_strong())
             .bg(theme::surface())
             .shadow(theme::floating_shadow())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -944,7 +944,7 @@ impl Render for BlockCard {
                     .child(
                         div()
                             .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(self.title.clone()),
                     )

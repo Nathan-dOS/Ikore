@@ -531,7 +531,7 @@ pub fn section_header(
                 .child(
                     div()
                         .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title.into()),
                 ),
         )
@@ -589,12 +589,7 @@ fn empty_block(glyph: Icon, title: Option<SharedString>, message: SharedString) 
                 .child(icon(glyph, px(20.0), theme::text_subtle())),
         )
         .when_some(title, |block, title| {
-            block.child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
-            )
+            block.child(div().text_lg().font_weight(theme::strong()).child(title))
         })
         .child(
             div()
@@ -724,7 +719,7 @@ impl gpui::Render for Tooltip {
             .bg(theme::surface_raised())
             .text_xs()
             .text_color(theme::text())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             // Explanations wrap at a readable width instead of stretching across the window.
             .max_w(px(320.0))
             .shadow(theme::floating_shadow())
@@ -1007,9 +1002,7 @@ pub(crate) fn pipeline_stepper(
                                 .justify_center()
                                 .bg(fill)
                                 .text_color(ink)
-                                .when(current, |circle| {
-                                    circle.font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
+                                .when(current, |circle| circle.font_weight(theme::strong()))
                                 .when(complete, |circle| {
                                     circle.child(icon(Icon::Check, px(12.0), ink))
                                 })
@@ -1022,9 +1015,7 @@ pub(crate) fn pipeline_stepper(
                                 } else {
                                     theme::text_muted()
                                 })
-                                .when(current, |label| {
-                                    label.font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
+                                .when(current, |label| label.font_weight(theme::strong()))
                                 .child(step_label(stage)),
                         );
                     let connector = (index + 1 < PIPELINE_STAGES.len()).then(|| {

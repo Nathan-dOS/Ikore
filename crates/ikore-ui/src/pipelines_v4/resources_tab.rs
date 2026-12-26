@@ -282,7 +282,7 @@ fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
             .flex_shrink_0()
             .flex()
             .justify_end()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_size(px(12.0))
             .text_color(theme::text())
             .child(text)
@@ -336,7 +336,7 @@ fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
                     div()
                         .min_w_0()
                         .truncate()
-                        .when(depth == 0, |name| name.font_weight(FontWeight::SEMIBOLD))
+                        .when(depth == 0, |name| name.font_weight(theme::strong()))
                         .text_color(if depth == 2 {
                             theme::text_muted()
                         } else {
@@ -466,7 +466,7 @@ pub(crate) fn confirm_dialog(
                     .child(
                         div()
                             .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(title),
                     )

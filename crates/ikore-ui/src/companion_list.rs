@@ -78,7 +78,7 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .child("Conversations"),
                         )
                         .child(
@@ -562,7 +562,7 @@ pub(crate) fn marked(text: &str, query: &str) -> StyledText {
     let mark = HighlightStyle {
         color: Some(theme::accent().into()),
         background_color: Some(theme::accent_soft().into()),
-        font_weight: Some(FontWeight::SEMIBOLD),
+        font_weight: Some(theme::strong()),
         ..HighlightStyle::default()
     };
     StyledText::new(text.to_owned()).with_highlights(

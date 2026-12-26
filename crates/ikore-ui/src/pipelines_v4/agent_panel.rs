@@ -241,7 +241,7 @@ fn model_field(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(12.0))
                     .text_color(theme::text())
                     .child(current),
@@ -565,7 +565,7 @@ fn receives(sources: Vec<AgentInputSourceView>) -> Option<AnyElement> {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.0))
                         .text_color(if source.visible {
                             theme::text()
@@ -970,7 +970,7 @@ fn skill_card(
             div()
                 .truncate()
                 .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child(skill.name.clone()),
         )

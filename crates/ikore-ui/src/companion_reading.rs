@@ -3,8 +3,8 @@
 //! composer. A conversation is in one surface at a time.
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    AnyElement, Context, IntoElement, SharedString, div, linear_color_stop, linear_gradient,
+    prelude::*, px,
 };
 use ikore_core::chat_service::{ChatMessage, ChatToolCall, ChatTransportKind};
 use ikore_core::companion_reach::{Attachment, AttachmentKind, Evidence, EvidenceKind};
@@ -158,7 +158,7 @@ fn attachment_card(
                 .child(
                     div()
                         .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()

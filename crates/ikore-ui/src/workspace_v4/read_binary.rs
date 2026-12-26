@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, PathBuilder, Pixels, Point, SharedString, Task, Window,
-    canvas, div, point, prelude::*, px, uniform_list,
+    AnyElement, Context, PathBuilder, Pixels, Point, SharedString, Task, Window, canvas, div,
+    point, prelude::*, px, uniform_list,
 };
 use ikore_editor::font::Step;
 use ikore_editor::tables::table_of;
@@ -279,7 +279,7 @@ pub(crate) fn font(
                 .child(
                     div()
                         .text_size(px(18.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(if about.family.is_empty() {
                             doc.key.name().to_owned()
                         } else {
@@ -305,7 +305,7 @@ pub(crate) fn font(
                         .w(px(24.0))
                         .flex_shrink_0()
                         .text_right()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(10.5))
                         .text_color(theme::text_subtle())
                         .child(format!("{size:.0}")),
@@ -440,7 +440,7 @@ pub(crate) fn bytes(
                 .flex_1()
                 .min_h_0()
                 .py(px(6.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.0))
                 .child(list),
         )

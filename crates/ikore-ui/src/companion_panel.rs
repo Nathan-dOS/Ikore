@@ -101,7 +101,7 @@ fn section(
                 .child(title)
                 .children(count.map(|count| {
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
@@ -230,7 +230,7 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                         .child(
                             div()
                                 .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .truncate()
                                 .child(attachment.label.clone()),
                         )

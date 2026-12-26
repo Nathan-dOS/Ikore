@@ -61,7 +61,7 @@ pub(super) fn user_message_card(id: String, message: &str) -> Div {
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text_muted())
                         .child("You"),
                 )
@@ -92,7 +92,7 @@ pub(super) fn agent_message_card(id: String, message: &str) -> Div {
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child("Feature Agent"),
                 )
@@ -137,7 +137,7 @@ pub(super) fn label(value: impl Into<SharedString>) -> Div {
 pub(super) fn eyebrow(value: impl Into<SharedString>) -> Div {
     div()
         .text_xs()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::text_subtle())
         .child(value.into())
 }
@@ -145,7 +145,7 @@ pub(super) fn eyebrow(value: impl Into<SharedString>) -> Div {
 pub(super) fn heading(value: impl Into<SharedString>) -> Div {
     div()
         .text_lg()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .child(value.into())
 }
 
@@ -184,7 +184,7 @@ pub(super) fn mono_pill(text: impl Into<SharedString>, bg: Rgba, fg: Rgba) -> An
         .py(px(2.0))
         .rounded_full()
         .bg(bg)
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(fg)
@@ -226,7 +226,7 @@ pub(super) fn pill_dot(dot: Rgba, text: impl Into<SharedString>, bg: Rgba, fg: R
         .items_center()
         .gap_1()
         .text_xs()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(fg)
         .child(widgets::status_dot(dot))
         .child(text.into())
@@ -851,7 +851,7 @@ pub(super) fn turn_failure_notice(
             .items_start()
             .gap_2()
             .text_sm()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .font_weight(theme::strong())
             .text_color(theme::danger())
             .child(div().mt(px(2.0)).child(widgets::icon(
                 Icon::TriangleAlert,

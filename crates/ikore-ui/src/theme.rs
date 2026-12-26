@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use gpui::{BoxShadow, Rgba, point, px, rgb, rgba};
+use gpui::{BoxShadow, FontWeight, Rgba, point, px, rgb, rgba};
 use ikore_core::llm::AgentRole;
+
+use crate::appearance::typography;
 
 /// Active colour theme for the v4 interface (`4.6.3`, `N246`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -436,11 +438,28 @@ pub const RADIUS_MODAL: f32 = 12.0;
 #[allow(dead_code)]
 pub const RADIUS_PILL: f32 = 14.0;
 
-// Typography (`4.6.3`).
-pub const FONT_UI: &str = "Segoe UI Variable Text";
-#[allow(dead_code)]
-pub const FONT_UI_FALLBACK: &str = "Segoe UI";
-pub const FONT_MONO: &str = "Cascadia Mono";
+// Typography (`4.6.3`). The families and the weight of the emphasis belong to the look in use
+// (`appearance/typography.rs`); the sizes are the same in all of them.
+
+/// Titles, text, controls and details.
+pub(crate) fn ui_font() -> &'static str {
+    typography::active().interface
+}
+
+/// Code, paths, symbols and hashes.
+pub(crate) fn code_font() -> &'static str {
+    typography::active().code
+}
+
+/// What a command prints, in cells of one width. The same typeface as code.
+pub(crate) fn terminal_font() -> &'static str {
+    typography::active().code
+}
+
+/// The weight of a name that stands out.
+pub(crate) fn strong() -> FontWeight {
+    typography::active().strong
+}
 
 #[allow(dead_code)]
 pub const FONT_SIZE_META: f32 = 11.0;

@@ -1243,7 +1243,7 @@ fn timeout_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(tag),

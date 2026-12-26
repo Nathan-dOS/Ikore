@@ -3,9 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, Bounds, Context, FontWeight, Pixels, Window, div, point, prelude::*, px, size,
-};
+use gpui::{AnyElement, Bounds, Context, Pixels, Window, div, point, prelude::*, px, size};
 use ikore_core::persistence_service::{IMPLEMENTATION_PIPELINE, Need};
 
 use super::part;
@@ -566,7 +564,7 @@ pub(crate) fn overlay(
                                 .items_center()
                                 .gap(px(9.0))
                                 .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(theme::text_muted())
                                 .child(icon(glyph, px(18.0), theme::text_muted()))
                                 .child(name)

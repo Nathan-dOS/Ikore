@@ -37,7 +37,7 @@ pub(crate) fn capacity(
         .child(
             div()
                 .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(if ink == theme::running() {
                     theme::text()
                 } else {
@@ -397,7 +397,7 @@ fn group(
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(title),
                 )
@@ -474,7 +474,7 @@ fn card(tile: &TerminalTileEntry, selected: bool, cx: &mut Context<AppModel>) ->
                     div()
                         .flex_shrink_0()
                         .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(tile.agent_name.clone()),
                 )
@@ -491,7 +491,7 @@ fn card(tile: &TerminalTileEntry, selected: bool, cx: &mut Context<AppModel>) ->
                     head.child(div().flex_1()).child(
                         div()
                             .flex_shrink_0()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::terminal_font())
                             .text_size(px(11.0))
                             .text_color(theme::text_subtle())
                             .child(format!("{cpu:.0}% · {}", memory(bytes))),
@@ -506,7 +506,7 @@ fn card(tile: &TerminalTileEntry, selected: bool, cx: &mut Context<AppModel>) ->
                 .px(px(10.0))
                 .py(px(8.0))
                 .bg(theme::bg())
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::terminal_font())
                 .text_size(px(11.5))
                 .line_height(px(17.0))
                 .flex()
@@ -548,7 +548,7 @@ pub(crate) fn model_chip(model: &str) -> AnyElement {
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::terminal_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
                 .child(model.to_owned()),

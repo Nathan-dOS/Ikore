@@ -9,6 +9,7 @@ mod agents_canvas;
 mod agents_view;
 mod animated_icon;
 mod app_model;
+mod appearance;
 mod assets;
 mod attestation_view;
 mod canvas;

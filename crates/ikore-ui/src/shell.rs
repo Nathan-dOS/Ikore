@@ -156,6 +156,7 @@ fn section_keybindings(mapper: &dyn gpui::PlatformKeyboardMapper) -> [KeyBinding
 }
 
 pub fn open_main_window(core: Arc<AppCore>, cx: &mut App) -> anyhow::Result<()> {
+    crate::appearance::load_fonts(cx);
     register_editor_keybindings(cx);
     register_text_input_keybindings(cx);
     register_hitl_keybindings(cx);
@@ -478,7 +479,7 @@ impl Render for AppModel {
             .size_full()
             .bg(theme::canvas())
             .text_color(theme::text())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             // Named so bindings can exclude a descendant (Tab stays with the code editor).
             .key_context("Shell")
             // Where the keyboard starts: zero-size, so no click ever lands on it.
@@ -896,6 +897,7 @@ impl Render for AppModel {
             .children(crate::visual_qa::component_gallery(self, cx))
             .children(crate::visual_qa::icon_gallery(self, window))
             .children(crate::visual_qa::ring_gallery(self))
+            .children(crate::visual_qa::font_specimen(self, window, cx))
     }
 }
 
@@ -1204,7 +1206,7 @@ fn top_breadcrumb_line(
                         .font_weight(if has_sub_item {
                             FontWeight::NORMAL
                         } else {
-                            FontWeight::SEMIBOLD
+                            theme::strong()
                         })
                         .text_color(if has_sub_item {
                             theme::text_muted()
@@ -1311,7 +1313,7 @@ fn top_breadcrumb_line(
                                 .debug_selector(|| "topline-note".into())
                                 .min_w_0()
                                 .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(theme::text())
                                 .child(words),
                         )
@@ -1323,7 +1325,7 @@ fn top_breadcrumb_line(
                             .debug_selector(|| "topline-sub-item".into())
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(item),
                     )
@@ -2348,7 +2350,7 @@ fn status_readout(
         .flex()
         .items_center()
         .gap_1()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_color(theme::text_muted())
         .when_some(glyph, |readout, glyph| {
             readout.child(crate::widgets::icon(glyph, px(12.0), theme::text_muted()))

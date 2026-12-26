@@ -1,7 +1,7 @@
 //! Native GPUI drawing surface and compact project document explorer.
 use gpui::{
-    AnyElement, App, Bounds, Context, FontWeight, MouseButton, PathBuilder, Pixels, SharedString,
-    TextRun, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, MouseButton, PathBuilder, Pixels, SharedString, TextRun,
+    Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 use ikore_core::companion_drawings::{
     CanvasBackgroundMode, CanvasConnectorCurve as Curve, CanvasElementKindV1 as Kind,
@@ -129,7 +129,7 @@ fn tool_control(
         div()
             .debug_selector(move || key_debug.clone())
             .text_xs()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .child(shortcut),
     )
     .into_any_element()
@@ -158,7 +158,7 @@ fn master(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Project drawings"),
                 )
                 .child(action(
@@ -321,7 +321,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .truncate()
                         .child(title),
                 )
@@ -764,7 +764,7 @@ fn floating_zoom(model: &AppModel, enabled: bool, cx: &mut Context<AppModel>) ->
                 .w(px(42.))
                 .flex()
                 .justify_center()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.))
                 .text_color(theme::text_muted())
                 .child(format!("{:.0}%", ui.editor.viewport.zoom * 100.)),
@@ -1471,7 +1471,7 @@ fn paint_scene(
             for (index, text) in geometry::label_lines(element).iter().enumerate() {
                 let run = TextRun {
                     len: text.len(),
-                    font: font(theme::FONT_UI),
+                    font: font(theme::ui_font()),
                     color: color.into(),
                     background_color: None,
                     underline: None,
@@ -1549,7 +1549,7 @@ fn paint_semantic_marker(
     let font_size = if gateway { 14. } else { 10. } * view.zoom;
     let run = TextRun {
         len: marker.len(),
-        font: font(theme::FONT_UI),
+        font: font(theme::ui_font()),
         color: color.into(),
         background_color: None,
         underline: None,

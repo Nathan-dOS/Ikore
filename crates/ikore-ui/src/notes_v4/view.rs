@@ -466,7 +466,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(format!("{} · {}", found.project, found.field)),

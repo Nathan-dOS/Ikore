@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, SharedString, Styled, Window,
-    canvas, div, prelude::*, px,
+    AnyElement, Context, Div, KeyDownEvent, MouseButton, SharedString, Styled, Window, canvas, div,
+    prelude::*, px,
 };
 use ikore_core::persistence_service::NeedsYouItem;
 
@@ -219,7 +219,7 @@ fn title(words: impl Into<SharedString>, about: Vec<String>) -> Div {
             div()
                 .flex_shrink_0()
                 .text_size(px(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child(words),
         )
@@ -272,7 +272,7 @@ fn flash(model: &AppModel, key: &str, at: Instant) -> Option<gpui::Rgba> {
 fn mono(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
         .child(text.into())
@@ -667,7 +667,7 @@ fn opened(model: &AppModel, item: &NeedsYouItem, cx: &mut Context<AppModel>) -> 
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(theme::text())
                                 .child(item.project_name.clone()),
                         )
@@ -695,7 +695,7 @@ fn opened(model: &AppModel, item: &NeedsYouItem, cx: &mut Context<AppModel>) -> 
                         .max_w(px(READING + 160.0))
                         .text_size(px(15.5))
                         .line_height(px(21.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(words::title(item)),
                 )
                 .child(card::open_part(model, item, READING, cx)),
@@ -835,7 +835,7 @@ fn calm(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                 .child(
                     div()
                         .text_size(px(15.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Nothing waits for you"),
                 ),
         )
@@ -910,7 +910,7 @@ fn open_project(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
             .child(
                 div()
                     .text_size(px(17.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child("Open a project to begin"),
             )
             .child(
@@ -1210,7 +1210,7 @@ fn lane(
             div()
                 .truncate()
                 .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(project.name.clone()),
         )
         .children(
@@ -1417,7 +1417,7 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
                     div()
                         .flex_shrink_0()
                         .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(run.label()),
                 )
                 .children(run.data.branch.clone().map(|branch| {
@@ -1793,7 +1793,7 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                                             .flex_shrink_0()
                                             .text_size(px(17.0))
                                             .line_height(px(23.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_weight(theme::strong())
                                             .child(value),
                                     )
                                     .child(super::charts::spark(points, ink)),

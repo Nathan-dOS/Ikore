@@ -76,7 +76,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Scope request"),
                 )
                 .child(
@@ -115,7 +115,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                         .debug_selector(move || format!("scope-request-path-text-{index}"))
                         .flex_1()
                         .min_w_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_sm()
                         .child(SharedString::from(path.path.clone())),
                 )
@@ -131,7 +131,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_xs()
                         .text_color(theme::text_muted())
                         .child(format!(

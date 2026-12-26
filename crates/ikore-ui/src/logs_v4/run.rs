@@ -5,9 +5,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, FontWeight, ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Rgba, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, Context, ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Rgba, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, prelude::*, px,
 };
 
 use super::data::{self, Block, Body, Kind, Level, Line, Run, Tone, grouped};
@@ -265,7 +264,7 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     div()
                         .flex_shrink_0()
                         .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(run.data.agent.clone()),
                 )
                 .child(
@@ -613,7 +612,7 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .min_w(px(if live { 128.0 } else { 150.0 }))
                 .pr(px(8.0))
                 .flex()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.5))
                 .text_color(theme::text_muted())
                 .child(div().text_color(theme::text()).child(words.0))
@@ -907,7 +906,7 @@ pub(crate) fn code_box(lines: &[Line], numbered: bool) -> gpui::Div {
         .border_color(theme::border())
         .bg(theme::bg())
         .py(px(6.0))
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         // The size of the panel: a path with its line number fits beside the minimap.
         .text_size(px(11.5))
         .line_height(px(LINE))
@@ -1074,7 +1073,7 @@ pub(crate) fn body(block: &Block, place: &str, cx: &mut Context<AppModel>) -> An
                         .flex_col()
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .child("To improve its request:"),
                         )
                         .child(advice.clone()),
@@ -1247,7 +1246,7 @@ fn header(
                 .flex()
                 .gap(px(6.0))
                 .when(command, |title| {
-                    title.font_family(theme::FONT_MONO).text_size(px(12.0))
+                    title.font_family(theme::code_font()).text_size(px(12.0))
                 })
                 .when(!command, |title| title.text_size(px(12.5)))
                 .when(message, |holder| {
@@ -1280,7 +1279,7 @@ fn header(
         .children((!meta.is_empty()).then(|| {
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(if running {
                     theme::running()
@@ -1457,7 +1456,7 @@ fn turn_line(run: &Run, index: usize) -> AnyElement {
         .text_color(theme::text_subtle())
         .child(
             div()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(format!("Turn {}", turn.number)),
         )

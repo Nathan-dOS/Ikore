@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 use ikore_core::companion_notes::{CompanionNote, NoteStatus};
 
 use super::page::{bullets, confirm_delete, meta, raw_words_section, summary_block};
@@ -111,7 +111,7 @@ fn head(review: &Review, cx: &mut Context<AppModel>) -> AnyElement {
         .child(
             div()
                 .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child("Review new"),
         )
@@ -174,7 +174,7 @@ fn card(
             .debug_selector(|| "notes-review-title".into())
             .text_size(px(18.0))
             .line_height(px(24.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(theme::strong())
             .when(!ready, |title| {
                 title.italic().text_color(theme::text_muted())
             })
@@ -361,7 +361,7 @@ fn done(review: &Review, cx: &mut Context<AppModel>) -> AnyElement {
             div()
                 .pt(px(6.0))
                 .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child(format!(
                     "Done: {}",

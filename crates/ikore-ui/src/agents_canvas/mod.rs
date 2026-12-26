@@ -17,9 +17,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, AnyElement, Bounds, BoxShadow, Context, FocusHandle, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba,
-    ScrollWheelEvent, SharedString, canvas, div, point, prelude::*, px,
+    AnimationExt, AnyElement, Bounds, BoxShadow, Context, FocusHandle, Hsla, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba, ScrollWheelEvent,
+    SharedString, canvas, div, point, prelude::*, px,
 };
 
 use crate::agents::AgentIdentifier;
@@ -491,7 +491,7 @@ pub(crate) fn agents_canvas(
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.0 * zoom))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(theme::text())
                                 .child(agents.title.clone()),
                         ),
@@ -757,7 +757,7 @@ fn pipeline_box(
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.0 * zoom))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(pipeline.title.clone()),
                 ),
@@ -861,7 +861,7 @@ fn node_element(
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.0 * zoom))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(node.label.clone()),
                 )

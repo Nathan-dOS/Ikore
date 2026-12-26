@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, Div, FontWeight, Rgba, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Rgba, SharedString, div, prelude::*, px};
 use ikore_contracts::component_tree::{
     ComponentTreeV1, ComponentV1, CriterionRow, CriterionStatus, FileChange, FileEntry,
     QuestionOption, TimelineEntry, Tone, TreeProvenance,
@@ -238,7 +238,7 @@ fn checkpoint_card(
                         div()
                             .min_w_0()
                             .text_size(px(if depth == 0 { 14.0 } else { 13.0 }))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(plain(title)),
                     ),
@@ -298,7 +298,7 @@ fn metric_line(nodes: &[&ComponentV1]) -> AnyElement {
                         div()
                             .min_w_0()
                             .text_size(px(if short { 13.5 } else { 12.5 }))
-                            .when(short, |value| value.font_weight(FontWeight::SEMIBOLD))
+                            .when(short, |value| value.font_weight(theme::strong()))
                             .text_color(theme::text())
                             .child(match unit {
                                 Some(unit) if unit == "%" => {
@@ -431,7 +431,7 @@ fn diff_note(
                         .max_w_full()
                         .truncate()
                         .cursor_pointer()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.0))
                         .text_color(theme::text())
                         .hover(|name| name.text_color(theme::accent()))
@@ -513,7 +513,7 @@ fn timeline(
                                 .children(at.map(|at| {
                                     div()
                                         .flex_shrink_0()
-                                        .font_family(theme::FONT_MONO)
+                                        .font_family(theme::code_font())
                                         .text_size(px(11.0))
                                         .text_color(theme::text_subtle())
                                         .child(at)
@@ -648,7 +648,7 @@ fn file_list(
                     div()
                         .w(px(14.0))
                         .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(color)
                         .child(letter),
@@ -792,7 +792,7 @@ pub(crate) fn option_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(10.5))
                 .text_color(if recommended {
                     theme::accent()

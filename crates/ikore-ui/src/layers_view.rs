@@ -195,7 +195,7 @@ fn item_row(kind: LayerKind, index: usize, item: &LayerItemV1) -> AnyElement {
                 .debug_selector(move || format!("layers-item-label-{}-{index}", kind.as_str()))
                 .flex_1()
                 .min_w_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .child(item.label.clone()),
         )

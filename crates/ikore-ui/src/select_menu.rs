@@ -535,7 +535,7 @@ pub(crate) fn field_control(
         .child(
             div()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(label.into()),
         )

@@ -6,8 +6,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, Context, Div, KeyDownEvent, SharedString, Window, canvas, div, prelude::*, px,
 };
 use ikore_core::companion_notes::{LIST_LIMIT, NoteSource, NoteStatus, NoteTag};
 use ikore_core::voice::Dictation;
@@ -462,7 +461,7 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .border_color(theme::accent())
                     .bg(theme::accent_soft())
                     .text_color(theme::accent())
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
             } else {
                 button
                     .border_color(theme::border_strong())
@@ -745,7 +744,7 @@ fn nothing(empty: Empty, model: &AppModel, cx: &mut Context<AppModel>) -> AnyEle
                 .when(!title.is_empty(), |block| {
                     block.child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(title),
                     )

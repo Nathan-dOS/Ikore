@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, IntoElement, Pixels, SharedString, Subscription,
-    Task, Window, div, prelude::*, px,
+    AnyElement, Context, FocusHandle, IntoElement, Pixels, SharedString, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 use ikore_core::persistence_service::{
     ProjectSessions, SessionEntry, SessionKind, SessionState, SessionStatus,
@@ -933,7 +933,7 @@ fn project_row(
                 .min_w_0()
                 .truncate()
                 .text_size(px(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(if open_project {
                     theme::accent()
                 } else {
@@ -947,7 +947,7 @@ fn project_row(
                     .id(SharedString::from(sky_id.clone()))
                     .debug_selector(move || sky_id.clone())
                     .flex_shrink_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .text_color(theme::text_muted())
                     .tooltip(crate::widgets::text_tooltip(format!(
@@ -969,7 +969,7 @@ fn project_row(
                     .items_center()
                     .justify_center()
                     .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .text_color(theme::needs())
                     .child(needs.to_string()),
             )
@@ -1137,7 +1137,7 @@ fn run_row(
                             line.child(div().flex_1()).child(
                                 div()
                                     .flex_shrink_0()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_size(px(11.0))
                                     .text_color(theme::text_subtle())
                                     .child(time),

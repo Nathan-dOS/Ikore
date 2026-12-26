@@ -41,6 +41,7 @@ pub fn open_history_reader(
     entries: Vec<String>,
     cx: &mut App,
 ) -> anyhow::Result<()> {
+    crate::appearance::load_fonts(cx);
     cx.on_window_closed(|cx| {
         if cx.windows().is_empty() {
             cx.quit()

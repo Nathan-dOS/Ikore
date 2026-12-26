@@ -89,7 +89,7 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
             .when(each == SheetTab::History, |tab| {
                 tab.child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(count.to_string()),
@@ -257,7 +257,7 @@ fn agent_name(id: &str, name: &str, aside: Option<String>) -> AnyElement {
 
 fn number(text: String) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.5))
         .text_color(theme::text_muted())
         .child(text)
@@ -320,7 +320,7 @@ fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
                         .w(px(40.0))
                         .pt(px(2.0))
                         .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(clock(moment.at)),
@@ -424,7 +424,7 @@ fn review(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> AnyElement
                         div()
                             .pt(px(2.0))
                             .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(format!("{} {what}", agent.name)),
                     )
                     .children(agent.summary.clone().map(|said| {
@@ -601,7 +601,7 @@ fn artifacts(model: &AppModel, run: &Run) -> AnyElement {
             column = column.child(row(
                 div()
                     .truncate()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(12.0))
                     .child(artifact.clone())
                     .into_any_element(),

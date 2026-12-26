@@ -4,9 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, Bounds, FontWeight, IntoElement, Pixels, Window, div, point, prelude::*, px, size,
-};
+use gpui::{AnyElement, Bounds, IntoElement, Pixels, Window, div, point, prelude::*, px, size};
 
 use crate::app_model::AppModel;
 use crate::motion::{ease_page, reduced_motion};
@@ -119,7 +117,7 @@ pub(crate) fn overlay(model: &AppModel, window: &mut Window) -> Option<AnyElemen
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(flight.title.clone()),
                     ),
             )

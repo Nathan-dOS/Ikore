@@ -160,7 +160,7 @@ pub(crate) fn page(
                     div()
                         .text_size(px(18.0))
                         .line_height(px(24.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!(
                             "{} · {}",
                             if fast {
@@ -318,7 +318,7 @@ fn section(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(10.5))
                         .text_color(theme::text_muted())
                         .child(number.to_string()),
@@ -326,7 +326,7 @@ fn section(
                 .child(
                     div()
                         .text_size(px(13.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(name),
                 )
                 .child(div().flex_1())
@@ -1331,7 +1331,7 @@ fn ways(
                                         .flex_1()
                                         .min_w_0()
                                         .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(theme::strong())
                                         .child(name),
                                 ),
                         )
@@ -1665,7 +1665,7 @@ fn sky_words(
                             .gap(px(6.0))
                             .text_size(px(13.0))
                             .line_height(px(19.0))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().font_weight(theme::strong()).child(title))
                             .child(words.replace('`', ""))
                             .children(
                                 until.map(|until| {
@@ -1762,7 +1762,7 @@ fn settled(request: &ApproveRuptureV1) -> Div {
             .child(
                 div()
                     .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(format!("Approved as {}", request_words(request))),
             )
             .child(note(

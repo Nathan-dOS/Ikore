@@ -66,7 +66,7 @@ pub(crate) fn question_card(
         .child(
             div()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child("Feature Agent"),
         );
     let Some(source) = &decision.forge_questions else {

@@ -271,7 +271,7 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     .bg(theme::warning_soft())
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::warning())
                             .child(format!("{} broken link(s)", broken_links.len())),
                     )
@@ -427,7 +427,7 @@ fn search_results_panel(
                 }))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(matched.relative_path),
                 )
                 .child(
@@ -778,12 +778,7 @@ fn inspector(
                                 .text_color(theme::text_muted())
                                 .child("SELECTED NOTE"),
                         )
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title),
-                        ),
+                        .child(div().text_lg().font_weight(theme::strong()).child(title)),
                 )
                 .when_some(open_path, |header, path| {
                     header.child(

@@ -300,7 +300,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .child(t.draft.title.clone()),
                             )
                             .child(mono_pill(t.state.clone(), t_bg, t_fg))
@@ -395,7 +395,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                                     .items_center()
                                     .gap_1()
                                     .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::success())
                                     .child(widgets::icon(
                                         Icon::ShieldCheck,
@@ -421,7 +421,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     .when(!evidence.criterion_ids.is_empty(), |box_el| {
                         box_el.child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(theme::text_muted())
                                 .child(format!(

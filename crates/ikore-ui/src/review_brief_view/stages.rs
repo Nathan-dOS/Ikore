@@ -75,7 +75,7 @@ pub(super) fn row_head(
                 .flex_1()
                 .min_w_0()
                 .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(SharedString::from(key.to_owned())),
         )
         .child(badge_element)
@@ -597,7 +597,7 @@ pub(crate) fn verification_findings_card(
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(format!(
                                 "{stage_display} · {} · {mode_label}",
                                 run.verifier_label

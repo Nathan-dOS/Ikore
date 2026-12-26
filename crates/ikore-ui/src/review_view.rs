@@ -120,7 +120,7 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 )
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_ellipsis()
                         .child(title),
                 )
@@ -499,7 +499,7 @@ fn validation_failure_card(
 ) -> AnyElement {
     div().debug_selector(|| "failure-validation-evidence".into())
         .flex().flex_col().gap_2().p_3().rounded_md().bg(theme::surface_raised())
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Validation results"))
+        .child(div().font_weight(theme::strong()).child("Validation results"))
         .child(div().text_sm().child("The revision agent receives a bounded selection of this evidence automatically. You can add guidance without writing code or copying diagnostics."))
         .children(context.checks.iter().map(|check| {
             div().min_w_0().flex().flex_col().gap_1()
@@ -589,7 +589,7 @@ pub(crate) fn verification_error_panel(model: &AppModel, cx: &mut Context<AppMod
                 )
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_ellipsis()
                         .child(format!(
                             "{stage_name} verifier failed — {}",
@@ -1141,7 +1141,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                                 .min_w_0()
                                 .w_full()
                                 .whitespace_normal()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_sm()
                                 .line_height(px(22.0))
                                 .child(document.artifact.content),

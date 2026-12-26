@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, DragMoveEvent, Empty, FontWeight, MouseButton,
-    MouseDownEvent, ObjectFit, Pixels, RenderImage, Task, Window, canvas, div, img, prelude::*, px,
+    AnyElement, Bounds, Context, Div, DragMoveEvent, Empty, MouseButton, MouseDownEvent, ObjectFit,
+    Pixels, RenderImage, Task, Window, canvas, div, img, prelude::*, px,
 };
 use ikore_media::{Player, Source, State};
 use tokio::sync::Notify;
@@ -475,7 +475,7 @@ fn controls(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.5))
                 .text_color(theme::text_muted())
                 .child(format!(
@@ -697,7 +697,7 @@ pub(crate) fn player(
                                     div()
                                         .truncate()
                                         .text_size(px(17.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(theme::strong())
                                         .text_color(theme::text())
                                         .child(doc.key.name().to_owned()),
                                 )

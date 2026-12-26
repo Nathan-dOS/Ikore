@@ -171,7 +171,7 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> gpui::D
 
 fn number(count: usize) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
@@ -216,8 +216,8 @@ fn head(
                         .min_w_0()
                         .truncate()
                         .text_size(px(if mono { 13.0 } else { 16.0 }))
-                        .when(mono, |t| t.font_family(theme::FONT_MONO))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(mono, |t| t.font_family(theme::code_font()))
+                        .font_weight(theme::strong())
                         .child(title),
                 ),
         )
@@ -319,7 +319,7 @@ fn entry(
         .children(line.end.map(|end| {
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
                 .child(end)
@@ -525,7 +525,7 @@ fn streaming(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement>
                     .bg(theme::bg())
                     .px(px(9.0))
                     .py(px(6.0))
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.5))
                     .text_color(theme::text_muted())
                     .child(tail),
@@ -604,7 +604,7 @@ fn filters(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .child(div().flex_1().min_w_0().truncate().child(words))
                     .child(
                         div()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_size(px(11.0))
                             .text_color(theme::text_subtle())
                             .child(grouped(*count as u64)),
@@ -738,14 +738,14 @@ fn runtime(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_color(theme::text_subtle())
                                 .child(event.timestamp.clone()),
                         )
                         .children(event.sequence.map(|sequence| {
                             div()
                                 .flex_shrink_0()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_color(theme::text_subtle())
                                 .child(format!("#{sequence}"))
                         }))
@@ -986,7 +986,7 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .text_color(theme::text_muted())
                     .child(if span < SECOND {
@@ -1079,7 +1079,7 @@ fn block_tab(
     if let Some(code) = block.exit {
         meta.push(
             div()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .child(format!("exit {code}"))
                 .into_any_element(),
         );
@@ -1192,7 +1192,7 @@ fn block_tab(
                     )
                 })
                 .unwrap_or_else(|| "—".into());
-            let mono = |text: String| div().font_family(theme::FONT_MONO).child(text);
+            let mono = |text: String| div().font_family(theme::code_font()).child(text);
             div()
                 .flex()
                 .flex_col()
@@ -1280,7 +1280,7 @@ fn raw_box(text: String) -> AnyElement {
         .bg(theme::bg())
         .px(px(10.0))
         .py(px(8.0))
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.5))
         .text_color(theme::text_muted())
         .children(
@@ -1460,7 +1460,7 @@ pub(crate) fn full_output(
                 .border_color(theme::border())
                 .bg(theme::bg())
                 .py(px(4.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.0))
                 .line_height(px(FULL_LINE))
                 .child(

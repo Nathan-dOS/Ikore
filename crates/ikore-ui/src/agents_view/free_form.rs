@@ -1,7 +1,7 @@
 //! The free-form agents' synthesis on the Agents canvas (feature 25, M1;
 //! before, the cards of ADR-040 M7, 12.4), and the archived ones' rows.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::terminals::{
     AgentExecutionMode, CliAvailabilityState, CliBackend, TerminalRunStatus,
 };
@@ -51,11 +51,7 @@ pub(super) fn archived_free_form_card(
             div()
                 .flex_1()
                 .min_w(px(160.0))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(slot.label.clone()),
-                )
+                .child(div().font_weight(theme::strong()).child(slot.label.clone()))
                 .child(
                     div()
                         .text_xs()

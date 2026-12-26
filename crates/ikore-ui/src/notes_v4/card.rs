@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, canvas, div, prelude::*, px};
 use ikore_core::companion_notes::{CompanionNote, NoteSource, NoteStatus};
 
 use super::{
@@ -334,7 +334,7 @@ pub(crate) fn card(
                 .pr(px(14.0))
                 .text_size(px(13.4))
                 .line_height(px(18.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .overflow_hidden()
                 .line_clamp(2)
                 .child(super::title_of(&note))
