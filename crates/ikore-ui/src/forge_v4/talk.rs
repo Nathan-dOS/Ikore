@@ -2,7 +2,7 @@
 //! first and a field for any other. What it assumed instead of asking is confirmed or flagged here
 //! (`N257`).
 
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use ikore_core::persistence_service::{CreationReading, CreationStep};
 
 use super::acts::Act;
@@ -171,7 +171,7 @@ fn no_agent(cx: &mut Context<AppModel>) -> Div {
             .child(
                 div()
                     .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child("Choose who creates features here"),
             )
             .child(note(

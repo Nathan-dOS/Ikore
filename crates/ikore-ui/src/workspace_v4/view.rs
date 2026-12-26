@@ -146,7 +146,7 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             div()
                 .flex_1()
                 .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child("Explorer"),
         )
@@ -556,7 +556,7 @@ fn group_header(
         } else {
             theme::text_subtle()
         })
-        .when(top, |h| h.font_weight(FontWeight::SEMIBOLD))
+        .when(top, |h| h.font_weight(theme::strong()))
         .hover(|s| s.text_color(theme::text()))
         .on_click(cx.listener(move |model, _, _, cx| model.ws_toggle_group(group, cx)))
         .tooltip(text_tooltip(group_words(group)))
@@ -573,7 +573,7 @@ fn group_header(
         .children(count.map(|count| {
             div()
                 .pl(px(2.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(10.5))
                 .text_color(theme::text_subtle())
                 .child(count.to_string())
@@ -729,7 +729,7 @@ fn highlight_row(
                         .text_color(theme::text_muted())
                         .children(who.map(|who| {
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(state.agent_ink(who))
                                 .child(who.to_owned())
                         }))
@@ -749,7 +749,7 @@ fn highlight_row(
                 })
                 .children((!age.is_empty()).then(|| {
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(10.5))
                         .text_color(theme::text_subtle())
                         .child(age.to_owned())
@@ -843,7 +843,7 @@ fn branch_mark(letter: &'static str) -> gpui::Div {
     div()
         .flex_shrink_0()
         .font_weight(FontWeight::BOLD)
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(10.5))
         .text_color(theme::purple())
         .child(letter)
@@ -913,7 +913,7 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
                     head.border_t_1().border_color(theme::border())
                 })
                 .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .on_click(cx.listener(move |model, _, _, cx| model.ws_toggle_root(root, cx)))
                 .child(chevron(*open))
@@ -1147,7 +1147,7 @@ fn file_tree_row(
         .children(decision.as_ref().map(|(number, _)| {
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
                 .child(number.clone())
@@ -1176,7 +1176,7 @@ fn file_tree_row(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(2.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(10.5))
                 .text_color(ink)
                 .child(icon(Icon::Star, px(10.0), ink))
@@ -1191,7 +1191,7 @@ fn file_tree_row(
             };
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(10.5))
                 .text_color(tint.unwrap_or_else(theme::danger))
@@ -1470,19 +1470,20 @@ pub(crate) fn tab_name(name: &str) -> (&str, &str) {
 }
 
 /// The name of a tab in `room` pixels: cut in its middle when it is long, so the type is always
-/// there, right after the cut. Measured once for each name.
+/// there, right after the cut. Measured once for each name in each typeface.
 fn tab_words(name: &str, room: f32, cx: &gpui::App) -> SharedString {
     use std::cell::RefCell;
     use std::collections::HashMap;
     thread_local! {
-        static CUT: RefCell<HashMap<(String, u32), SharedString>> = RefCell::default();
+        static CUT: RefCell<HashMap<(String, u32, &'static str), SharedString>> = RefCell::default();
     }
-    let asked = (name.to_owned(), room as u32);
+    let face = theme::ui_font();
+    let asked = (name.to_owned(), room as u32, face);
     if let Some(cut) = CUT.with_borrow(|cut| cut.get(&asked).cloned()) {
         return cut;
     }
     let system = cx.text_system();
-    let font = system.resolve_font(&gpui::font(theme::FONT_UI));
+    let font = system.resolve_font(&gpui::font(face));
     let wide = |c: char| {
         system
             .advance(font, px(12.5), c)

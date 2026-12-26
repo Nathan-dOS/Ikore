@@ -4,9 +4,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Element, ElementId, FocusHandle, FontWeight, GlobalElementId,
-    HighlightStyle, InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels, RenderOnce,
-    SharedString, StyledText, TextLayout, TextRun, TextStyle, Window, div, prelude::*, px,
+    App, Bounds, ClipboardItem, Element, ElementId, FocusHandle, GlobalElementId, HighlightStyle,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels, RenderOnce, SharedString,
+    StyledText, TextLayout, TextRun, TextStyle, Window, div, prelude::*, px,
 };
 use ikore_editor::{
     ChatContentPart, InlineKind, InlineMark, parse_chat_content, parse_markdown_marked,
@@ -150,12 +150,12 @@ impl CachedTextState {
                 for mark in self.marks.iter().filter(|mark| covers(&mark.range)) {
                     match mark.kind {
                         // Never lighter than what is around it, as in a heading.
-                        InlineKind::Strong if run.font.weight < FontWeight::SEMIBOLD => {
-                            run.font.weight = FontWeight::SEMIBOLD;
+                        InlineKind::Strong if run.font.weight < theme::strong() => {
+                            run.font.weight = theme::strong();
                         }
                         InlineKind::Strong => {}
                         InlineKind::Code => {
-                            run.font.family = theme::FONT_MONO.into();
+                            run.font.family = theme::code_font().into();
                             // Seen through, so it reads on a screen and on a sheet alike.
                             run.background_color =
                                 Some(gpui::Hsla::from(theme::text()).opacity(0.075));
@@ -516,7 +516,7 @@ impl RenderOnce for SelectableMessage {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .font_weight(theme::strong())
                                             .child(text_element(file_path)),
                                     )
                                     .child(
@@ -546,7 +546,7 @@ impl RenderOnce for SelectableMessage {
                             .child(
                                 div()
                                     .mt_2()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_xs()
                                     .child(text_element(content)),
                             )
@@ -843,16 +843,16 @@ mod tests {
                 .cloned()
                 .unwrap()
         };
-        assert_eq!(of(&runs, "cargo").font.family.as_ref(), theme::FONT_MONO);
-        assert_eq!(of(&runs, "now").font.weight, FontWeight::SEMIBOLD);
+        assert_eq!(of(&runs, "cargo").font.family.as_ref(), theme::code_font());
+        assert_eq!(of(&runs, "now").font.weight, gpui::FontWeight::SEMIBOLD);
         assert_eq!(of(&runs, "Run").font.weight, style.font_weight);
         let heading = gpui::TextStyle {
-            font_weight: FontWeight::BOLD,
+            font_weight: gpui::FontWeight::BOLD,
             ..gpui::TextStyle::default()
         };
         assert_eq!(
             of(&state.runs(&heading), "now").font.weight,
-            FontWeight::BOLD,
+            gpui::FontWeight::BOLD,
             "a strong word of a heading is not lighter than the heading"
         );
         let selected = CachedTextState::new(text.into(), marks, 6..14).runs(&style);
@@ -1592,9 +1592,9 @@ mod tests {
                         gpui::FontWeight::NORMAL
                     },
                     ..gpui::font(if mono {
-                        theme::FONT_MONO
+                        theme::code_font()
                     } else {
-                        theme::FONT_UI
+                        theme::ui_font()
                     })
                 };
                 ParagraphProbe {

@@ -94,7 +94,7 @@ fn runs(style: &TextStyle, length: usize, styles: &Styles, code: &[Range<usize>]
             .iter()
             .any(|code| code.start <= range.start && range.end <= code.end)
         {
-            run.font.family = theme::FONT_MONO.into();
+            run.font.family = theme::code_font().into();
         }
         out.push(run);
     };
@@ -191,8 +191,8 @@ mod tests {
             made.iter().map(|run| run.len).collect::<Vec<_>>(),
             [2, 3, 4, 11]
         );
-        assert_eq!(made[2].font.family, theme::FONT_MONO);
-        assert_ne!(made[1].font.family, theme::FONT_MONO);
+        assert_eq!(made[2].font.family, theme::code_font());
+        assert_ne!(made[1].font.family, theme::code_font());
         assert_eq!(made[1].font.weight, gpui::FontWeight::BOLD);
         assert_eq!(runs(&style, 0, &Vec::new(), &[]).len(), 0);
     }

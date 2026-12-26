@@ -221,7 +221,7 @@ fn card_header(
         .child(
             div()
                 .text_size(px(13.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title),
         )
         .when_some(count, |header, count| {
@@ -253,7 +253,7 @@ fn pill(label: impl Into<SharedString>) -> AnyElement {
 fn mono(text: impl Into<SharedString>) -> AnyElement {
     div()
         .min_w_0()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_xs()
         .child(text.into())
         .into_any_element()
@@ -356,7 +356,7 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
         .child(
             div()
                 .text_size(px(15.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(headline),
         )
         .when_some(brief.objective.clone(), |card, objective| {
@@ -1076,7 +1076,7 @@ fn criterion_row(criterion: &BriefCriterion) -> AnyElement {
                 .w(px(56.0))
                 .flex_shrink_0()
                 .text_size(px(13.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(SharedString::from(criterion.criterion_id.clone())),
         )
         .child(
@@ -1338,7 +1338,7 @@ fn unit_node(unit: &BriefUnit) -> AnyElement {
                 .child(
                     div()
                         .text_size(px(13.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(SharedString::from(unit.key.clone())),
                 ),
         )

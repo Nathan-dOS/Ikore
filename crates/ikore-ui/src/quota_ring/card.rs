@@ -292,7 +292,7 @@ pub(crate) fn card(
             div()
                 .flex_shrink_0()
                 .text_size(px(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(name(backend)),
         )
         .child(

@@ -378,7 +378,7 @@ fn stats(added: usize, removed: usize) -> AnyElement {
         .flex_shrink_0()
         .flex()
         .gap_1()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .child(
             div()
                 .text_color(theme::success())
@@ -656,7 +656,7 @@ fn diff_line(index: usize, line: &DiffLine, author: Option<&Author>) -> AnyEleme
         .items_center()
         .gap_1()
         .px_1()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_xs()
         .text_color(color)
         .when_some(background, |line, background| line.bg(background))

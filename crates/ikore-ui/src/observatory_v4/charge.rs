@@ -729,7 +729,7 @@ fn layers(layer: Option<Layer>, committed: &[u8]) -> AnyElement {
                 .child(*name)
                 .children(more.map(|more| {
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(more)
@@ -1324,7 +1324,7 @@ pub(crate) fn card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEl
             .children(title.map(|title| {
                 div()
                     .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(title)
             }))
             .children(lines)

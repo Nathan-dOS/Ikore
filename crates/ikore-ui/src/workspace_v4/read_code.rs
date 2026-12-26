@@ -323,14 +323,14 @@ fn code_row(
                 .gap(px(6.0))
                 .border_r_1()
                 .border_color(theme::border())
-                .font_family(theme::FONT_UI)
+                .font_family(theme::ui_font())
                 .text_size(px(11.5))
                 .when(first_of_run && !name.is_empty(), |cell| {
                     cell.child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(ink.unwrap_or_else(theme::text_subtle))
                             .child(name.to_owned()),
                     )
@@ -453,8 +453,8 @@ fn code_row(
                             .items_center()
                             .rounded(px(4.0))
                             .bg(*ink)
-                            .font_family(theme::FONT_UI)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(theme::ui_font())
+                            .font_weight(theme::strong())
                             .text_size(px(10.5))
                             .text_color(theme::surface())
                             .child(writer.clone()),
@@ -524,7 +524,7 @@ pub(crate) fn source(
         .flex_1()
         .min_h_0()
         .py(px(6.0))
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(12.5))
         .text_color(theme::text())
         .child(list)
@@ -710,7 +710,7 @@ fn diff_list(rows: Rc<Vec<DiffRowView>>, cx: &mut Context<AppModel>) -> AnyEleme
         .flex_1()
         .min_h_0()
         .py(px(6.0))
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(12.5))
         .text_color(theme::text())
         .child(list)
@@ -748,15 +748,15 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .border_t_1()
                 .border_b_1()
                 .border_color(theme::border())
-                .font_family(theme::FONT_UI)
+                .font_family(theme::ui_font())
                 .child(icon(glyph, px(14.0), ink))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(path.clone()))
+                .child(div().font_weight(theme::strong()).child(path.clone()))
                 .when(!note.starts_with("binary"), |head| {
                     head.child(
                         div()
                             .flex()
                             .gap(px(5.0))
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_size(px(11.5))
                             .child(
                                 div()
@@ -799,7 +799,7 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .flex()
                 .items_center()
                 .bg(theme::surface_raised())
-                .font_family(theme::FONT_UI)
+                .font_family(theme::ui_font())
                 .text_color(theme::text_subtle())
                 .text_size(px(12.0))
                 .cursor_pointer()
@@ -1154,7 +1154,7 @@ pub(crate) fn data_tree(
                                 .text_color(ink)
                                 // How many it holds is said, not written in the file.
                                 .when(branch, |words| {
-                                    words.font_family(theme::FONT_UI).text_size(px(11.5))
+                                    words.font_family(theme::ui_font()).text_size(px(11.5))
                                 })
                                 .child(row.preview.clone()),
                         )
@@ -1219,7 +1219,7 @@ pub(crate) fn data_tree(
         .border_color(theme::border())
         .map(|line| match shown {
             Some(path) => line
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.5))
                 .text_color(theme::text_muted())
                 .child(path),
@@ -1241,7 +1241,7 @@ pub(crate) fn data_tree(
                 .flex_1()
                 .min_h_0()
                 .py(px(4.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.5))
                 .child(list),
         )
@@ -1331,7 +1331,7 @@ pub(crate) fn table_view(
         .border_t_1()
         .border_b_1()
         .border_color(theme::border())
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::text_muted())
         .child(number(None, NUMBERS).child("#"))
         .children(table.head.iter().enumerate().map(|(column, name)| {
@@ -1495,7 +1495,7 @@ fn table_cell(cell: String, numeric: bool, width: f32, most: Option<f64>) -> Div
             .map(|(most, value)| (value / most).clamp(0.0, 1.0) as f32);
         return frame
             .justify_end()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_size(px(12.0))
             .children(bar.map(|part| {
                 div()
@@ -1594,8 +1594,7 @@ fn log_line(
         _ => theme::text(),
     };
     let when = (time > 0.0).then(|| part(&parts.time, Some(time), theme::text_muted()));
-    let serious =
-        part(&parts.level, Some(58.0), level_ink(level)).font_weight(FontWeight::SEMIBOLD);
+    let serious = part(&parts.level, Some(58.0), level_ink(level)).font_weight(theme::strong());
     let who = (target > 0.0).then(|| {
         let ink = if quiet {
             theme::text_subtle()
@@ -1721,7 +1720,7 @@ pub(crate) fn log(
             .child(words)
             .child(
                 div()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .text_color(if on {
                         theme::accent()
@@ -1776,7 +1775,7 @@ pub(crate) fn log(
                 .flex_1()
                 .min_h_0()
                 .py(px(4.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.0))
                 .child(list),
         )

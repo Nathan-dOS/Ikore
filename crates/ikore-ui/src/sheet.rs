@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AnyElement, Div, FontWeight, Rgba, SharedString, Stateful, Styled, div,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    AnimationExt, AnyElement, Div, Rgba, SharedString, Stateful, Styled, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 
 use crate::theme;
@@ -72,7 +72,7 @@ pub(crate) fn head(title: impl Into<SharedString>) -> Div {
                 .min_w_0()
                 .truncate()
                 .text_size(px(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child(title.into()),
         )

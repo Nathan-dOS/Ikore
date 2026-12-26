@@ -394,7 +394,7 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                             .truncate()
                             .text_size(px(12.5))
                             .line_height(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(lane.name.clone()),
                     )
@@ -653,7 +653,7 @@ fn top_bar(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                         .items_center()
                         .gap(px(8.0))
                         .text_size(px(12.5))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(run.label()))
+                        .child(div().font_weight(theme::strong()).child(run.label()))
                         .child(div().text_color(theme::text_muted()).child(place)),
                 );
         }
@@ -728,7 +728,7 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     line = line.child(
                         div()
                             .flex_shrink_0()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::danger())
                             .child(format!(
                                 "{} failed in {} of the last {}",
@@ -963,7 +963,7 @@ fn time_box(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> An
         .child(
             div()
                 .px(px(7.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
                 .child(between(goal.from as Ms, goal.to as Ms, now)),
@@ -1142,7 +1142,7 @@ fn replay_bar(
                             .flex()
                             .justify_end()
                             .gap(px(6.0))
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_size(px(11.0))
                             .text_color(theme::text_muted())
                             .child(div().text_color(theme::text()).child(time.0))
@@ -1296,7 +1296,7 @@ fn moment_preview(
         .text_size(px(12.0))
         .child(
             div()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_muted())
                 .child(format!(
@@ -1628,7 +1628,7 @@ fn tip_at(
                     div()
                         .flex_shrink_0()
                         .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title),
                 )
                 .when_some(aside, |row, aside| {
@@ -1895,7 +1895,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(when(pulse.start, now)),

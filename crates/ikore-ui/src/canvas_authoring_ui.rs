@@ -616,7 +616,7 @@ pub(crate) fn render_canvas_authoring_card(
             .child(
                 div()
                     .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(format!("Canvas · {}", state_label(row.state))),
             )
             .child(div().text_sm().child(row.title.clone()))

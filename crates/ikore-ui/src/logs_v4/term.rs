@@ -136,7 +136,7 @@ pub(crate) fn view(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .size_full()
             .bg(rgb(GROUND))
             .text_color(rgb(INK))
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::terminal_font())
             .text_size(px(12.5))
             .line_height(px(LINE))
     };

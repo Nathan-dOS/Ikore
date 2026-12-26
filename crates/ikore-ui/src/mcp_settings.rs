@@ -480,7 +480,7 @@ fn server_card(
                         .child(
                             div()
                                 .text_sm()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .child(tool.name.clone()),
                         )
                         .child(
@@ -536,7 +536,7 @@ fn server_card(
                 .gap_2()
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(server.name.clone()),
                 )
                 .child(badge(
@@ -587,7 +587,7 @@ fn server_card(
         .child(
             div()
                 .text_xs()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_color(theme::text_muted())
                 .truncate()
                 .child(format!("{} {}", server.command, join_args(&server.args))),
@@ -612,14 +612,19 @@ fn form_body(form: &McpForm, busy: bool, cx: &mut Context<AppModel>) -> AnyEleme
             .flex()
             .items_center()
             .gap_2()
-            .child(div().text_sm().font_family(theme::FONT_MONO).child(format!(
-                "{name} = {}",
-                if value.is_some() {
-                    "•••• (new)"
-                } else {
-                    "•••• (stored)"
-                }
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .font_family(theme::code_font())
+                    .child(format!(
+                        "{name} = {}",
+                        if value.is_some() {
+                            "•••• (new)"
+                        } else {
+                            "•••• (stored)"
+                        }
+                    )),
+            )
             .child(button(
                 format!("mcp-remove-variable:{name}"),
                 "Remove",

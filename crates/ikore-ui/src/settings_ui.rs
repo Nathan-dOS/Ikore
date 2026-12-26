@@ -291,7 +291,7 @@ pub(crate) fn line_about(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(theme::text_muted())
                         .child(about)
@@ -641,7 +641,7 @@ pub(crate) fn keycaps(keys: &str) -> AnyElement {
                 .border_1()
                 .border_color(theme::border_strong())
                 .bg(theme::surface_raised())
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .child(name)
         }))
@@ -669,7 +669,7 @@ pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
 /// A monospace value on the right of a row.
 pub(crate) fn readout(text: impl Into<SharedString>) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(12.0))
         .text_color(theme::text_muted())
         .child(text.into())

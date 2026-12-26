@@ -76,7 +76,7 @@ pub(crate) fn primary(
         .rounded(px(6.0))
         .bg(theme::accent())
         .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::on_accent())
         .cursor_pointer()
         .hover(|b| b.bg(theme::accent_hover()))
@@ -450,7 +450,7 @@ fn symbol_menu(doc: &files::Doc, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(div().flex_1())
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(10.5))
                         .text_color(theme::text_subtle())
                         .child(line.to_string()),
@@ -507,7 +507,7 @@ fn words(
                 .text_size(px(12.5))
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(strong_ink)
                         .child(strong.into()),
                 )

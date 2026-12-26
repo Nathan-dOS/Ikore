@@ -3111,7 +3111,9 @@ dependencies = [
  "image",
  "raw-window-handle",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
+ "ttf-parser 0.25.1",
  "uuid",
 ]
 

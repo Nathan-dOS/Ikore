@@ -253,7 +253,7 @@ pub(crate) fn rows(values: Vec<(String, f32, String)>, ink: Rgba) -> Div {
                         .min_w(px(44.0))
                         .flex_shrink_0()
                         .text_right()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_muted())
                         .child(words),

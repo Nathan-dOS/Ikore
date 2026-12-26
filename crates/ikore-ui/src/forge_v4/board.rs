@@ -4,8 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, FontWeight, Render, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, DragMoveEvent, Render, SharedString, Window, div, prelude::*, px,
 };
 use ikore_core::persistence_service::ForgeReading;
 
@@ -48,8 +47,8 @@ impl Render for CardDrag {
             .bg(theme::surface_raised())
             .shadow(theme::floating_shadow())
             .text_size(px(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .font_family(theme::FONT_UI)
+            .font_weight(theme::strong())
+            .font_family(theme::ui_font())
             .text_color(theme::text())
             .opacity(0.96)
             .child(self.title.clone())
@@ -247,7 +246,7 @@ fn head(model: &AppModel, each: Column, number: usize, cx: &mut Context<AppModel
         .child(
             div()
                 .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(each.words()),
         )
         .child(
@@ -475,7 +474,7 @@ fn card_view(
                         .min_w_0()
                         .text_size(px(13.0))
                         .line_height(px(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(card.title.clone()),
                 )
                 .when(live, |line| line.child(live_dot(beat))),
@@ -669,13 +668,13 @@ impl Render for CardTip {
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .text_color(theme::text())
             .child(
                 div()
                     .text_size(px(13.5))
                     .line_height(px(18.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(self.title.clone()),
             )
             .children(self.health.map(health_words))

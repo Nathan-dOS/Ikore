@@ -162,7 +162,7 @@ fn head(place: String, title: String, meta: Vec<AnyElement>, actions: Vec<AnyEle
             div()
                 .text_size(px(16.0))
                 .line_height(px(21.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title),
         )
         .child(
@@ -566,7 +566,7 @@ fn run_sections(
 fn time_words(text: String) -> Div {
     div()
         .flex_shrink_0()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
         .child(text)

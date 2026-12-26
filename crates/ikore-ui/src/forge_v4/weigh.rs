@@ -103,7 +103,7 @@ pub(crate) fn assessment(
                         .debug_selector(|| "forge-ice".into())
                         .text_size(px(26.0))
                         .line_height(px(30.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(ice_words(ice(found))),
                 )
                 .child(
@@ -592,7 +592,7 @@ fn conflicts(
                         .child(icon(glyph, px(14.0), ink))
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(ink)
                                 .child(words),
                         )
@@ -626,9 +626,9 @@ pub(crate) fn rule_line(read: &CreationReading, rule: &str, tone: gpui::Rgba) ->
             div()
                 .flex_shrink_0()
                 .pt(px(1.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(tone)
                 .child(rule.to_owned()),
         )
@@ -1649,7 +1649,7 @@ pub(crate) fn wave(model: &AppModel, read: &CreationReading, cx: &mut Context<Ap
                         .child(
                             div()
                                 .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .child(column.words()),
                         )
                         .child(mono(if column == Column::Now {

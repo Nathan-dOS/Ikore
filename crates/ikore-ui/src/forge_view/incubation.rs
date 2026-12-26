@@ -54,7 +54,7 @@ pub(super) fn incubation_main(
                     div()
                         .min_w_0()
                         .text_base()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(f.title.clone()),
                 )
                 .child(
@@ -78,7 +78,7 @@ pub(super) fn incubation_main(
             .flex_wrap()
             .items_center()
             .gap_1()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_xs()
             .text_color(theme::text_subtle())
             .child("Sources:");
@@ -309,7 +309,7 @@ fn collapsible_spec_section(
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(title.into()),
                     ),
@@ -385,7 +385,7 @@ pub(super) fn incubation_aside(
         .child(
             div()
                 .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child("Specification"),
         )
         .child(
@@ -393,7 +393,7 @@ pub(super) fn incubation_aside(
                 .flex()
                 .items_center()
                 .gap_1()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .child(
                     div()
@@ -459,14 +459,14 @@ pub(super) fn incubation_aside(
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text_muted())
                         .child("Readiness"),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_color(if met_count == 4 {
                             theme::success()
                         } else {
@@ -635,7 +635,7 @@ pub(super) fn incubation_aside(
                         .gap_1()
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(theme::text_subtle())
                                 .child(format!(
@@ -704,7 +704,7 @@ pub(super) fn incubation_aside(
         Some(
             div()
                 .text_xs()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_color(theme::text_subtle())
                 .child(format!("{} tasks", f.brief.tasks.len()))
                 .into_any_element(),
@@ -739,7 +739,7 @@ pub(super) fn incubation_aside(
                                         .flex_1()
                                         .min_w_0()
                                         .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(theme::strong())
                                         .child(t.title.clone()),
                                 )
                                 .child(
@@ -768,7 +768,7 @@ pub(super) fn incubation_aside(
                 for s in &f.brief.sources {
                     sec = sec.child(
                         div()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_xs()
                             .text_color(theme::text_muted())
                             .child(s.relative_path.as_str().to_owned()),
@@ -905,7 +905,7 @@ pub(super) fn feature_question_card(
         .child(
             div()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child("Open question"),
         );

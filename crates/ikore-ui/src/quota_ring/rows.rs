@@ -95,7 +95,7 @@ fn row(
             bar.words()
         };
         head = head
-            .child(figure(bar, words, stale, 15.0, 14.0).font_weight(gpui::FontWeight::SEMIBOLD))
+            .child(figure(bar, words, stale, 15.0, 14.0).font_weight(theme::strong()))
             .child(muted(bar.name.clone()))
             .child(div().flex_1().min_w_0());
         if let Some(reset) = bar.resets_at {

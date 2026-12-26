@@ -173,7 +173,7 @@ fn head(
                         .min_w_0()
                         .text_size(px(16.0))
                         .line_height(gpui::relative(1.3))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .line_clamp(5)
                         .child(title),
                 ),
@@ -211,7 +211,7 @@ fn section(title: impl Into<SharedString>, aside: Vec<AnyElement>) -> gpui::Div 
                 .items_center()
                 .gap(px(6.0))
                 .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(title.clone())
                 .children(aside),
@@ -220,7 +220,7 @@ fn section(title: impl Into<SharedString>, aside: Vec<AnyElement>) -> gpui::Div 
 
 fn number(count: usize) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
@@ -273,7 +273,7 @@ fn words(text: impl Into<SharedString>) -> AnyElement {
 
 fn mono(text: impl Into<SharedString>) -> gpui::Div {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(12.0))
         .child(text.into())
 }
@@ -372,7 +372,7 @@ fn entry(
                 .flex_shrink_0()
                 .max_w(px(120.0))
                 .truncate()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
                 .child(line.end),
@@ -751,7 +751,7 @@ fn reading_section(
                         .w(px(numbers))
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(theme::text_subtle())
                         .child(format!("{}.", place + 1))
@@ -789,7 +789,7 @@ fn reading_section(
         title,
         vec![
             div()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
@@ -828,8 +828,8 @@ fn coverage(
         Some(part) => line
             .child(
                 div()
-                    .font_family(theme::FONT_MONO)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family(theme::code_font())
+                    .font_weight(theme::strong())
                     .text_size(px(22.0))
                     .line_height(px(28.0))
                     .child(part.clone()),
@@ -966,7 +966,7 @@ fn region_row(galaxy: &Galaxy, top: usize, cx: &mut Context<AppModel>) -> AnyEle
                 )
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(theme::text_muted())
                         .child(part.map_or_else(|| "–".to_owned(), percent)),
@@ -1410,7 +1410,7 @@ fn line_word(kind: &str, out: bool) -> AnyElement {
     div()
         .w(px(76.0))
         .flex_shrink_0()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
         .child(if out {
@@ -1783,7 +1783,7 @@ fn coordinates(
                     theme::border()
                 })
                 .bg(theme::bg())
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.5))
                 .line_height(gpui::relative(1.6))
                 .children(rows)

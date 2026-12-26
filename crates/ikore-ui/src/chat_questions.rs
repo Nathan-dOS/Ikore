@@ -327,7 +327,7 @@ impl gpui::Render for QuestionPreview {
             .border_1()
             .border_color(theme::border())
             .bg(theme::surface_raised())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .text_xs()
             .text_color(theme::text())
             .flex()

@@ -23,6 +23,9 @@ param(
     [string]$Workspace = '',
     # Rests the pointer on this pixel of the capture (`x,y`) before it is taken, for cards and tooltips.
     [string]$PointerAt = '',
+    # Writes the scenario with the typefaces of a profile, such as `compact` (4G).
+    [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
+    [string]$Fonts = '',
     [ValidateRange(5, 120)]
     [int]$TimeoutSeconds = 25
 )
@@ -231,7 +234,7 @@ $envKeys = @(
     'IKORE_VISUAL_QA_SCENARIO', 'IKORE_VISUAL_QA_THEME',
     'IKORE_VISUAL_QA_REDUCED_MOTION', 'IKORE_VISUAL_QA_WINDOW_SIZE',
     'IKORE_VISUAL_QA_READY_FILE', 'IKORE_VISUAL_QA_EXIT_AFTER_MS',
-    'IKORE_VISUAL_QA_WORKSPACE'
+    'IKORE_VISUAL_QA_WORKSPACE', 'IKORE_VISUAL_QA_FONTS'
 )
 $savedEnv = @{}
 foreach ($k in $envKeys) {
@@ -248,7 +251,7 @@ try {
                 $dataDir = Join-Path $runtimeRoot $runId
                 New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
                 $readyFile = Join-Path $dataDir 'ready.json'
-                $pngName = "{0}-{1}-{2}.png" -f $scenario, $winSize, $quad.Name
+                $pngName = "{0}{3}-{1}-{2}.png" -f $scenario, $winSize, $quad.Name, $(if ($Fonts) { "-$Fonts" })
                 $pngPath = Join-Path $resolvedOutputDir $pngName
                 Remove-Item -LiteralPath $pngPath -Force -ErrorAction SilentlyContinue
 
@@ -262,6 +265,7 @@ try {
                     $env:IKORE_VISUAL_QA_WINDOW_SIZE = $winSize
                     $env:IKORE_VISUAL_QA_READY_FILE = $readyFile
                     $env:IKORE_VISUAL_QA_WORKSPACE = $Workspace
+                    $env:IKORE_VISUAL_QA_FONTS = $Fonts
                     $env:IKORE_VISUAL_QA_EXIT_AFTER_MS = (($TimeoutSeconds + 5) * 1000).ToString()
 
                     $proc = Start-Process -FilePath $resolvedBinary -PassThru -WindowStyle Normal
@@ -284,6 +288,12 @@ try {
                     }
                     if ($null -eq $readyPayload) {
                         throw "Timed out waiting for GPUI ready handshake for $pngName"
+                    }
+                    # A binary from before the typefaces says nothing of them, and draws the v4.
+                    $drawnFonts = if ($readyPayload.PSObject.Properties['fonts']) { $readyPayload.fonts } else { 'v4' }
+                    $wantedFonts = if ($Fonts) { $Fonts } else { 'v4' }
+                    if ($drawnFonts -ne $wantedFonts) {
+                        throw "$pngName was drawn with the typefaces of $drawnFonts, not $wantedFonts"
                     }
                     # Allow one extra compositor flush after GPUI settles.
                     Start-Sleep -Milliseconds 220
@@ -308,6 +318,7 @@ try {
                         quadrant        = $quad.Name
                         theme           = $quad.Theme
                         reducedMotion   = ($quad.Reduced -eq '1')
+                        fonts           = $drawnFonts
                         capturedWidth   = $dims[0]
                         capturedHeight  = $dims[1]
                         distinctSamples = $dims[2]

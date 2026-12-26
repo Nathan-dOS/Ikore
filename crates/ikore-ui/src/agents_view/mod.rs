@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, KeyDownEvent, Rgba, SharedString, deferred, div,
-    prelude::*, px, uniform_list,
+    AnyElement, Context, IntoElement, KeyDownEvent, Rgba, SharedString, deferred, div, prelude::*,
+    px, uniform_list,
 };
 use ikore_core::persistence_service::{
     CLI_VALIDATION_FAILED, CLI_VERSION_UNVALIDATED, CliFallbackCheckpoint, CliFallbackDecision,
@@ -285,7 +285,7 @@ fn archived_panel(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("Archived · {count}")),
                 )
                 .child(icon_action(
@@ -633,7 +633,7 @@ pub(crate) fn cli_model_picker_panel(
                     div()
                         .w_full()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().font_weight(theme::strong()).child(title))
                         .child(
                             div()
                                 .text_xs()
@@ -786,7 +786,7 @@ pub(crate) fn cli_model_picker_panel(
                                                                     .min_w_0()
                                                                     .flex_1()
                                                                     .font_weight(
-                                                                        FontWeight::SEMIBOLD,
+                                                                        theme::strong(),
                                                                     )
                                                                     .child(entry.display_name),
                                                             )
@@ -1155,7 +1155,7 @@ pub(crate) fn fallback_panel(
                 .flex_1()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(tone)
                         .child(title),
                 )

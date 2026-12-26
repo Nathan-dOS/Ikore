@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, FontWeight, KeyDownEvent, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Context, KeyDownEvent, Window, canvas, div, prelude::*, px};
 
 use super::{GROWS, Hover, REVEALS, SHRINKS};
 use crate::app_model::AppModel;
@@ -169,7 +169,7 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
                 div()
                     .truncate()
                     .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(title),
             )
             .child(div().text_color(theme::text_muted()).child(body))

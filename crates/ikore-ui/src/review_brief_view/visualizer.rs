@@ -29,7 +29,7 @@ pub(crate) fn visualizer_card(visualization: &CheckpointVisualization) -> AnyEle
                     .debug_selector(|| "brief-visualizer-headline".into())
                     .min_w_0()
                     .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(SharedString::from(note.headline.clone())),
             )
             .children(note.notes.iter().enumerate().map(|(index, line)| {

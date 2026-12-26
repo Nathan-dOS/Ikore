@@ -132,7 +132,7 @@ fn connection_card(
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(cli.backend.label()),
                 )
                 .child(div().text_xs().text_color(color).child(status)),

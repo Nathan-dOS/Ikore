@@ -42,7 +42,7 @@ pub(crate) fn chat_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEle
                     .child(
                         div()
                             .text_size(px(18.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child("Open a project to chat"),
                     )
                     .child(
@@ -156,7 +156,7 @@ fn start(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     div()
                         .mt(px(6.0))
                         .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Ask anything about your projects"),
                 )
                 // Full width, so the wrapped lines are measured where they are painted.
@@ -292,7 +292,7 @@ fn away(model: &AppModel, id: &str, cx: &mut Context<AppModel>) -> AnyElement {
                 .max_w(px(460.0))
                 .text_center()
                 .text_size(px(13.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(format!("\u{201c}{title}\u{201d} is in the floating chat")),
         )
         .child(
@@ -468,7 +468,7 @@ fn reading(model: &AppModel, id: &str, cx: &mut Context<AppModel>) -> AnyElement
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_size(px(16.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title),
                 )
                 .child(
@@ -864,7 +864,7 @@ fn render_message_with_canvas(
                             .text_color(theme::text_muted())
                             .child(
                                 div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::text())
                                     .child("Companion"),
                             )
@@ -1252,7 +1252,7 @@ pub(crate) fn render_tool_call(tool: ChatToolCall) -> impl IntoElement {
         .child(
             div()
                 .mt_1()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .child(arguments),
         )

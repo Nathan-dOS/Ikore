@@ -202,7 +202,7 @@ fn bar(
                         .truncate()
                         .text_size(px(13.5))
                         .line_height(px(18.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title(model)),
                 )
                 .child(
@@ -296,7 +296,7 @@ fn knot(index: usize, done: bool, here: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(10.5));
     if done {
         return node
@@ -384,7 +384,7 @@ pub(crate) fn heading(name: impl Into<SharedString>, lead: impl Into<SharedStrin
             div()
                 .text_size(px(18.0))
                 .line_height(px(24.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(name.into()),
         )
         .child(note(lead))
@@ -816,7 +816,7 @@ pub(crate) fn pause_bar(
                     .items_center()
                     .gap(px(9.0))
                     .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(icon(glyph, px(15.0), tone))
                     .child(what),
             )

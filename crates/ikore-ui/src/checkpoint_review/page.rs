@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnimationExt, AnyElement, Context, Div, FontWeight, KeyDownEvent, Rgba, SharedString, Window,
-    div, list, prelude::*, px,
+    AnimationExt, AnyElement, Context, Div, KeyDownEvent, Rgba, SharedString, Window, div, list,
+    prelude::*, px,
 };
 use ikore_contracts::component_tree::{ComponentTreeV1, ComponentV1};
 use ikore_core::mediated_writes::Author;
@@ -252,7 +252,7 @@ fn top_line(
         .child(
             div()
                 .flex_shrink_0()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child("Review"),
         )
@@ -333,7 +333,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                     div()
                         .text_size(px(15.5))
                         .line_height(px(21.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(words::title(item)),
                 )
@@ -433,7 +433,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_size(px(11.5))
                                     .text_color(theme::text_muted())
                                     .child(note_place(note)),
@@ -509,7 +509,7 @@ fn files(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
             let count = |text: String, color| {
                 div()
                     .flex_shrink_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .text_color(color)
                     .child(text)
@@ -683,7 +683,7 @@ fn message(mark: Icon, color: Rgba, title: &'static str, detail: SharedString) -
         .child(
             div()
                 .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child(title),
         )
@@ -786,7 +786,7 @@ fn file_header(file: &FileDiff) -> Div {
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.0))
                 .text_color(theme::text())
                 .child(file.path.clone()),
@@ -918,7 +918,7 @@ fn code(
         .w_full()
         .min_h(px(LINE_HEIGHT))
         .flex()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(12.0))
         .line_height(px(LINE_HEIGHT))
         .when_some(ground, |row, ground| row.bg(ground))
@@ -942,7 +942,7 @@ fn code(
                             .min_w_0()
                             .pl(px(8.0))
                             .truncate()
-                            .font_family(theme::FONT_UI)
+                            .font_family(theme::ui_font())
                             .text_size(px(11.5))
                             .text_color(theme::mix(author_color(who), theme::text_muted(), 0.6))
                             .child(author_name(who)),
@@ -1016,7 +1016,7 @@ fn under_line() -> Div {
         .pl(px(3.0 + NAME_WIDTH + NUMBER_WIDTH))
         .pr(px(18.0))
         .py(px(7.0))
-        .font_family(theme::FONT_UI)
+        .font_family(theme::ui_font())
 }
 
 fn note_row(

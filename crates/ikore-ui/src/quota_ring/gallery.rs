@@ -2,7 +2,7 @@
 //! For the captures only. All numbers are invented.
 
 use chrono::{Duration, Utc};
-use gpui::{AnyElement, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, div, prelude::*, px};
 use ikore_core::quota::{
     BackendQuota, CredentialDisclosure, Projection, QuotaOverview, QuotaSnapshot, QuotaSource,
     QuotaState, QuotaWindow, UnavailableReason,
@@ -296,7 +296,7 @@ pub(crate) fn sheet() -> AnyElement {
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .child(name),
                         )
                         .child(

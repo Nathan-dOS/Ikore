@@ -4,9 +4,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, SharedString, Window, canvas, div, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    AnyElement, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    SharedString, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use ikore_core::sky_survey::{NoteChange, SurveySource};
 use ikore_core::sky_ui::SkyStarState;
@@ -393,7 +392,7 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                                 div()
                                     .max_w(px(180.0))
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::accent())
                                     .child(branch),
                             )
@@ -627,7 +626,7 @@ fn counts(model: &AppModel) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(12.0))
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.5))
         .text_color(night::text_code())
         .whitespace_nowrap()
@@ -703,7 +702,7 @@ fn zoom_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             div()
                 .w(px(50.0))
                 .text_center()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(night::text_code())
                 .child(label),
@@ -747,7 +746,7 @@ fn code_line(text: impl Into<SharedString>) -> AnyElement {
     div()
         .mt(px(5.0))
         .truncate()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(night::text_code())
         .child(text.into())
@@ -955,7 +954,7 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
                     .mb(px(2.0))
                     .text_size(px(14.0))
                     .line_height(gpui::relative(1.3))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(title)
             }))
             .children(card.lines)
@@ -1119,7 +1118,7 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     .child(
                         div()
                             .text_size(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(title),
                     )
                     .child(
@@ -1232,9 +1231,7 @@ fn crumb(
                 .truncate()
                 .map(|words| {
                     if last {
-                        words
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
+                        words.font_weight(theme::strong()).text_color(theme::text())
                     } else {
                         words
                             .text_color(theme::text_muted())
@@ -1392,7 +1389,7 @@ fn found(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .text_color(theme::text_subtle())
                     .child(about),

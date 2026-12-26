@@ -863,7 +863,7 @@ fn banner(model: &AppModel, read: &CreationReading, cx: &mut Context<AppModel>) 
                         .items_center()
                         .gap(px(9.0))
                         .text_size(px(13.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(icon(Icon::TriangleAlert, px(15.0), theme::danger()))
                         .child(format!("One task breaks {rule}")),
                 )

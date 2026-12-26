@@ -41,7 +41,7 @@ fn kind_tab(
         })
         .text_xs()
         .font_weight(if active {
-            gpui::FontWeight::SEMIBOLD
+            theme::strong()
         } else {
             gpui::FontWeight::MEDIUM
         })
@@ -477,7 +477,7 @@ pub(super) fn backlog_body(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(if can_select || selected {
                                         theme::text()
                                     } else {
@@ -764,7 +764,7 @@ pub(super) fn backlog_body(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                         .child(
                             div()
                                 .text_xs()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_color(theme::text_subtle())
                                 .child("path:"),
                         )
@@ -844,7 +844,7 @@ pub(super) fn backlog_body(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                         .child(
                             div()
                                 .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .child("Compose pulsation"),
                         )
                         .child(widgets::info_tip(
@@ -855,7 +855,7 @@ pub(super) fn backlog_body(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                 .child(
                     div()
                         .text_xs()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_color(if staged_tasks.is_empty() {
                             theme::text_subtle()
                         } else {

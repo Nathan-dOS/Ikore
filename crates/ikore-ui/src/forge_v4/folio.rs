@@ -376,7 +376,7 @@ pub(crate) fn sheet(
                         .child(div().flex_1())
                         .children(section.number.map(|number| {
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_size(px(11.0))
                                 .text_color(theme::text_subtle())
                                 .child(number.to_string())
@@ -416,7 +416,7 @@ pub(crate) fn sheet(
                         .pb(px(12.0))
                         .text_size(px(14.0))
                         .line_height(px(19.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("The sheet"),
                 )
                 .children(rows),
@@ -511,7 +511,7 @@ pub(crate) fn whole(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -
                 .pb(px(5.0))
                 .text_size(px(18.0))
                 .line_height(px(24.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(super::journey::title(model)),
         )
         .child(

@@ -132,7 +132,7 @@ pub(crate) fn notices(
                                 _ => String::new(),
                             };
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_size(px(11.5))
                                 .child(format!("{place}{}", problem.message))
                         }))
@@ -408,7 +408,7 @@ pub(crate) fn dialog_title(
         .child(
             div()
                 .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text())
                 .child(title.into()),
         )
@@ -451,7 +451,7 @@ fn reformat_dialog(
                     .border_1()
                     .border_color(theme::border())
                     .bg(theme::bg())
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .line_height(px(16.0))
                     .text_color(theme::text())
@@ -637,13 +637,13 @@ fn staged_editor(staged: &StagedEditApproveState, cx: &mut Context<AppModel>) ->
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .child(staged.editor.clone())
                         .when_some(staged.error.clone(), |body, error| {
                             body.child(
                                 div()
                                     .debug_selector(|| "pipelines-q58-error".into())
-                                    .font_family(theme::FONT_UI)
+                                    .font_family(theme::ui_font())
                                     .text_size(px(12.0))
                                     .text_color(theme::danger())
                                     .child(error),

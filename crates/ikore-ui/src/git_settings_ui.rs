@@ -1014,7 +1014,7 @@ fn status_line_row(label: &'static str, value: impl Into<SharedString>, warn: bo
         .child(
             div()
                 .min_w_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .text_color(if warn {
                     theme::warning()
@@ -1324,7 +1324,7 @@ fn render_preview_body(
                             )
                             .child(
                                 div()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_xs()
                                     .text_color(theme::text_muted())
                                     .child(format!("{} · {meta}", entry.pulsation_id)),
@@ -1419,7 +1419,7 @@ fn render_preview_body(
                         .child(div().text_xs().text_color(theme::text()).child(header))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(theme::text_muted())
                                 .child(format!(
@@ -1477,7 +1477,7 @@ fn render_preview_body(
         for op in state.operations.iter().take(5) {
             ops_col = ops_col.child(
                 div()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_xs()
                     .text_color(theme::text_muted())
                     .child(format!(

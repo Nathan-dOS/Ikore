@@ -72,7 +72,7 @@ fn title(text: impl Into<String>, about: Vec<String>, side: Option<String>) -> A
                 .children(side.map(|side| {
                     div()
                         .ml(px(4.0))
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.0))
                         .text_color(theme::text_subtle())
                         .child(side)
@@ -108,7 +108,7 @@ fn subtitle(text: impl Into<String>) -> AnyElement {
         .border_color(theme::border())
         .text_size(px(19.0))
         .line_height(px(25.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .child(text.into())
         .into_any_element()
 }
@@ -268,7 +268,7 @@ pub(crate) fn openapi(
                     .justify_center()
                     .rounded(px(5.0))
                     .bg(theme::mix(ink, theme::surface(), 0.16))
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::pill_ink(ink))
@@ -277,7 +277,7 @@ pub(crate) fn openapi(
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(12.5))
                     .child(with_parts(endpoint.path)),
             )
@@ -293,7 +293,7 @@ pub(crate) fn openapi(
             .children(name.map(|name| {
                 div()
                     .flex_shrink_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.5))
                     .text_color(theme::text_subtle())
                     .child(name)
@@ -350,7 +350,7 @@ fn operation(operation: &Value) -> AnyElement {
             .pt(px(10.0))
             .pb(px(3.0))
             .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(theme::strong())
             .text_color(theme::text_muted())
             .child(words)
             .into_any_element()
@@ -419,7 +419,7 @@ fn operation(operation: &Value) -> AnyElement {
                         .text_size(px(12.0))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(ink)
                                 .child(status.clone()),
@@ -472,7 +472,7 @@ fn property_line(name: &str, kind: &str, what: &str, needed: bool, depth: usize)
                 .w(px(180.0))
                 .flex_shrink_0()
                 .truncate()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_color(theme::running())
                 .child(name.to_owned()),
         )
@@ -481,7 +481,7 @@ fn property_line(name: &str, kind: &str, what: &str, needed: bool, depth: usize)
                 .w(px(90.0))
                 .flex_shrink_0()
                 .truncate()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_color(theme::amber())
                 .child(kind.to_owned()),
         )
@@ -770,9 +770,9 @@ pub(crate) fn drawing(
                         () => 12.0,
                     } * scale)
                         .max(4.0));
-                    let mut font = gpui::font(theme::FONT_UI);
+                    let mut font = gpui::font(theme::ui_font());
                     if name && count > 1 {
-                        font.weight = FontWeight::SEMIBOLD;
+                        font.weight = theme::strong();
                     }
                     let shaped = window.text_system().shape_line(
                         SharedString::from(words.to_owned()),
@@ -875,7 +875,7 @@ pub(crate) fn env(
                 div()
                     .px(px(12.0))
                     .py(px(4.0))
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(12.0))
                     .text_color(theme::text_subtle())
                     .child(text.clone())
@@ -907,7 +907,7 @@ pub(crate) fn env(
                         .gap(px(12.0))
                         .border_b_1()
                         .border_color(theme::border())
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.5))
                         .child(
                             div()
@@ -937,7 +937,7 @@ pub(crate) fn env(
                                     if shown { "Hide" } else { "Show" },
                                     false,
                                 )
-                                .font_family(theme::FONT_UI)
+                                .font_family(theme::ui_font())
                                 .on_click(cx.listener(
                                     move |model, _, _, cx| {
                                         if !model.workspace_v4.revealed.remove(&at) {
@@ -977,7 +977,7 @@ fn cell_mark(side: &str, count: &str, ink: Rgba) -> Div {
         .flex_shrink_0()
         .text_right()
         .whitespace_nowrap()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.5))
         .line_height(px(18.0))
         .text_color(ink)
@@ -1100,7 +1100,7 @@ pub(crate) fn notebook(
                                 .flex_1()
                                 .min_w_0()
                                 .px(px(14.0))
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_size(px(12.0))
                                 .line_height(px(18.0))
                                 .text_color(theme::text_muted())
@@ -1145,7 +1145,7 @@ pub(crate) fn html(
                 .child(
                     div()
                         .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("HTML page"),
                 )
                 .child(
@@ -1616,7 +1616,7 @@ pub(crate) fn zip(
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(12.0))
                     .text_color(theme::text_muted())
                     .child(files::size_words(entry.size)),
@@ -1639,7 +1639,7 @@ pub(crate) fn zip(
                 Some(image) => picture_within(&model.workspace_v4.pictures, image, pixels, 560.0)
                     .into_any_element(),
                 None if !bytes.iter().take(4_000).any(|&b| b == 0) => div()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.5))
                     .text_color(theme::text_muted())
                     .children(
@@ -1672,7 +1672,7 @@ pub(crate) fn zip(
                 .gap(px(6.0))
                 .border_b_1()
                 .border_color(theme::border())
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                .child(div().font_weight(theme::strong()).child(format!(
                     "{} {}",
                     files,
                     if files == 1 { "file" } else { "files" }
@@ -1802,12 +1802,12 @@ pub(crate) fn card_because(
                 .child(
                     div()
                         .text_size(px(18.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(key.name().to_owned()),
                 )
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(theme::text_muted())
                         .child(key.path.clone()),

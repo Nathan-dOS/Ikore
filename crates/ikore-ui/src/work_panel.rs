@@ -807,7 +807,7 @@ fn result_row(index: usize, matched: &SearchMatch, cx: &mut Context<AppModel>) -
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .text_color(theme::text_muted())
                 .child(matched.line_text.trim().to_string()),

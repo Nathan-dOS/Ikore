@@ -171,7 +171,7 @@ fn changes_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
                 .child(
                     lead(
                         div()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(11.0))
                             .text_color(ink)
@@ -250,7 +250,7 @@ fn writer(state: &WorkspaceV4, name: &str, what: &str) -> Div {
         .child(
             div()
                 .flex_shrink_0()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(state.agent_ink(name))
                 .child(name.to_owned()),
         )
@@ -260,7 +260,7 @@ fn writer(state: &WorkspaceV4, name: &str, what: &str) -> Div {
 /// How many a section holds, beside its name.
 fn counted(count: usize) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
@@ -287,7 +287,7 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div {
                 .items_center()
                 .gap(px(6.0))
                 .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(title)
                 .children(aside),
@@ -395,13 +395,13 @@ fn file_tab(
                         .min_w_0()
                         .truncate()
                         .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(key.name().to_owned()),
                 ),
         )
         .child(
             div()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_muted())
                 .child(key.path.clone()),
@@ -530,7 +530,7 @@ fn file_tab(
                 .child(
                     div()
                         .text_color(state.agent_ink(&holder.agent))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(holder.agent.clone()),
                 )
                 .child(muted(holder.execution.clone()))
@@ -683,7 +683,7 @@ fn diff_box(id: &'static str, lines: &[ikore_editor::MiniLine]) -> impl IntoElem
         .border_1()
         .border_color(theme::border())
         .bg(theme::bg())
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(12.0))
         .flex()
         .flex_col()
@@ -869,7 +869,7 @@ fn structure_tab(
                 .child(div().flex_1())
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(10.5))
                         .text_color(theme::text_subtle())
                         .child(line.to_string()),
@@ -1072,7 +1072,7 @@ fn agents_tab(
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(format!(
@@ -1125,7 +1125,7 @@ fn history_tab(
                         .child("with")
                         .children(commit.agents.iter().map(|agent| {
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(state.agent_ink(agent))
                                 .child(agent.clone())
                         }));
@@ -1174,7 +1174,7 @@ fn history_tab(
                                             .gap_x(px(4.0))
                                             .child(
                                                 div()
-                                                    .font_family(theme::FONT_MONO)
+                                                    .font_family(theme::code_font())
                                                     .text_size(px(11.0))
                                                     .child(commit.sha.clone()),
                                             )
@@ -1231,9 +1231,9 @@ fn star_tab(
                 .child(icon(Icon::Star, px(14.0), ink))
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(ink)
                         .child(kind),
                 )
@@ -1259,7 +1259,7 @@ fn star_tab(
                 div()
                     .id(("ws-panel-coordinate", at))
                     .py(px(3.0))
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .text_color(theme::accent())
                     .cursor_pointer()

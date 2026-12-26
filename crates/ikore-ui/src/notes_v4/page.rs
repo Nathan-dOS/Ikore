@@ -4,9 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, Bounds, Context, Div, FontWeight, Hsla, Pixels, SharedString, div, prelude::*, px,
-};
+use gpui::{AnyElement, Bounds, Context, Div, Hsla, Pixels, SharedString, div, prelude::*, px};
 use ikore_core::companion_notes::{
     CompanionNote, NoteSource, NoteStatus, NoteTurn, NoteTurnKind, explain_note_failure,
 };
@@ -235,7 +233,7 @@ fn body(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -> V
             div()
                 .text_size(px(19.0))
                 .line_height(px(25.0))
-                .font_weight(FontWeight::SEMIBOLD),
+                .font_weight(theme::strong()),
             lit.and_then(|(c, s)| c.title.then_some(s)),
         )
     } else {
@@ -349,7 +347,7 @@ fn feature_box(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(feature.title.clone()),
                     ),
             )
@@ -790,7 +788,7 @@ fn scribe_name() -> Div {
     div()
         .flex_shrink_0()
         .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::purple())
         .child("Notes Scribe")
 }
@@ -898,7 +896,7 @@ fn exchange(
                 .text_size(px(12.5))
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(explanation.summary),
                 )
                 .when(!cancelled, |card| {

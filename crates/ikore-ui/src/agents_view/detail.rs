@@ -3,7 +3,7 @@
 //! and the `Configure`, `History` and `Run…` drawers. The console is the
 //! dock's.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, Rgba, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, Rgba, SharedString, div, prelude::*, px};
 use ikore_core::terminals::{
     AgentExecutionMode, CanonicalAgentDescriptor, CliAvailabilityState, TerminalRunStatus,
 };
@@ -630,7 +630,7 @@ pub(super) fn detail_header(header: DetailHeader, cx: &mut Context<AppModel>) ->
                 .min_w_0()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(name),
                 )

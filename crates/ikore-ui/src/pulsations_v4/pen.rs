@@ -39,7 +39,7 @@ impl Ink {
 
     pub(crate) fn strong(self) -> Self {
         Self {
-            weight: FontWeight::SEMIBOLD,
+            weight: theme::strong(),
             ..self
         }
     }
@@ -59,9 +59,9 @@ impl Ink {
         Font {
             weight: self.weight,
             ..font(if self.mono {
-                theme::FONT_MONO
+                theme::code_font()
             } else {
-                theme::FONT_UI
+                theme::ui_font()
             })
         }
     }

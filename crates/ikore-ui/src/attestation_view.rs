@@ -239,7 +239,7 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                         .gap_2()
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .child(subject.path.clone()),
                         )
@@ -298,11 +298,7 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
                 .items_center()
                 .gap_2()
                 .child(icon(Icon::ShieldCheck, px(16.0), theme::accent()))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Attestation"),
-                )
+                .child(div().font_weight(theme::strong()).child("Attestation"))
                 .child(info_tip("pulsation-attestation", CONTENTS)),
         )
         .child(
@@ -327,7 +323,7 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
                 div()
                     .debug_selector(|| "attestation-digest".into())
                     .min_w_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_xs()
                     .text_color(theme::text_muted())
                     .child(format!("sha256:{digest}")),

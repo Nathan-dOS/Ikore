@@ -78,7 +78,7 @@ pub(crate) fn persistent_red_banner(
                             .text_color(theme::danger())
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .child(banner.constellation_path.clone()),
                             )
                             .child(div().child(banner.plain_english_summary.clone())),
@@ -166,7 +166,7 @@ fn ask(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title.into()),
                 )
                 .children(dismiss.map(|dismiss| div().my(px(-4.0)).child(dismiss))),
@@ -189,7 +189,7 @@ fn code(text: impl Into<SharedString>) -> gpui::Div {
     div()
         .min_w_0()
         .truncate()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.5))
         .child(text.into())
 }
@@ -768,7 +768,7 @@ pub(crate) fn branch_selector_pill(
             .border_color(theme::border())
             .bg(theme::surface())
             .text_xs()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_color(theme::text())
             .cursor_pointer()
             .hover(|s| s.bg(theme::surface_hover()))
@@ -1069,7 +1069,7 @@ fn branch_dialog(
                     .child(
                         div()
                             .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::text())
                             .child(title.into()),
                     )
@@ -1266,7 +1266,7 @@ pub(crate) fn companion_fix_card(
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(format!(
                             "Fix with Companion · {} ({})",
@@ -1366,7 +1366,7 @@ pub(crate) fn companion_fix_card(
                 .child(
                     div()
                         .text_xs()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_color(theme::text_muted())
                         .max_h(px(96.0))
                         .overflow_hidden()

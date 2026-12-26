@@ -172,11 +172,7 @@ fn detail_artifacts(
                         .on_click(cx.listener(move |model, _, _, cx| {
                             model.preview_artifact(pulse.clone(), artifact_id.clone(), cx)
                         }))
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(artifact.name),
-                        )
+                        .child(div().font_weight(theme::strong()).child(artifact.name))
                         .child(
                             div()
                                 .text_xs()
@@ -434,7 +430,7 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
     )
     .child(
         div()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .font_weight(theme::strong())
             .child(format!("State: {learning_label}")),
     );
 
@@ -530,7 +526,7 @@ fn prep_card_frame() -> gpui::Div {
 
 fn prep_card_title(title: &'static str) -> gpui::Div {
     div()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::accent())
         .child(title)
 }
@@ -655,11 +651,7 @@ fn brownfield_progress_panel(coverage: BrownfieldCoverageMetrics) -> impl IntoEl
                         .text_color(theme::text_muted())
                         .child("BROWNFIELD MAPPING"),
                 )
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(percentage),
-                ),
+                .child(div().font_weight(theme::strong()).child(percentage)),
         )
         .child(
             div()
@@ -850,7 +842,7 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .gap_2()
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Leftover files"),
                 )
                 .child(crate::widgets::info_tip(
@@ -980,7 +972,7 @@ fn report_panel(model: &AppModel, active: &Pulsation, cx: &mut Context<AppModel>
                 ))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Pulsation report"),
                 )
                 .child(crate::widgets::info_tip(

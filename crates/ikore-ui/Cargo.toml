@@ -34,6 +34,9 @@ ikore-core = { workspace = true, features = ["test-db-template"] }
 collections = { package = "gpui_collections", version = "0.2.2" }
 gpui = { workspace = true, features = ["test-support"] }
 ikore-test-support.workspace = true
+# Already in the graph; the tests of the embedded typefaces read the files with them.
+sha2 = "0.11"
+ttf-parser = "0.25"
 
 [lints]
 workspace = true

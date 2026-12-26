@@ -2,7 +2,7 @@
 //! On the Agents canvas (feature 25, M1) they are the synthesis of an agent
 //! that runs by API, and the History drawer shows the activity viewer.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::llm::AgentRole;
 
 use crate::agents::{AgentDetailTab, AgentIdentifier, ApiActivityFilter};
@@ -74,7 +74,7 @@ pub(super) fn api_detail_panel(
                             .flex_1()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::text())
                                     .child(descriptor.name),
                             )
@@ -157,7 +157,7 @@ pub(super) fn api_detail_panel(
                                         .flex_1()
                                         .child(
                                             div()
-                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .font_weight(theme::strong())
                                                 .text_color(theme::text())
                                                 .child(inner_slot.label.clone()),
                                         )
@@ -313,7 +313,7 @@ pub(super) fn api_inline_editor(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("API Configuration · {}", descriptor.name)),
                 )
                 .child(crate::select_menu::control(
@@ -535,7 +535,7 @@ pub(super) fn free_form_api_inline_editor(
                     .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(format!("API Configuration · {}", free_form.slot.label)),
                     )
                     .child(chip(
@@ -743,7 +743,7 @@ pub(super) fn api_activity_viewer(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("ACTIVITY AND OUTPUT"))
+                        .child(div().font_weight(theme::strong()).child("ACTIVITY AND OUTPUT"))
                         .child(crate::widgets::info_tip(
                             format!("api-activity:{key}"),
                             "Displays visible events and output only; internal reasoning is not captured.",
@@ -883,7 +883,7 @@ pub(super) fn api_activity_viewer(
                                 div()
                                     .pb_1()
                                     .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::text_muted())
                                     .child("Persisted history"),
                             )

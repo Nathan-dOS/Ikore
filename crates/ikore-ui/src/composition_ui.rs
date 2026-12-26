@@ -1653,7 +1653,7 @@ fn observation_report(report: ikore_core::terminals::CliObservationReport) -> An
         .child(
             div()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_subtle())
                 .child("OBSERVATION REPORT (READ-ONLY)"),
         )

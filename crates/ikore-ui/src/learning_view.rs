@@ -88,7 +88,7 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                                                 .child(
                                                     div()
                                                         .text_lg()
-                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .font_weight(theme::strong())
                                                         .text_color(theme::text())
                                                         .child("Learning"),
                                                 )

@@ -72,7 +72,7 @@ pub(crate) fn rich_text(
         let style = style.unwrap_or_default();
         let mut highlight = HighlightStyle::default();
         if style.strong {
-            highlight.font_weight = Some(FontWeight::SEMIBOLD);
+            highlight.font_weight = Some(theme::strong());
             highlight.color = Some(theme::text().into());
         }
         if style.emphasis {
@@ -231,7 +231,7 @@ fn properties(fields: &[(String, String)]) -> AnyElement {
                         .w(px(150.0))
                         .flex_shrink_0()
                         .truncate()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.0))
                         .text_color(theme::text_muted())
                         .child(name.clone()),
@@ -289,7 +289,7 @@ pub(crate) fn block(
                 .font_weight(if *level == 1 {
                     FontWeight::BOLD
                 } else {
-                    FontWeight::SEMIBOLD
+                    theme::strong()
                 })
                 .text_color(if *level > 3 {
                     theme::text_muted()
@@ -359,7 +359,7 @@ pub(crate) fn block(
                         .items_center()
                         .gap(px(6.0))
                         .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(tone)
                         .child(icon(glyph, px(13.0), tone))
                         .child(if title.is_empty() {
@@ -576,8 +576,7 @@ fn table(
                 .border_b_1()
                 .border_color(theme::border())
                 .when(row_at == 0, |r| {
-                    r.bg(theme::surface_raised())
-                        .font_weight(FontWeight::SEMIBOLD)
+                    r.bg(theme::surface_raised()).font_weight(theme::strong())
                 })
                 .children(cells),
         );
@@ -694,7 +693,7 @@ pub(crate) fn code_box(
                 .bg(theme::surface())
                 .px(px(14.0))
                 .py(px(10.0))
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(12.0))
                 .text_color(theme::text())
                 .overflow_x_scroll()
@@ -951,7 +950,7 @@ fn words(
         size_px,
         &[TextRun {
             len: text.len(),
-            font: font(theme::FONT_UI),
+            font: font(theme::ui_font()),
             color: ink.into(),
             background_color: None,
             underline: None,
@@ -1425,9 +1424,9 @@ fn star_card(
                 .child(icon(Icon::Star, px(13.0), ink))
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(ink)
                         .child(star.kind.clone()),
                 )
@@ -1454,7 +1453,7 @@ fn star_card(
                 .child(div().flex_1())
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(10.5))
                         .text_color(theme::text_subtle())
                         .child(short_id(&star.id)),
@@ -1491,7 +1490,7 @@ fn star_card(
             .border_1()
             .border_color(theme::border_strong())
             .bg(theme::surface_raised())
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_size(px(12.0))
             .cursor_pointer()
             .hover(|c| c.border_color(theme::accent()))
@@ -1502,7 +1501,7 @@ fn star_card(
             .child(icon(Icon::CodeFile, px(11.0), theme::text_muted()))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .text_color(theme::text())
                     .child(name),
             )
@@ -1523,7 +1522,7 @@ fn star_card(
                     .min_w_0()
                     .max_w(px(360.0))
                     .truncate()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.5))
                     .text_color(theme::text_muted())
                     .child(literal.to_owned())
@@ -1550,7 +1549,7 @@ fn star_card(
             }))
             .child(
                 div()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.5))
                     .text_color(theme::purple())
                     .child(kind.clone()),
@@ -1641,7 +1640,7 @@ fn note_part(name: &str, words: AnyElement) -> AnyElement {
         .items_center()
         .gap(px(10.0))
         .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::text_muted())
         .child(words)
         .when(by_people(name), |part| {
@@ -1714,7 +1713,7 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                         .rounded_full()
                         .bg(theme::accent_soft())
                         .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::accent())
                         .child(icon(Icon::Vault, px(13.0), theme::accent()))
                         .child(kind)
@@ -1754,7 +1753,7 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(theme::border_strong())
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(theme::text_muted())
                         .child(icon(Icon::Folder, px(12.0), theme::text_muted()))
@@ -1762,7 +1761,7 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                 }))
                 .children(field("id").map(|id| {
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(id)

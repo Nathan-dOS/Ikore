@@ -44,3 +44,14 @@ was seen and how it is known. Remove an item when it is handled.
   held the lock. It is a matter of the work process, not of the product.
 - **Why it matters**: heavy builds in parallel can make the process control and timing tests fail
   ([docs/testing.md](../docs/testing.md#flaky-tests)).
+
+## Found on 2026-12-26, with the embedded typefaces (4G)
+
+### 5. The licenses of the typefaces when only the binary is handed over
+
+- **Where**: the notices are in `crates/ikore-ui/assets/fonts/<family>/OFL.txt`, and each file of a
+  typeface carries its own inside.
+- **What is missing**: the SIL Open Font License asks for the notice where a person can see it. There
+  is no installer yet, and nothing in the app shows the notices.
+- **Note for the fix**: ship the files beside the binary, or add a page of licenses to the app, before
+  the first release that hands over the executable alone. The Lucide icons need the same.

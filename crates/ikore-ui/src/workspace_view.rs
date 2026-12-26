@@ -90,7 +90,7 @@ pub(crate) fn brownfield_onboarding_card(
                 .child(
                     div()
                         .font_weight(if consent_pending {
-                            gpui::FontWeight::SEMIBOLD
+                            theme::strong()
                         } else {
                             gpui::FontWeight::NORMAL
                         })
@@ -333,8 +333,7 @@ pub(crate) fn render_markdown_block_owned_with(
                             .flex()
                             .min_w_0()
                             .when(header, |row| {
-                                row.bg(theme::surface_raised())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                row.bg(theme::surface_raised()).font_weight(theme::strong())
                             })
                             .children(row.into_iter().map(|text| {
                                 div()
@@ -368,7 +367,7 @@ pub(crate) fn render_markdown_block_owned_with(
             .p_3()
             .rounded_md()
             .bg(theme::canvas())
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_sm()
             .child(text_element(format!(
                 "{}\n{code}",
@@ -416,8 +415,7 @@ pub(crate) fn render_markdown_block_with(
                             .flex()
                             .min_w_0()
                             .when(header, |row| {
-                                row.bg(theme::surface_raised())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                row.bg(theme::surface_raised()).font_weight(theme::strong())
                             })
                             .children(row.iter().map(|text| {
                                 div()
@@ -450,7 +448,7 @@ pub(crate) fn render_markdown_block_with(
             .p_3()
             .rounded_md()
             .bg(theme::canvas())
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_sm()
             .child(text_element(&format!(
                 "{}\n{code}",

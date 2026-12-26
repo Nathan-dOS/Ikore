@@ -389,7 +389,7 @@ pub(super) fn dependencies(
                                         .items_center()
                                         .gap_1()
                                         .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(theme::strong())
                                         .text_color(theme::warning())
                                         .child(widgets::icon(
                                             Icon::Sparkles,
@@ -757,7 +757,7 @@ fn feature_graph(
                 .left(px(i as f32 * pitch))
                 .top_0()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_subtle())
                 .child(title.to_uppercase()),
         );
@@ -840,7 +840,7 @@ fn feature_graph(
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(f.title),
@@ -857,7 +857,7 @@ fn feature_graph(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(if is_selected {
                                     theme::accent()

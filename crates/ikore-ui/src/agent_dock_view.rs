@@ -544,7 +544,7 @@ fn strip(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(summary.label.clone()),
                 )
@@ -870,7 +870,7 @@ fn expanded_dock(
                     .flex_shrink_0()
                     .mr(px(4.0))
                     .text_size(px(13.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .text_color(theme::text())
                     .child(title),
             )

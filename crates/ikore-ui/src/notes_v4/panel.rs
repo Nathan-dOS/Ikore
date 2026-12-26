@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use ikore_core::companion_notes::{CompanionNote, NoteSource, NoteStatus, NoteTag};
 
 use super::{NOTES_PIPELINE, NotesAction, PanelTab, TAB_COMES, TAB_STEP, count, when_long};
@@ -113,7 +113,7 @@ fn section(name: &'static str, about: Option<(&'static str, &'static str)>) -> D
                 .items_center()
                 .gap(px(5.0))
                 .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(name)
                 .children(about.map(|(id, words)| info_tip(id, words))),

@@ -143,7 +143,7 @@ fn section(name: impl Into<SharedString>, about: Option<AnyElement>) -> Div {
 
 fn number(value: usize) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
         .child(value.to_string())
@@ -164,7 +164,7 @@ fn head(title: String, meta: Vec<AnyElement>, actions: Vec<AnyElement>) -> Div {
             div()
                 .text_size(px(16.0))
                 .line_height(px(21.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title),
         )
         .when(!meta.is_empty(), |head| {
@@ -1054,11 +1054,7 @@ fn agents_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                         .gap(px(8.0))
                         .text_size(px(13.5))
                         .child(agent_dot(&agent.id))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(agent.name.clone()),
-                        )
+                        .child(div().font_weight(theme::strong()).child(agent.name.clone()))
                         .child(
                             div()
                                 .flex_1()

@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, StyledText, Window,
-    deferred, div, prelude::*, px,
+    AnyElement, Context, Entity, HighlightStyle, KeyDownEvent, StyledText, Window, deferred, div,
+    prelude::*, px,
 };
 
 use super::nav::Open;
@@ -385,7 +385,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     i..end,
                     HighlightStyle {
                         color: Some(theme::accent().into()),
-                        font_weight: Some(FontWeight::SEMIBOLD),
+                        font_weight: Some(theme::strong()),
                         ..Default::default()
                     },
                 )

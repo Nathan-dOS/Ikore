@@ -151,7 +151,7 @@ pub(crate) fn health_words(health: Health) -> Div {
 pub(crate) fn mono(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
         .child(text.into())
@@ -163,7 +163,7 @@ pub(crate) fn code(text: impl Into<SharedString>) -> Div {
         .px(px(5.0))
         .rounded(px(4.0))
         .bg(theme::surface_raised())
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.5))
         .text_color(theme::text())
         .child(text.into())
@@ -389,7 +389,7 @@ fn no_project(cx: &mut Context<AppModel>) -> AnyElement {
         .child(
             div()
                 .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child("Open a project to plan its features"),
         )
         .child(button(
@@ -521,7 +521,7 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     .child(
                         div()
                             .debug_selector(|| "forge-now-count".into())
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(limit_ink(model))
                             .child(format!("{} of {}", desk.in_now(), desk.limit)),
                     )
@@ -596,7 +596,7 @@ fn older(model: &AppModel, id: &str, cx: &mut Context<AppModel>) -> AnyElement {
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title),
                 )
                 .child(

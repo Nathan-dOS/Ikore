@@ -1,7 +1,7 @@
 //! A stage's Configuration tab and the controls the agent cards share
 //! (ADR-040 M7, 12.2 and 12.4).
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::terminals::{CliAvailabilityState, CliBackend};
 
 use crate::app_model::AppModel;
@@ -22,7 +22,7 @@ pub(super) fn field(
         .child(
             div()
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(label),
         )
@@ -42,7 +42,7 @@ pub(super) fn grid_field(
         .child(
             div()
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(label),
         )

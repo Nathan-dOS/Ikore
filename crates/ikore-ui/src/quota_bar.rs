@@ -478,18 +478,13 @@ pub(crate) fn disclosure_banner(
         .gap_2()
         .rounded_md()
         .bg(theme::accent_soft())
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(format!(
-                    "Plan usage for {}",
-                    match backend {
-                        CliBackend::Codex => "Codex",
-                        _ => "Claude Code",
-                    }
-                )),
-        )
+        .child(div().text_sm().font_weight(theme::strong()).child(format!(
+            "Plan usage for {}",
+            match backend {
+                CliBackend::Codex => "Codex",
+                _ => "Claude Code",
+            }
+        )))
         .child(div().text_xs().child(disclosure_text(disclosure)))
         .child(
             div()

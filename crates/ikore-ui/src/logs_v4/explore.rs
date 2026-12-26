@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    SharedString, Window, canvas, div, prelude::*, px,
+    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString,
+    Window, canvas, div, prelude::*, px,
 };
 
 use super::data::{self, Level, Scope, Spot, grouped};
@@ -94,7 +94,7 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     };
     let strong = |words: String| {
         div()
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(theme::strong())
             .text_color(theme::text())
             .child(words)
     };
@@ -567,7 +567,7 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
                     .border_color(theme::border_strong())
                     .when(many, |chip| chip.border_dashed())
                     .bg(theme::surface())
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(12.0))
                     .line_height(px(16.0))
                     .child(marked(&value, &query))
@@ -667,9 +667,9 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
                 .items_end()
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(count.to_string()),
                 )
                 .child(
@@ -726,7 +726,7 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
                 .child(last),
@@ -739,7 +739,7 @@ fn quiet_mono(width: f32, words: String) -> impl IntoElement {
         .w(px(width))
         .flex_shrink_0()
         .truncate()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_size(px(11.0))
         .text_color(theme::text_subtle())
         .child(words)

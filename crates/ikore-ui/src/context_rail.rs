@@ -256,7 +256,7 @@ fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .child(
                 div()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .text_ellipsis()
                     .child(if feature.is_empty() {
                         SharedString::from("Untitled run")
@@ -635,7 +635,7 @@ fn usage_card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement
                     .flex()
                     .items_center()
                     .gap_2()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_xs()
                     .child(icon(Icon::Zap, px(12.0), theme::text_muted()))
                     .child(format!(

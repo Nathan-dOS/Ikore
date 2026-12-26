@@ -5,9 +5,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnimationExt, AnyElement, Bounds, Context, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Window, canvas, deferred, div,
-    prelude::*, px,
+    AnimationExt, AnyElement, Bounds, Context, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, SharedString, Window, canvas, deferred, div, prelude::*, px,
 };
 use ikore_core::companion_dock::CompanionFrame;
 use ikore_core::orchestration::decisions::{PendingDecision, PendingDecisionAction};
@@ -716,7 +715,7 @@ fn float_window(
                 .min_w_0()
                 .truncate()
                 .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title),
         )
         .when(replying, |header| {
@@ -1116,7 +1115,7 @@ fn decision_card(
         .child(
             div()
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child("Host decision"),
         )
         .child(div().text_sm().child(decision.description.clone()));

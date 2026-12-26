@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FocusHandle, FontWeight, SharedString, WeakEntity,
-    div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, FocusHandle, SharedString, WeakEntity, div,
+    prelude::*, px,
 };
 use ikore_core::terminals::{ActionStatus, TerminalRun, TerminalRunStatus, ToolKind};
 
@@ -832,7 +832,7 @@ fn block_body(
         BlockBody::Action(action) => action_block(action, block, view, key, app),
         BlockBody::Prose(text) => div()
             .text_sm()
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .text_color(theme::text())
             .child(text.clone())
             .into_any_element(),
@@ -849,7 +849,7 @@ fn block_body(
                 .child(
                     div()
                         .text_xs()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::terminal_font())
                         .line_height(px(18.0))
                         .children(shown.lines().map(|line| {
                             div()
@@ -922,8 +922,8 @@ fn action_block(
                 div()
                     .flex_shrink_0()
                     .text_sm()
-                    .font_family(theme::FONT_UI)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family(theme::ui_font())
+                    .font_weight(theme::strong())
                     .text_color(theme::text())
                     .child(action.name.clone()),
             )
@@ -933,7 +933,7 @@ fn action_block(
                     .min_w_0()
                     .truncate()
                     .text_xs()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::terminal_font())
                     .text_color(theme::text_muted())
                     .child(action.target.clone().unwrap_or_default()),
             )
@@ -964,7 +964,7 @@ fn action_block(
             div()
                 .pl_6()
                 .text_xs()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::terminal_font())
                 .text_color(theme::text_muted())
                 .child(shown),
         );

@@ -373,7 +373,7 @@ fn card(
                 .mt(px(3.0))
                 .text_size(px(19.0))
                 .line_height(px(26.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(if totals.records == 0 {
                     "0".into()
                 } else {
@@ -727,7 +727,7 @@ fn model_rows(models: &[ikore_core::usage::ModelUsage], id: SharedString) -> Any
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Usage by model"),
                 )
                 .child(
@@ -1114,7 +1114,7 @@ fn title_info(title: impl Into<SharedString>, id: &'static str, info: &'static s
         .child(
             div()
                 .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title.into()),
         )
         .child(crate::widgets::info_tip(id, info))

@@ -689,7 +689,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                         ))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .child(format!("Ikore v{}", env!("CARGO_PKG_VERSION"))),
                         ),
                 ),
@@ -799,7 +799,7 @@ fn content_pane(
                                         .debug_selector(|| "settings-page-title".into())
                                         .text_size(px(17.0))
                                         .line_height(px(26.0))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(theme::strong())
                                         .child(title),
                                 )
                                 .when_some(description, |line, description| {

@@ -693,7 +693,7 @@ fn about_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) ->
                             .child(
                                 div()
                                     .min_w_0()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_sm()
                                     .child(SharedString::from(data_dir)),
                             )
@@ -712,7 +712,7 @@ fn about_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) ->
                         "about-database",
                         hl,
                         div()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_sm()
                             .child(SharedString::from(database)),
                     ),

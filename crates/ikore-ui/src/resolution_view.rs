@@ -168,7 +168,7 @@ pub(crate) fn expanded_conversation(model: &AppModel, cx: &mut Context<AppModel>
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::accent())
                         .child("Reply to the agent ↗ (edit before confirming)"),
                 )

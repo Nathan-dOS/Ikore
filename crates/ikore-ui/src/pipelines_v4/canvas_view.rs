@@ -87,7 +87,7 @@ pub(crate) fn topline_tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
             .when(tab == PipelinesTab::Terminals && terminals > 0, |tab| {
                 tab.child(
                     div()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_size(px(11.0))
                         .text_color(theme::text_subtle())
                         .child(terminals.to_string()),
@@ -642,7 +642,7 @@ fn tile_blocks(
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(blocks::type_size(10.5 * scale, flying))
                 .text_color(match edge.kind {
                     EdgeKind::Consultation => theme::purple(),
@@ -774,7 +774,7 @@ fn tile_head(
                     .min_w_0()
                     .truncate()
                     .text_size(px(if width < SMALL_HEAD { 11.5 } else { 12.5 }))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .text_color(theme::text())
                     .child(tile.title.clone()),
             )
@@ -1404,7 +1404,7 @@ fn zoom_box(
                 .w(px(42.0))
                 .flex()
                 .justify_center()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .text_color(theme::text_muted())
                 .child(format!("{}%", (scale * 100.0).round())),

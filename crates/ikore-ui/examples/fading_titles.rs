@@ -4,6 +4,11 @@
 )]
 //! Isolated native visual fixture: `cargo run -p ikore-ui --example fading_titles`.
 //! Uses no application database, project, credentials or provider connections.
+#[allow(dead_code)]
+#[path = "../src/appearance"]
+mod appearance {
+    pub(crate) mod typography;
+}
 #[path = "../src/fading_title.rs"]
 mod fading_title;
 #[allow(dead_code)]
@@ -28,7 +33,7 @@ impl Render for Fixture {
             .overflow_y_scroll()
             .bg(theme::surface())
             .text_color(theme::text())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .text_size(px(12.0))
             .line_height(px(18.0))
             .p_3()

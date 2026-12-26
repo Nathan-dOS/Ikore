@@ -226,7 +226,7 @@ pub(crate) fn header(
                         .min_w_0()
                         .truncate()
                         .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(run.map_or_else(
                             || tile.title.clone(),
@@ -732,7 +732,7 @@ pub(crate) fn execution(
             .children(files.iter().take(6).map(|path| {
                 div()
                     .truncate()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_size(px(11.5))
                     .text_color(theme::text_muted())
                     .child(path.clone())

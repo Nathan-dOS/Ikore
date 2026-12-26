@@ -477,7 +477,7 @@ pub(crate) fn shortcut(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(words::title(item)),
                 )
                 .child(
@@ -542,7 +542,7 @@ fn place_line(item: &NeedsYouItem, lit: bool) -> Div {
         .children(since.map(|since| {
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.0))
                 .child(since)
         }))
@@ -554,7 +554,7 @@ fn title_line(item: &NeedsYouItem, lit: bool) -> Div {
         .min_w_0()
         .text_size(px(if lit { 14.0 } else { 13.0 }))
         .line_height(px(if lit { 20.0 } else { 18.5 }))
-        .when(lit, |title| title.font_weight(FontWeight::SEMIBOLD))
+        .when(lit, |title| title.font_weight(theme::strong()))
         .when(!lit, |title| title.line_clamp(2))
         .text_color(theme::text())
         .child(words::title(item))
@@ -681,7 +681,7 @@ fn detail(
                 .border_color(theme::mix(theme::danger(), theme::border_strong(), 0.6))
                 .flex()
                 .flex_col()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_size(px(11.5))
                 .line_height(px(17.0))
                 .children(failure.lines.iter().map(|line| {
@@ -757,7 +757,7 @@ fn small_diff(size: &ReviewSize) -> Div {
             .w(px(46.0))
             .flex_shrink_0()
             .text_right()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_size(px(11.5))
             .text_color(color)
             .child(text)
