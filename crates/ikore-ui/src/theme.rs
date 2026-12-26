@@ -251,7 +251,7 @@ pub fn text_muted() -> Rgba {
 }
 
 /// A status colour as the ink of small words over its own soft fill. On a light screen it is
-/// darkened until it reads (4.5:1); on a dark one it does already.
+/// darkened until it reads (about 4.5:1); on a dark one it does already.
 pub fn pill_ink(ink: Rgba) -> Rgba {
     if is_dark() {
         ink
