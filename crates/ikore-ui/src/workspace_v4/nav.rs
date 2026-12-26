@@ -2067,17 +2067,17 @@ impl AppModel {
     }
 
     /// The symbol the top of the reading is in.
-    pub(crate) fn ws_symbol(&self) -> Option<(String, ikore_editor::outline::SymbolKind)> {
+    pub(crate) fn ws_symbol(&self) -> Option<&ikore_editor::outline::Symbol> {
         let doc = self.workspace_v4.doc()?;
         let lines = reads_by_line(doc, self.workspace_v4.mode_of(doc));
+        let row = self.ws_top_row(doc, lines);
         let line = if lines {
-            let scroll = self.workspace_v4.line_scroll.0.borrow();
-            scroll.base_handle.logical_scroll_top().0 + 3
+            row + 3
         } else {
             // A page is rows of blocks: the heading over the first one in sight.
-            doc.blocks.get(self.ws_top_row(doc, false))?.line()
+            doc.blocks.get(row)?.line()
         };
-        symbol_at(&doc.symbols, line).map(|symbol| (symbol.label(), symbol.kind))
+        symbol_at(&doc.symbols, line)
     }
 }
 

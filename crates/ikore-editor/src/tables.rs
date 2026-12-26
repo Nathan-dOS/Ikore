@@ -296,7 +296,13 @@ pub fn log_parts(line: &str) -> Option<LogParts> {
             return None;
         }
     };
-    let from = skip(level.end, &[']', ':', '-', '|']);
+    let mut from = skip(level.end, &[']', ':']);
+    // `INFO - words`: a sign alone separates, one that begins a word is of the message.
+    if let Some(rest) = line[from..].strip_prefix(['-', '|'])
+        && rest.starts_with(char::is_whitespace)
+    {
+        from = skip(from + 1, &[]);
+    }
     let end = word(from);
     let token = &line[from..end];
     let named = token.len() <= 80 && (token.contains("::") || token.ends_with(':'));
@@ -316,7 +322,17 @@ pub fn log_parts(line: &str) -> Option<LogParts> {
     })
 }
 
+/// How serious a line is: by its level when it has one where most logs do, so `INFO retry after
+/// error` is not an error, and else by the first of these words it has.
 pub fn log_level(line: &str) -> LogLevel {
+    if let Some(parts) = log_parts(line) {
+        return match line[parts.level].to_ascii_uppercase().as_str() {
+            "WARN" | "WARNING" => LogLevel::Warn,
+            "INFO" | "NOTICE" => LogLevel::Info,
+            "DEBUG" | "TRACE" | "VERBOSE" => LogLevel::Debug,
+            _ => LogLevel::Error,
+        };
+    }
     let upper: String = line
         .chars()
         .take(160)
@@ -383,6 +399,16 @@ mod tests {
         assert_eq!(parts(""), None);
         assert_eq!(parts("2026"), None);
         assert_eq!(parts("INFO"), some(["", "INFO", "", ""]));
+        // A sign alone separates; one that begins a word is said.
+        assert_eq!(parts("INFO - ready"), some(["", "INFO", "", "ready"]));
+        assert_eq!(
+            parts("ERROR -1 from accept()"),
+            some(["", "ERROR", "", "-1 from accept()"])
+        );
+        assert_eq!(
+            parts("WARN: --flag is deprecated"),
+            some(["", "WARN", "", "--flag is deprecated"])
+        );
     }
 
     #[test]
@@ -466,5 +492,8 @@ mod tests {
         assert_eq!(log_level("2026-12-03 WARN slow"), LogLevel::Warn);
         assert_eq!(log_level("ERROR: no"), LogLevel::Error);
         assert_eq!(log_level("terror of information"), LogLevel::Other);
+        assert_eq!(log_level("INFO retry after error"), LogLevel::Info);
+        assert_eq!(log_level("12:00:01 CRITICAL no space"), LogLevel::Error);
+        assert_eq!(log_level("the process had a fatal end"), LogLevel::Error);
     }
 }

@@ -588,8 +588,8 @@ pub(crate) fn file_icon(key: &FileKey) -> (Icon, Rgba) {
     if key.is_changes() {
         return (Icon::GitCompare, theme::warning());
     }
-    // `.gitignore` and the others of Git are lists, not code.
-    if key.name().starts_with(".git") {
+    // `.gitignore` and the others of Git are lists, not code; `.gitlab-ci.yml` is not one.
+    if key.name().starts_with(".git") && !key.name()[1..].contains('.') {
         return (Icon::FileText, theme::text_subtle());
     }
     let kind = files::kind_of(key, b"");

@@ -1318,9 +1318,7 @@ fn the_top_line_follows_the_titles_of_a_page(cx: &mut TestAppContext) {
     visual.simulate_resize(size(px(1440.0), px(480.0)));
     visual.run_until_parked();
     let place = |visual: &mut VisualTestContext| {
-        model
-            .read_with(visual, |m, _| m.ws_symbol())
-            .map(|(name, _)| name)
+        model.read_with(visual, |m, _| m.ws_symbol().map(|symbol| symbol.label()))
     };
     let first = place(visual);
     model.update(visual, |m, cx| {
@@ -1335,6 +1333,87 @@ fn the_top_line_follows_the_titles_of_a_page(cx: &mut TestAppContext) {
     let last = place(visual);
     assert!(last.is_some(), "a title is over the end of the page");
     assert_ne!(first, last);
+}
+
+/// The same in code: the symbol over the first lines in sight, by its line, since names repeat.
+#[gpui::test]
+fn the_top_line_follows_the_symbols_of_the_code(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Structure);
+    visual.simulate_resize(size(px(1440.0), px(480.0)));
+    visual.run_until_parked();
+    let place = |visual: &mut VisualTestContext| {
+        model.read_with(visual, |m, _| m.ws_symbol().map(|symbol| symbol.line))
+    };
+    let first = place(visual);
+    model.update(visual, |m, cx| {
+        let scroll = m.workspace_v4.line_scroll.0.borrow().base_handle.clone();
+        scroll.set_offset(point(px(0.0), px(-28.0 * crate::workspace_v4::CODE_LINE)));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let last = place(visual).expect("a function is over the lines in sight");
+    assert!(last > 20, "{last}");
+    assert_ne!(first, Some(last));
+}
+
+/// What was picked in a page that is written again does not cut a letter of the new text.
+#[gpui::test]
+fn a_page_written_again_keeps_the_pick_inside_its_letters(cx: &mut TestAppContext) {
+    use crate::workspace_v4::pick::{Picked, Spot};
+    let (model, visual) = open(cx, Shot::Demo);
+    let key = FileKey::project("README.md");
+    model.update(visual, |m, cx| {
+        let file = ikore_core::workspace_reading::ProjectFile {
+            size: 0,
+            modified_ms: 0,
+            revision: "again".into(),
+            bytes: "\u{e1}\u{e9}\u{ed}\u{f3}\n".as_bytes().to_vec(),
+        };
+        let doc = crate::workspace_v4::files::read(key.clone(), file);
+        m.workspace_v4
+            .docs
+            .insert(key.clone(), std::sync::Arc::new(doc));
+        let spot = |at| Spot {
+            row: 0,
+            piece: 0,
+            at,
+        };
+        m.workspace_v4.picked = Some(Picked {
+            key: key.clone(),
+            from: spot(1),
+            to: spot(5),
+            dragging: false,
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        model
+            .read_with(visual, |m, _| m.ws_picked_text())
+            .as_deref(),
+        Some("\u{e1}\u{e9}")
+    );
+}
+
+/// The list of changes tells how much each file changed, and a title of a note can be edited
+/// where it is read.
+#[gpui::test]
+fn the_changes_are_counted_and_the_titles_have_a_pencil(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, Shot::Changes);
+    model.read_with(visual, |m, _| {
+        let counts = &m.workspace_v4.change_counts;
+        let (added, _) = counts.get(LANES).expect("the lanes changed");
+        assert!(*added > 0);
+    });
+    open_path(&model, visual, ZOOM_NOTE);
+    let title = model.read_with(visual, |m, _| {
+        let doc = m.workspace_v4.doc().expect("the note");
+        doc.blocks
+            .iter()
+            .position(|block| matches!(block, ikore_editor::rich::Block::Heading { level: 2, .. }))
+            .expect("a part")
+    });
+    assert!(there(visual, format!("ws-block:{title}")));
 }
 
 /// The editor opens where it was being read.

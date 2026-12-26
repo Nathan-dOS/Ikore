@@ -36,10 +36,14 @@ pub(crate) fn rich_text(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let spot = row.map(|row| (row.at, row.next()));
-    let marks = row
+    let mut marks = row
         .zip(spot)
         .map(|(row, (at, piece))| row.marks.over(at, piece, rich.text.len()))
         .unwrap_or_default();
+    // What was picked before the file was written again may end inside a letter of the new text.
+    marks.retain(|(range, _)| {
+        rich.text.is_char_boundary(range.start) && rich.text.is_char_boundary(range.end)
+    });
     let mut points: Vec<usize> = vec![0, rich.text.len()];
     for (range, _) in &rich.styles {
         points.extend([range.start, range.end]);
@@ -187,7 +191,7 @@ fn properties(fields: &[(String, String)]) -> AnyElement {
                 };
                 div()
                     .flex()
-                    .child(chip(value.to_owned(), ink, ground))
+                    .child(chip(value.to_owned(), theme::pill_ink(ink), ground))
                     .into_any_element()
             }
             None => value.to_owned().into_any_element(),
@@ -1436,7 +1440,7 @@ fn star_card(
                         .rounded_full()
                         .bg(theme::mix(tone, theme::surface(), 0.16))
                         .text_size(px(11.5))
-                        .text_color(tone)
+                        .text_color(theme::pill_ink(tone))
                         .child(words_state),
                 )
                 .when(by_hand, |row| {
@@ -1774,7 +1778,7 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                             .rounded_full()
                             .bg(theme::mix(tone, theme::surface(), 0.16))
                             .text_size(px(11.5))
-                            .text_color(tone)
+                            .text_color(theme::pill_ink(tone))
                             .child(format!("{count} {words}"))
                     },
                 ))),
@@ -1823,7 +1827,7 @@ pub(crate) fn note(
                                 let id = SharedString::from(format!("ws-md:{at}:part"));
                                 let row = page.row.as_ref();
                                 let words = rich_text(id, text, &drawn.key, row, cx);
-                                note_part(&text.text, words)
+                                editing_by(note_part(&text.text, words), &drawn, at - 1, cx)
                             }
                             Block::Paragraph { .. } if is_human(&drawn.blocks, at - 1) => {
                                 let ink = theme::warning();

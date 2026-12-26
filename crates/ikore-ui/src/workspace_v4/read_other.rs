@@ -91,7 +91,7 @@ fn pill(words: impl Into<SharedString>, ink: Rgba, ground: Rgba) -> Div {
         .rounded_full()
         .bg(ground)
         .text_size(px(11.5))
-        .text_color(ink)
+        .text_color(theme::pill_ink(ink))
         .child(words.into())
 }
 
@@ -271,7 +271,7 @@ pub(crate) fn openapi(
                     .font_family(theme::FONT_MONO)
                     .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
+                    .text_color(theme::pill_ink(ink))
                     .child(endpoint.method.to_uppercase()),
             )
             .child(
@@ -685,14 +685,17 @@ pub(crate) fn drawing(
                     origin.y + px((y - top + MARGIN) * scale),
                 )
             };
-            // Lines first, so a box is never crossed by one.
+            // Lines first, so a box is never crossed by one; what they say last, so no box
+            // covers it.
             let line =
                 |shape: &&Shape| matches!(shape.kind.as_str(), "arrow" | "line" | "connector");
-            let order = drawn
-                .iter()
-                .filter(line)
-                .chain(drawn.iter().filter(|shape| !line(shape)));
-            for shape in order {
+            let lines = || drawn.iter().filter(line);
+            let boxes = drawn.iter().filter(|shape| !line(shape));
+            let order = lines()
+                .map(|shape| (shape, true, false))
+                .chain(boxes.map(|shape| (shape, true, true)))
+                .chain(lines().map(|shape| (shape, false, true)));
+            for (shape, body, says) in order {
                 let ink = stroke_ink(&shape.stroke);
                 let a = at(shape.x, shape.y);
                 let b = at(shape.x + shape.w, shape.y + shape.h);
@@ -709,6 +712,7 @@ pub(crate) fn drawing(
                     }
                 };
                 match shape.kind.as_str() {
+                    _ if !body => {}
                     "arrow" | "line" | "connector" => {
                         stroke(&[a, b]);
                         if shape.kind != "line" {
@@ -749,7 +753,7 @@ pub(crate) fn drawing(
                         gpui::BorderStyle::Solid,
                     )),
                 }
-                if shape.label.is_empty() {
+                if !says || shape.label.is_empty() {
                     continue;
                 }
                 // The words of an arrow stand on a plate over it; the first line of a box is
@@ -1318,11 +1322,22 @@ pub(crate) fn image(
         match before {
             None => super::read_code::empty("There is no earlier version in Git to compare with."),
             Some((old, old_pixels)) => {
-                let fit = (720.0 / w.max(1) as f32).min(1.0);
+                // Whole, as large as the room lets it be.
+                let (room_w, room_h) = match state.compare_room.get() {
+                    (0.0, _) => (720.0, f32::MAX),
+                    (width, height) => (width - 2.0 * AIR, height - 2.0 * AIR),
+                };
+                let within = |width: f32, height: f32| {
+                    (width / w.max(1) as f32)
+                        .min(height / h.max(1) as f32)
+                        .clamp(0.05, 1.0)
+                };
+                let fit = within(room_w, room_h);
                 let swipe = state.swipe;
                 match comparison {
                     Comparison::Side => {
-                        let half = (380.0 / w.max(1) as f32).min(1.0);
+                        // Two of them, and the name over each.
+                        let half = within((room_w - 16.0) / 2.0, room_h - 24.0);
                         div()
                             .flex()
                             .gap(px(16.0))
@@ -1476,6 +1491,16 @@ pub(crate) fn image(
             }
         }
     };
+    let room = std::rc::Rc::clone(&model.workspace_v4.compare_room);
+    let measure = gpui::canvas(
+        move |area, window, _| {
+            let now = (f32::from(area.size.width), f32::from(area.size.height));
+            if room.replace(now) != now {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    );
     div()
         .id("ws-image")
         .debug_selector(|| "ws-image".into())
@@ -1486,17 +1511,29 @@ pub(crate) fn image(
         .child(bar.child(ways))
         .child(
             div()
-                .id("ws-image-scroll")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_scroll()
-                .p(px(22.0))
                 .flex()
                 .flex_col()
-                .child(div().my_auto().child(body)),
+                .child(measure.absolute().size_full())
+                .child(
+                    div()
+                        .id("ws-image-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_scroll()
+                        .p(px(AIR))
+                        .flex()
+                        .flex_col()
+                        .child(div().my_auto().child(body)),
+                ),
         )
         .into_any_element()
 }
+
+/// The room around two pictures compared.
+const AIR: f32 = 22.0;
 
 /// The name of a side over a picture, which may be of any colour.
 fn side_name(words: &'static str) -> Div {

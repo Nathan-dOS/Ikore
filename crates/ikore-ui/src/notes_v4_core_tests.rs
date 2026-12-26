@@ -107,6 +107,24 @@ fn a_typed_capture_is_kept_first_and_the_wall_is_of_every_project(cx: &mut TestA
         "the note of the other project is on the wall"
     );
 
+    // A first reading that fails says so, and `Try again` reads them.
+    notes_fixture::readable(&harness, false);
+    model.update(visual, |model, cx| {
+        model.notes.loaded = false;
+        model.notes.snapshot = Default::default();
+        model.refresh_notes(cx);
+    });
+    wait(&model, visual, "the reading fails", |model, _| {
+        model.notes.error.is_some()
+    });
+    assert!(visual.debug_bounds("notes-unread").is_some());
+    notes_fixture::readable(&harness, true);
+    let again = visual.debug_bounds("notes-read-again").expect("a way");
+    visual.simulate_click(again.center(), gpui::Modifiers::default());
+    wait(&model, visual, "they are read again", |model, _| {
+        model.notes.error.is_none() && model.notes.note("from-shop").is_some()
+    });
+
     // Typed in the box: kept and redacted before the Scribe, which then refuses the command.
     let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
     model.update(visual, |model, cx| {

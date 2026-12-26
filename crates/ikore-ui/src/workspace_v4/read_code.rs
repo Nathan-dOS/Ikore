@@ -14,7 +14,7 @@ use gpui::{
 use ikore_core::workspace_reading::{Change, LineWriter};
 use ikore_editor::data::{RowKind, tree_rows};
 use ikore_editor::highlight::{Language, Token, highlight};
-use ikore_editor::tables::{LogLevel, LogParts, log_level, log_parts};
+use ikore_editor::tables::{LogLevel, LogParts, log_parts};
 use ikore_editor::{DiffMark, build_diff_rows};
 
 use super::{
@@ -109,7 +109,7 @@ struct Gutter {
     changed: Arc<HashSet<usize>>,
     authors: Option<Arc<Vec<LineWriter>>>,
     /// The colour of each agent that wrote here.
-    inks: HashMap<String, Rgba>,
+    inks: Rc<HashMap<String, Rgba>>,
     /// The text of each Star by the line it points at, and whether it is stale.
     stars: HashMap<usize, Vec<(String, String, bool)>>,
     arrived: Option<(Arc<HashSet<usize>>, std::time::Instant)>,
@@ -177,7 +177,17 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         .holder(&key)
         .map(|holder| (holder.agent.clone(), state.agent_ink(&holder.agent)));
     let authors = state.authors.get(&key.path).cloned().filter(|_| !elsewhere);
-    let inks = inks_of(state, authors.as_deref());
+    let touches = &state.agents.touches;
+    let written = (
+        &key,
+        authors
+            .as_ref()
+            .map(|authors| Arc::as_ptr(authors) as usize),
+        (touches.as_ptr() as usize, touches.len(), theme::is_dark()),
+    );
+    let inks = state
+        .memo
+        .get("inks", written, || inks_of(state, authors.as_deref()));
     let arrived = state
         .arrived
         .as_ref()
@@ -983,7 +993,14 @@ pub(crate) fn changes(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
         (Rc::new(rows), waiting, Rc::new(counts))
     });
     let (rows, waiting) = (Rc::clone(&made.0), made.1);
-    model.workspace_v4.change_counts = Rc::clone(&made.2);
+    if !Rc::ptr_eq(&model.workspace_v4.change_counts, &made.2) {
+        model.workspace_v4.change_counts = Rc::clone(&made.2);
+        // The panel, which tells them too, was built before this.
+        let model = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = model.update(cx, |_, cx| cx.notify());
+        });
+    }
     if rows.is_empty() && waiting {
         return empty("Reading the changes…");
     }
@@ -1507,7 +1524,7 @@ fn table_cell(cell: String, numeric: bool, width: f32, most: Option<f64>) -> Div
                 .rounded_full()
                 .bg(ground)
                 .text_size(px(11.5))
-                .text_color(ink)
+                .text_color(theme::pill_ink(ink))
                 .child(cell),
         ),
         None => frame.child(div().min_w_0().truncate().child(cell)),
@@ -1576,7 +1593,7 @@ fn log_line(
         LogLevel::Debug => theme::text_muted(),
         _ => theme::text(),
     };
-    let when = (time > 0.0).then(|| part(&parts.time, Some(time), theme::text_subtle()));
+    let when = (time > 0.0).then(|| part(&parts.time, Some(time), theme::text_muted()));
     let serious =
         part(&parts.level, Some(58.0), level_ink(level)).font_weight(FontWeight::SEMIBOLD);
     let who = (target > 0.0).then(|| {
@@ -1602,43 +1619,35 @@ pub(crate) fn log(
 ) -> AnyElement {
     let only = model.workspace_v4.log_only;
     let made_of = (&doc.key, &doc.revision, format!("{only:?}"));
+    let shape = Arc::clone(&doc.log);
     let shown: Rc<(Vec<usize>, usize)> = model.workspace_v4.memo.get("log", made_of, || {
-        let lines: Vec<usize> = (0..doc.line_count())
-            .filter(|&at| only.is_none_or(|level| log_level(doc.line(at)) == level))
+        let lines: Vec<usize> = shape
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| only.is_none_or(|level| line.level == level))
+            .map(|(at, _)| at)
             .collect();
         // The widest of the lines shown, which says how far they scroll sideways.
+        let before = shape.time + shape.target + 12;
         let widest = (0..lines.len())
-            .max_by_key(|&row| doc.line(lines[row]).len())
+            .max_by_key(|&row| {
+                let line = &shape.lines[lines[row]];
+                line.letters + if line.columns { before } else { 0 }
+            })
             .unwrap_or(0);
         (lines, widest)
     });
-    // How many there are of each, and the room the time and the module of a line take.
-    let about = model
-        .workspace_v4
-        .memo
-        .get("log-about", (&doc.key, &doc.revision), || {
-            let mut counts = [0_usize; 5];
-            let (mut time, mut target) = (0, 0);
-            for at in 0..doc.line_count() {
-                let line = doc.line(at);
-                counts[log_level(line) as usize] += 1;
-                if at < 2_000
-                    && let Some(parts) = log_parts(line)
-                {
-                    time = time.max(parts.time.len());
-                    target = target.max(line[parts.target].chars().count());
-                }
-            }
-            let room = |letters: usize, most: usize| match letters.min(most) {
-                0 => 0.0,
-                letters => letters as f32 * 7.1 + 14.0,
-            };
-            (counts, room(time, 32), room(target, 30))
-        });
+    // The room the time and the module of a line take.
+    let room = |letters: usize| match letters {
+        0 => 0.0,
+        letters => letters as f32 * 7.1 + 14.0,
+    };
+    let columns = (room(shape.time), room(shape.target));
+    let counts = shape.counts;
     let (count, widest) = (shown.0.len(), shown.1);
     let drawn = Arc::clone(doc);
     let marks = model.ws_marks(&doc.key);
-    let columns = (about.1, about.2);
     let list = uniform_list(
         "ws-log-rows",
         count,
@@ -1647,7 +1656,7 @@ pub(crate) fn log(
                 .map(|row| {
                     let at = shown.0[row];
                     let line = drawn.line(at);
-                    let level = log_level(line);
+                    let level = shape.lines[at].level;
                     let row = div()
                         .h(px(CODE_LINE))
                         .min_w_full()
@@ -1659,7 +1668,7 @@ pub(crate) fn log(
                         })
                         .child(number(Some(at + 1), 48.0));
                     let over = marks.over(at, 0, line.len());
-                    match log_parts(line) {
+                    match log_parts(line).filter(|_| shape.lines[at].columns) {
                         Some(parts) => log_line(row, line, at, level, &parts, columns, &over, cx),
                         // A line of another shape, such as one of a stack trace, as it is.
                         None => {
@@ -1719,7 +1728,7 @@ pub(crate) fn log(
                     } else {
                         theme::text_subtle()
                     })
-                    .child(about.0[level as usize].to_string()),
+                    .child(counts[level as usize].to_string()),
             )
     };
     let levels: Vec<_> = [
@@ -1729,7 +1738,7 @@ pub(crate) fn log(
         ("debug", LogLevel::Debug),
     ]
     .into_iter()
-    .filter(|(_, level)| about.0[*level as usize] > 0 || only == Some(*level))
+    .filter(|(_, level)| counts[*level as usize] > 0 || only == Some(*level))
     .map(|(words, level)| {
         // A second click shows them all again.
         chip(words, level).on_click(cx.listener(move |model, _, _, cx| {

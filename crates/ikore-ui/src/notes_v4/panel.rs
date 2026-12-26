@@ -187,6 +187,7 @@ fn notebook(model: &AppModel) -> Vec<Div> {
         return vec![
             numbers.child(
                 div()
+                    .text_size(px(12.0))
                     .text_color(theme::text_muted())
                     .child("The notes were not read yet."),
             ),

@@ -22,7 +22,7 @@ use crate::forge_v4::view::button;
 use crate::icons::Icon;
 use crate::motion;
 use crate::selectable_message::SelectableMessage;
-use crate::sizing::StyledExt;
+use crate::sizing::{StyledExt, with_rem};
 use crate::theme;
 use crate::widgets::{ButtonVariant, StateMark, icon, info_tip, state_mark};
 
@@ -30,11 +30,15 @@ use crate::widgets::{ButtonVariant, StateMark, icon, info_tip, state_mark};
 const PAGE_WIDTH: f32 = 760.0;
 
 /// Text the developer can select and copy, without the margin a message leaves under it.
-fn selectable(id: impl Into<SharedString>, text: impl Into<String>) -> Div {
+///
+/// A message sizes its words by the rem and not by the text around it, so it is given the rem
+/// that makes them `size`.
+fn selectable(id: impl Into<SharedString>, text: impl Into<String>, size: f32) -> Div {
+    let rem = size / 0.875;
     div()
         .min_w_0()
-        .mb(px(-12.0))
-        .child(SelectableMessage::new(id, text))
+        .mb(px(-0.75 * rem))
+        .child(with_rem(px(rem), SelectableMessage::new(id, text)))
 }
 
 /// A note between its card and its page (`R119`). The note itself grows out of the card and
@@ -470,10 +474,11 @@ fn state_box(
                 technical
                     .filter(|_| model.notes.failure_open)
                     .map(|detail| {
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme::text_subtle())
-                            .child(selectable(format!("note-technical:{}", note.id), detail))
+                        div().text_color(theme::text_subtle()).child(selectable(
+                            format!("note-technical:{}", note.id),
+                            detail,
+                            12.0,
+                        ))
                     }),
             )
             .into_any_element(),
@@ -533,8 +538,11 @@ pub(crate) fn summary_block(
                     .rounded_r(px(9.0))
                     .bg(glow_of(strength))
             }))
-            .text_size(px(14.0))
-            .child(selectable(format!("note-summary:{}", note.id), summary))
+            .child(selectable(
+                format!("note-summary:{}", note.id),
+                summary,
+                14.0,
+            ))
             .into_any_element(),
     )
 }
@@ -649,11 +657,11 @@ pub(crate) fn raw_words_section(
                     .border_1()
                     .border_color(theme::border())
                     .bg(theme::surface_raised())
-                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child(selectable(
                         format!("note-raw:{}", note.id),
                         note.raw_input.clone(),
+                        13.0,
                     )),
             )
         })
@@ -775,8 +783,8 @@ pub(crate) fn suggestions(note: &CompanionNote) -> [&'static str; 2] {
     ["Make the note shorter", other]
 }
 
-/// The conversation reads a little smaller than the note it is about.
-const TALK: f32 = 12.0;
+/// The conversation reads a little smaller than the summary of the note.
+const TALK: f32 = 13.0;
 
 fn scribe_name() -> Div {
     div()
@@ -808,8 +816,11 @@ fn exchange(
                     .border_1()
                     .border_color(theme::mix(theme::accent(), theme::border(), 0.3))
                     .bg(theme::accent_soft())
-                    .text_size(px(TALK))
-                    .child(selectable(format!("note-you:{}", turn.id), message.clone())),
+                    .child(selectable(
+                        format!("note-you:{}", turn.id),
+                        message.clone(),
+                        TALK,
+                    )),
             ),
         );
     }
@@ -840,6 +851,7 @@ fn exchange(
                 .child(selectable(
                     format!("note-scribe:{}", turn.id),
                     reply.clone(),
+                    TALK,
                 ))
                 .when(can_undo, |line| {
                     line.child(button(

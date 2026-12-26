@@ -22,6 +22,8 @@ use crate::widgets::{ButtonVariant, icon, info_tip};
 pub(crate) const TRANSCRIBING: &str = "voice:transcribing";
 /// The room a field keeps before its words.
 const FIELD_INSET: f32 = 9.0;
+/// Under this width, the sources are told by their drawings.
+const NARROW: f32 = 900.0;
 /// The widest the capture box goes.
 const CAPTURE_WIDTH: f32 = 900.0;
 
@@ -58,6 +60,10 @@ pub(crate) enum Empty {
 /// The rows of what the wall shows now.
 pub(crate) fn rows(model: &AppModel, open_project: Option<&str>) -> Vec<Row> {
     let notes = &model.notes;
+    if !notes.known() && notes.error.is_some() {
+        // Nothing to review or to filter; a note can still be written.
+        return vec![Row::Capture, Row::Empty(Empty::Unread)];
+    }
     let mut rows = vec![Row::Capture, Row::Tools];
     let now = notes.now();
     let listed: Vec<_> = notes.listed().collect();
@@ -70,9 +76,7 @@ pub(crate) fn rows(model: &AppModel, open_project: Option<&str>) -> Vec<Row> {
             .as_deref()
             .is_none_or(|project| open_project == Some(project));
     if listed.is_empty() && !transcribing {
-        rows.push(Row::Empty(if !notes.known() && notes.error.is_some() {
-            Empty::Unread
-        } else if !notes.known() {
+        rows.push(Row::Empty(if !notes.known() {
             Empty::Loading
         } else if notes.filtering() {
             Empty::NoMatches
@@ -202,7 +206,9 @@ fn row(
             .justify_center()
             .text_size(px(11.5))
             .text_color(theme::text_subtle())
-            .child(format!("Showing the newest {LIST_LIMIT} notes."))
+            .child(format!(
+                "Showing the newest {LIST_LIMIT} notes and the pinned ones."
+            ))
             .into_any_element(),
     };
     div()
@@ -512,6 +518,9 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             })
         })
         .collect();
+    // With the panel open in a small window, the drawing of each source says it by itself, so the
+    // filters stay on one line.
+    let narrow = (1.0..NARROW).contains(&f32::from(notes.stage.get().size.width));
     let sources = [
         (NoteSource::Voice, "voice", "Voice", Icon::Mic),
         (NoteSource::Text, "text", "Text", Icon::Keyboard),
@@ -539,7 +548,13 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 theme::text_muted()
             },
         ))
-        .child(label)
+        .map(|chip| {
+            if narrow {
+                chip.tooltip(crate::widgets::text_tooltip(label))
+            } else {
+                chip.child(label)
+            }
+        })
         .child(
             div()
                 .text_size(px(11.0))
@@ -678,10 +693,7 @@ fn nothing(empty: Empty, model: &AppModel, cx: &mut Context<AppModel>) -> AnyEle
         Empty::Loading => ("", "Reading the notes…".to_owned()),
         Empty::Unread => (
             "The notes could not be read.",
-            format!(
-                "They are still where they were. {}",
-                model.notes.error.as_deref().unwrap_or_default()
-            ),
+            model.notes.error.clone().unwrap_or_default(),
         ),
         Empty::NoNotes => (
             "No notes yet.",

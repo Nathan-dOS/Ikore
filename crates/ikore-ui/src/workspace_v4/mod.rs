@@ -409,6 +409,8 @@ pub(crate) struct WorkspaceV4 {
     pub(crate) revealed: HashSet<usize>,
     pub(crate) open_cells: HashSet<(FileKey, usize)>,
     pub(crate) comparison: Comparison,
+    /// The room the comparison of two pictures has, measured as it is drawn.
+    pub(crate) compare_room: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     /// Where each drawing and picture looked at closely stands.
     pub(crate) lenses: HashMap<SharedString, lens::Lens>,
     /// What is open over the whole reading.

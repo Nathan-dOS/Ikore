@@ -268,7 +268,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                 .text_color(theme::text())
                 .child(key.name().to_owned()),
         );
-        if let Some((symbol, kind)) = model.ws_symbol() {
+        if let Some(symbol) = model.ws_symbol() {
             left = left.child(separator()).child(
                 div()
                     .id("ws-symbol")
@@ -287,8 +287,12 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                         model.workspace_v4.symbol_menu = !model.workspace_v4.symbol_menu;
                         cx.notify();
                     }))
-                    .child(icon(symbol_icon(kind), px(12.0), theme::text_muted()))
-                    .child(div().min_w_0().truncate().child(symbol)),
+                    .child(icon(
+                        symbol_icon(symbol.kind),
+                        px(12.0),
+                        theme::text_muted(),
+                    ))
+                    .child(div().min_w_0().truncate().child(symbol.label())),
             );
         }
     }

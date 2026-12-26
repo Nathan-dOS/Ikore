@@ -816,10 +816,12 @@ fn structure_tab(
         },
         (!doc.symbols.is_empty()).then(|| counted(doc.symbols.len())),
     );
-    // The one in view is lit, as the reading moves.
-    let here = model
-        .ws_symbol()
-        .and_then(|(name, _)| doc.symbols.iter().rposition(|each| each.label() == name));
+    // The one in view is lit, as the reading moves. Names repeat; lines do not.
+    let here = model.ws_symbol().and_then(|here| {
+        doc.symbols
+            .iter()
+            .rposition(|each| each.line == here.line && each.name == here.name)
+    });
     if doc.symbols.is_empty() {
         list = list.child(muted("This type has no structure to list."));
     }
@@ -1044,11 +1046,14 @@ fn agents_tab(
             .gap(px(1.5))
             .rounded(px(4.0))
             .overflow_hidden()
-            .children(shares.iter().map(|(name, lines)| {
+            // Two agents of one role have one colour: the name is on hover too.
+            .children(shares.iter().enumerate().map(|(at, (name, lines))| {
                 div()
+                    .id(("ws-share", at))
                     .h_full()
                     .w(gpui::relative(*lines as f32 / total))
                     .bg(ink(name))
+                    .tooltip(crate::widgets::text_tooltip(name.clone()))
             }));
         let names = shares.iter().map(|(name, lines)| {
             div()
@@ -1238,7 +1243,7 @@ fn star_tab(
                         .rounded_full()
                         .bg(theme::mix(tone, theme::surface(), 0.16))
                         .text_size(px(11.0))
-                        .text_color(tone)
+                        .text_color(theme::pill_ink(tone))
                         .child(words_state),
                 ),
         )
