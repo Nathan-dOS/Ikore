@@ -125,6 +125,38 @@ pub(crate) enum VisualQaScenario {
     Notes(crate::notes_v4::shots::Shot),
     /// 4F: every live icon at eleven instants.
     LiveIcons,
+    /// 4F: every face and every situation of a quota ring.
+    QuotaRings,
+    /// 4F: the card of one ring, kept open.
+    QuotaCard(QuotaCard),
+}
+
+/// The cards of the quota in the captures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuotaCard {
+    Codex,
+    Claude,
+    Antigravity,
+    Low,
+    Over,
+    Turned,
+    Stale,
+    Extra,
+    Notice,
+}
+
+impl QuotaCard {
+    pub(crate) const ALL: [(Self, &'static str); 9] = [
+        (Self::Codex, "4f-card-codex"),
+        (Self::Claude, "4f-card-claude"),
+        (Self::Antigravity, "4f-card-antigravity"),
+        (Self::Low, "4f-card-low"),
+        (Self::Over, "4f-card-over"),
+        (Self::Turned, "4f-card-turned"),
+        (Self::Stale, "4f-card-stale"),
+        (Self::Extra, "4f-card-extra"),
+        (Self::Notice, "4f-card-notice"),
+    ];
 }
 
 impl VisualQaScenario {
@@ -219,6 +251,12 @@ impl VisualQaScenario {
             "4d5a-wide" => Some(Self::HomeWide),
             "4d5a-project" => Some(Self::HomeProject),
             "4f-icons" => Some(Self::LiveIcons),
+            "4f-rings" => Some(Self::QuotaRings),
+            "demo-4f" => Some(Self::HomeQueue),
+            raw if raw.starts_with("4f-card-") => QuotaCard::ALL
+                .into_iter()
+                .find(|(_, id)| *id == raw)
+                .map(|(card, _)| Self::QuotaCard(card)),
             raw => crate::logs_v4::shots::Shot::parse(raw)
                 .map(Self::Logs)
                 .or_else(|| crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge))
@@ -312,6 +350,11 @@ impl VisualQaScenario {
             Self::HomeWide => "4d5a-wide",
             Self::HomeProject => "4d5a-project",
             Self::LiveIcons => "4f-icons",
+            Self::QuotaRings => "4f-rings",
+            Self::QuotaCard(card) => QuotaCard::ALL
+                .into_iter()
+                .find(|(known, _)| *known == card)
+                .map_or("4f-card", |(_, id)| id),
             Self::Forge(shot) => shot.id(),
             Self::Logs(shot) => shot.id(),
             Self::Observatory(shot) => shot.id(),
@@ -935,13 +978,21 @@ impl AppModel {
             VisualQaScenario::ShellCollapsedPanel
             | VisualQaScenario::PipelinesTerminals
             | VisualQaScenario::PipelinesResources => (true, false),
-            VisualQaScenario::LiveIcons => (false, false),
+            VisualQaScenario::LiveIcons | VisualQaScenario::QuotaRings => (false, false),
+            VisualQaScenario::QuotaCard(_) => (false, true),
             _ => (true, true),
         };
         self.projects_sidebar.open = sidebar;
         self.set_context_rail_collapsed(!panel, cx);
         match scenario {
-            VisualQaScenario::LiveIcons => self.select_view(AppView::Home, cx),
+            VisualQaScenario::LiveIcons | VisualQaScenario::QuotaRings => {
+                self.select_view(AppView::Home, cx);
+            }
+            VisualQaScenario::QuotaCard(card) => {
+                self.seed_home_demo(false, cx);
+                self.select_view(AppView::Home, cx);
+                self.show_quota_card(card, cx);
+            }
             VisualQaScenario::ShellOverview => self.select_view(AppView::Pulsations, cx),
             VisualQaScenario::ShellLearning => self.select_view(AppView::Learning, cx),
             VisualQaScenario::CompanionTab
@@ -1063,7 +1114,7 @@ impl AppModel {
             }
             VisualQaScenario::ShellUsage => {
                 self.select_view(AppView::Agents, cx);
-                self.toggle_quota_popover(window, cx);
+                self.open_quota_card(ikore_core::terminals::CliBackend::Claude, true, cx);
             }
             VisualQaScenario::ShellNotices => {
                 self.select_view(AppView::Agents, cx);
@@ -1326,6 +1377,42 @@ pub(crate) fn component_gallery(
             .child(wide)
             .into_any_element(),
     )
+}
+
+impl AppModel {
+    fn show_quota_card(&mut self, card: QuotaCard, cx: &mut Context<Self>) {
+        use crate::quota_ring::gallery::{Example, demo, overview};
+        use ikore_core::terminals::CliBackend::{Antigravity, Claude, Codex};
+        let claude = |five: f64, resets_in: i64| {
+            Example::new(
+                Claude,
+                "Max",
+                &[(10_080, 72.0, 4_560), (300, five, resets_in)],
+            )
+            .models(&[("Opus", 12.0), ("Sonnet", 80.0)])
+        };
+        let (seen, backend) = match card {
+            QuotaCard::Codex => (demo(41.0), Codex),
+            QuotaCard::Claude | QuotaCard::Extra => (demo(41.0), Claude),
+            QuotaCard::Antigravity => (demo(41.0), Antigravity),
+            QuotaCard::Low => (overview(vec![claude(18.0, 130)]), Claude),
+            QuotaCard::Over => (overview(vec![claude(0.0, 130)]), Claude),
+            QuotaCard::Turned => (overview(vec![claude(41.0, -4).read_ago(6)]), Claude),
+            QuotaCard::Stale => (overview(vec![claude(41.0, 130).read_ago(23)]), Claude),
+            QuotaCard::Notice => (overview(vec![claude(41.0, 130).notice()]), Claude),
+        };
+        self.quota.overview = Some(seen);
+        if card == QuotaCard::Extra {
+            self.quota.accounts.insert(Claude, "work".into());
+        }
+        self.open_quota_card(backend, true, cx);
+    }
+}
+
+/// Every situation of a quota ring, for the captures only.
+pub(crate) fn ring_gallery(model: &AppModel) -> Option<gpui::AnyElement> {
+    (model.visual_qa.as_ref()?.scenario == VisualQaScenario::QuotaRings)
+        .then(crate::quota_ring::gallery::sheet)
 }
 
 /// The movement of the live icons, instant by instant, for the captures only.

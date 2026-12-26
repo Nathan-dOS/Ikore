@@ -2525,8 +2525,10 @@ fn connections_show_cli_plan_windows_without_an_open_project_and_keep_bars_insid
     }
 }
 
+/// The page of a Codex agent shows the bars of its CLI, under Configuration (ADR-040 M7). The
+/// rings and their card, which took the place of the header pill, are tested in `quota_ring`.
 #[gpui::test]
-fn the_quota_pill_shows_the_worst_window_and_opens_every_window(cx: &mut TestAppContext) {
+fn the_page_of_an_agent_shows_the_quota_of_its_cli(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     model.update(visual, |model, cx| {
         model.quota.overview = Some(quota_overview_fixture());
@@ -2534,53 +2536,6 @@ fn the_quota_pill_shows_the_worst_window_and_opens_every_window(cx: &mut TestApp
     });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
-        select(&model, visual, AppView::Home);
-        let header = visual.debug_bounds("header").unwrap();
-        let context = visual.debug_bounds("header-context").unwrap();
-        let pill = visual.debug_bounds("header-quota").unwrap();
-        let health = visual.debug_bounds("header-health").unwrap();
-        assert!(
-            context.right() <= pill.left(),
-            "pill overlaps the readout at {width}"
-        );
-        assert!(pill.right() <= health.left());
-        assert!(pill.top() >= header.top() && pill.bottom() <= header.bottom());
-        assert!(pill.size.width > px(60.0));
-
-        click(visual, "header-quota");
-        let popover = visual
-            .debug_bounds("quota-popover")
-            .expect("the pill opens the popover");
-        assert!(popover.top() >= header.bottom());
-        assert!(popover.right() <= px(width) && popover.left() >= px(0.0));
-        for backend in ["codex", "claude", "antigravity"] {
-            let section = visual
-                .debug_bounds(leak(format!("quota:popover:{backend}")))
-                .unwrap();
-            assert!(section.left() >= popover.left() && section.right() <= popover.right());
-        }
-        for index in 0..2 {
-            let bar = visual
-                .debug_bounds(leak(format!("quota-window:popover:codex:{index}:bar")))
-                .unwrap();
-            assert!(bar.size.width > px(150.0));
-        }
-        // Signed out: a state line, no bar.
-        assert!(
-            visual
-                .debug_bounds("quota-window:popover:antigravity:0")
-                .is_none()
-        );
-        assert!(visual.debug_bounds("quota-disclosure:claude").is_some());
-        model.update(visual, |model, cx| {
-            assert!(model.quota.popover_open);
-            model.quota.popover_open = false;
-            cx.notify();
-        });
-        visual.run_until_parked();
-
-        // The Agents card of a Codex agent shows the same bars, tightest first,
-        // under Configuration (ADR-040 M7).
         select(&model, visual, AppView::Agents);
         open_agent_drawer(&model, visual, crate::agents::AgentDetailTab::Configuration);
         let column = visual.debug_bounds("agents-cli-scroll").unwrap();
@@ -2591,27 +2546,6 @@ fn the_quota_pill_shows_the_worst_window_and_opens_every_window(cx: &mut TestApp
             .unwrap();
         assert!(tightest.size.width > px(150.0));
     }
-}
-
-#[gpui::test]
-fn the_quota_pill_is_hidden_when_no_metered_cli_is_installed(cx: &mut TestAppContext) {
-    // A separate window: debug bounds are never cleared between frames.
-    let (_, visual) = cx.add_window_view(|_, cx| {
-        let mut model = fixture(cx);
-        let mut overview = quota_overview_fixture();
-        for quota in &mut overview.backends {
-            quota.state = ikore_core::quota::QuotaState::Unavailable(
-                ikore_core::quota::UnavailableReason::CliMissing,
-            );
-            quota.snapshot = None;
-        }
-        model.quota.overview = Some(overview);
-        model
-    });
-    visual.simulate_resize(size(px(960.0), px(640.0)));
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("header-health").is_some());
-    assert!(visual.debug_bounds("header-quota").is_none());
 }
 #[gpui::test]
 fn permanent_deletion_keeps_settings_open_and_prevents_page_navigation(cx: &mut TestAppContext) {

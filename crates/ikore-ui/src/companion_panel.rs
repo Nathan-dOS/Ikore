@@ -518,12 +518,10 @@ fn scope_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
         .as_ref()
         .and_then(|record| record.cli_backend)
         .and_then(|backend| {
+            let account = model.quota.accounts.get(&backend).map(String::as_str);
             let quota = model.quota.backend(backend)?;
-            let window = quota.tightest(chrono::Utc::now())?;
-            Some(format!(
-                "{} used",
-                crate::quota_bar::percent(window.used_percent)
-            ))
+            let reading = crate::quota_ring::Reading::new(quota, account, chrono::Utc::now());
+            reading.tightest().map(crate::quota_ring::Bar::words)
         })
         .unwrap_or_else(|| "not known".into());
     let mut reach = section(

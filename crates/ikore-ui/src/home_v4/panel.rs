@@ -1077,19 +1077,16 @@ fn system(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
         .iter()
         .flat_map(|overview| &overview.backends)
         .filter_map(|quota| {
-            let window = quota
-                .snapshot
-                .as_ref()?
-                .windows
-                .iter()
-                .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))?;
-            let full = window.used_percent >= 100.0;
-            let words = match window.resets_at.filter(|back| full && *back > now) {
+            // The same number as its ring at the top.
+            let reading = crate::quota_ring::Reading::new(quota, None, now);
+            let window = reading.tightest()?;
+            let full = window.is_over();
+            let words = match window.resets_at.filter(|_| full) {
                 Some(back) => format!(
-                    "100%, back at {}",
+                    "limit reached, back at {}",
                     back.with_timezone(&chrono::Local).format("%H:%M")
                 ),
-                None => format!("{}% used", window.used_percent.round()),
+                None => window.words(),
             };
             Some(row(
                 if full {

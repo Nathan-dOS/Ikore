@@ -323,7 +323,8 @@ pub(crate) fn evaluate_preflight(
             code: "quota_near_limit",
             severity: PreflightSeverity::Warning,
             message: format!(
-                "The account closest to its limit is at {pct}%. A run may wait for the quota to come back."
+                "The account closest to its limit has {}% left. A run may wait for the quota to come back.",
+                100 - pct.min(100)
             ),
         });
     }

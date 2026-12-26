@@ -637,7 +637,6 @@ thread_local! {
 }
 
 /// How many frames the icons have asked for. An icon at rest asks for none.
-#[allow(dead_code)]
 pub(crate) fn frames_asked() -> u64 {
     FRAMES_ASKED.get()
 }

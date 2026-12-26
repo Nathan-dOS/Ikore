@@ -125,6 +125,7 @@ impl AppModel {
             .as_ref()
             .map(ToString::to_string);
         self.follow_host_project(project.clone(), cx);
+        self.follow_quota_accounts(true, cx);
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -331,11 +332,23 @@ impl AppModel {
                 &[25, 50, 75, 100],
                 "%",
             ),
+            // The limit is of what was spent; what is left stands beside it, so nobody inverts it.
             "host-quota-limit" => numbers(
                 u64::from(limits.quota_limit_percent),
                 &[70, 80, 90, 95, 100],
-                "%",
-            ),
+                "% used",
+            )
+            .into_iter()
+            .map(|choice| {
+                let spent: u64 = choice.value.parse().unwrap_or(100);
+                let left = 100_u64.saturating_sub(spent);
+                Choice::new(
+                    choice.value,
+                    format!("{} · {left}% left", choice.label),
+                    choice.selected,
+                )
+            })
+            .collect(),
             "host-cleanup-threshold" => numbers(
                 self.host_settings.cleanup_threshold_gb.max(1),
                 &[5, 20, 50, 100, 300],

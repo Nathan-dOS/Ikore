@@ -175,7 +175,12 @@ fn connection_card(
                 card = card.child(quota_bar::disclosure_banner(disclosure, cx));
             }
             if cli.state == CliAvailabilityState::Available {
-                card = card.child(quota_bar::windows_block(quota, "settings", Utc::now()));
+                card = card.child(quota_bar::windows_block(
+                    quota,
+                    None,
+                    "settings",
+                    Utc::now(),
+                ));
             }
             card = card.child(sources(quota));
             if let Some(switch) = endpoint_switch(quota, overview, cx) {
