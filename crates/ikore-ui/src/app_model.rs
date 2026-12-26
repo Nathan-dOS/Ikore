@@ -677,6 +677,7 @@ impl AppModel {
         model.hydrate_ui_preferences();
         model.hydrate_pipelines_v4_local_state(cx);
         model.performance_probe = crate::performance::start_probe();
+        model.quota.measured = model.performance_probe.is_some();
         model.visual_qa = crate::visual_qa::VisualQaSession::from_environment();
         model
     }

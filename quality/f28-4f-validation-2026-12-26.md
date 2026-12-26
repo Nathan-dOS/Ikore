@@ -1,7 +1,7 @@
 # Feature 28 Sublayer 4F: live icons and quota rings (2026-12-26)
 
 - **Branches**: `feat/f28-camada-4-f1` to `-f5`, base `674a936` (the Layer 4 integration with the finishing pass 2, PR #116).
-- **Policy**: offline, isolated `IKORE_DATA_DIR`, no real CLI, model, account or provider, no edit to `third_party/gpui`, nothing merged into `main`.
+- **Policy**: offline, isolated `IKORE_DATA_DIR`, no real model or provider, no edit to `third_party/gpui`, nothing merged into `main`. One departure, in the `idle` measures: see "What the measures did".
 - **Migration**: `V117__quota_usage_requests.sql`, one new table (`quota_request_snapshots`) and one view (`quota_history`); no existing table changes shape.
 
 ## What it delivers
@@ -32,6 +32,19 @@ pointer on it, and also when the pointer jumped from the ring to it in one move;
 around the ring of Antigravity; the pencil of Notes out of place; and two different numbers for
 Antigravity on two screens. Continuous integration found that the fixture CLI mistook a Companion
 launch for `get_usage`, and one wrong expectation in a test of this delivery.
+
+## What the measures did
+
+The `idle` scenario of `benchmark-ui-latency.ps1` opens the real app, and an active window reads the
+plan of the CLIs installed on the machine. That was so before 4F, for Codex and Antigravity; with
+4F it also starts Claude Code for `get_usage`. The six `idle` rounds of this delivery most likely
+did it on the developer's machine. It asks for numbers of the plan and no model, and the data
+folder of each round is deleted at the end, so there is no record to confirm it. The other
+scenarios, the captures and the demonstration put the core aside before anything is read.
+
+An app opened to be measured now reads no account (`an_app_that_is_measured_reads_no_account`).
+Two more `idle` rounds, with the process tree of the app read about three times a second, saw no
+process but the console of the debug build.
 
 ## Evidence
 
@@ -67,11 +80,11 @@ Release build, 1440x900, 120 Hz, nothing else building or testing
 In `rail-live` the pointer of the measured window walks over the whole rail and the rings, by
 messages to that window alone.
 
-**At rest.** Icons and rings asked for no frame in 1,200 frames of the `idle` scenario (13.6 s),
-in both rounds; the same count gave 1,800 and 114 with the pointer on the rail. The count comes from
-the debug build of `c09cb09`, which began to count after the warm-up: a state of the status bar
-plays once, for half a second, while the app opens. The isolated app has no quota to show, so
-`rings_at_rest_and_with_reduced_motion_ask_for_no_frame` covers three rings on the screen.
+**At rest.** Icons and rings asked for no frame in 1,200 frames of the `idle` scenario
+(`-WarmupSamples 240`), in every round; the same count gave 1,800 and 114 with the pointer on the
+rail. The count comes from debug builds, since it began to skip the warm-up after the release build:
+a state of the status bar plays once, for half a second, while the app opens. With three rings on
+the screen, `rings_at_rest_and_with_reduced_motion_ask_for_no_frame` says the same.
 
 ## Not verified here
 

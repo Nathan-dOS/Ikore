@@ -167,6 +167,26 @@ fn no_place_shows_the_number_of_the_main_account_to_a_project_of_another(cx: &mu
     assert_eq!(tightest(visual), None);
 }
 
+/// The app that is measured is the real one, with the CLIs of whoever measures it.
+#[gpui::test]
+fn an_app_that_is_measured_reads_no_account(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, demo(41.0));
+    let harness = ikore_test_support::CoreTestHarness::new();
+    model.update(visual, |model, cx| {
+        let backend = crate::settings::CoreSettingsBackend::new(harness.core());
+        model.settings_backend = Some(std::sync::Arc::new(backend));
+        model.quota.measured = true;
+        model.quota.window_active = false;
+        model.quota.overview = None;
+        // The three ways a reading begins: the window, the clock and the hand.
+        model.note_window_activation(true, cx);
+        model.refresh_quota(false, cx);
+        model.refresh_quota(true, cx);
+        assert!(!model.quota.loading, "a measure asked for the quota");
+        model.settings_backend = None;
+    });
+}
+
 #[test]
 fn antigravity_without_its_own_group_has_an_empty_ring() {
     let mut quota = Example::new(CliBackend::Antigravity, "Pro", &[])
