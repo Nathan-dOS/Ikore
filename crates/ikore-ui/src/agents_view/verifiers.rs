@@ -15,9 +15,10 @@ use ikore_core::terminals::{CliBackend, ThinkingLevel};
 use crate::agents::{AgentDetailTab, AgentIdentifier, AgentsModel, CliModelPickerTarget};
 use crate::agents_canvas::layout::stage_column;
 use crate::agents_canvas::{CanvasNode, NodeState};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode};
+use crate::animated_icon::AnimatedIcon;
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::session::HeaderNoticeKind;
 use crate::text_input::NativeTextInput;
 use crate::theme;
@@ -283,7 +284,7 @@ pub(super) fn canvas_verifiers(
                     agent: AgentIdentifier::StageVerifier(verifier.id.clone()),
                     label: verifier.label.clone(),
                     color: theme::purple(),
-                    clip: AnimClip::AgentsOracle,
+                    clip: LiveIcon::Eye,
                     state,
                     status,
                     transport: verifier_transport(model, &verifier.agent, cx),
@@ -376,10 +377,9 @@ pub(super) fn verifier_synthesis(
                 .items_center()
                 .gap_2()
                 .child(
-                    AnimatedIcon::clip(
+                    AnimatedIcon::live(
                         format!("verifier-header-icon:{}", verifier.id),
-                        AnimClip::AgentsOracle,
-                        PlayMode::HoverOneshot,
+                        LiveIcon::Eye,
                         px(16.0),
                         theme::purple(),
                     )

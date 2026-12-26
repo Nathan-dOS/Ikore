@@ -6,9 +6,10 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prel
 use ikore_core::llm::AgentRole;
 
 use crate::agents::{AgentDetailTab, AgentIdentifier, ApiActivityFilter};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode};
+use crate::animated_icon::AnimatedIcon;
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use super::config::grid_field;
@@ -59,10 +60,9 @@ pub(super) fn api_detail_panel(
                     .items_center()
                     .gap_3()
                     .child(
-                        AnimatedIcon::clip(
+                        AnimatedIcon::live(
                             format!("agent-api-header-icon:{}", role.as_str()),
-                            AnimClip::AgentsApi,
-                            PlayMode::HoverOneshot,
+                            LiveIcon::Chip,
                             px(16.0),
                             theme::agent_color(role),
                         )
@@ -143,10 +143,9 @@ pub(super) fn api_detail_panel(
                                 .items_center()
                                 .gap_3()
                                 .child(
-                                    AnimatedIcon::clip(
+                                    AnimatedIcon::live(
                                         format!("agent-api-free-form-icon:{inner_slot_id}"),
-                                        AnimClip::AgentsApi,
-                                        PlayMode::HoverOneshot,
+                                        LiveIcon::Chip,
                                         px(16.0),
                                         theme::accent(),
                                     )
@@ -303,10 +302,9 @@ pub(super) fn api_inline_editor(
                 .gap_2()
                 // Same marker as the CLI card: the agent colour beside the title, not the outline.
                 .child(
-                    AnimatedIcon::clip(
+                    AnimatedIcon::live(
                         format!("agent-api-config-icon:{}", role.as_str()),
-                        AnimClip::AgentsApi,
-                        PlayMode::HoverOneshot,
+                        LiveIcon::Chip,
                         px(15.0),
                         theme::agent_color(role),
                     )
@@ -526,10 +524,9 @@ pub(super) fn free_form_api_inline_editor(
                     .items_center()
                     .gap_2()
                     .child(
-                        AnimatedIcon::clip(
+                        AnimatedIcon::live(
                             format!("agent-api-free-form-config-icon:{slot_id}"),
-                            AnimClip::AgentsApi,
-                            PlayMode::HoverOneshot,
+                            LiveIcon::Chip,
                             px(15.0),
                             theme::accent(),
                         )

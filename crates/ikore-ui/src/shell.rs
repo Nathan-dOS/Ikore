@@ -1434,10 +1434,9 @@ fn top_breadcrumb_line(
                             .items_center()
                             .gap_1()
                             .child(
-                                crate::animated_icon::AnimatedIcon::clip(
+                                crate::animated_icon::AnimatedIcon::live(
                                     "topline-show-panel-anim",
-                                    crate::animated_icon::AnimClip::PanelOpen,
-                                    crate::animated_icon::PlayMode::HoverOneshot,
+                                    crate::live_icon::LiveIcon::PanelOpen,
                                     px(13.0),
                                     if forced_collapsed {
                                         theme::text_subtle()
@@ -1901,12 +1900,12 @@ fn header_health(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .into()
         })
         .child(
-            crate::animated_icon::AnimatedIcon::clip(
+            crate::animated_icon::AnimatedIcon::from_spec(
                 "header-health-glyph",
                 if needs_resync {
-                    crate::animated_icon::AnimClip::StatusError
+                    crate::animated_icon::IconHoverSpec::Clip(crate::animated_icon::AnimClip::Error)
                 } else {
-                    crate::animated_icon::AnimClip::HeaderHealth
+                    crate::animated_icon::IconHoverSpec::Live(crate::live_icon::LiveIcon::Health)
                 },
                 crate::animated_icon::PlayMode::HoverOneshot,
                 crate::widgets::ICON_SIZE,

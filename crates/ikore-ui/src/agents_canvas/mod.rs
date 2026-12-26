@@ -23,9 +23,10 @@ use gpui::{
 };
 
 use crate::agents::AgentIdentifier;
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode, StatusGlyph, status_glyph};
+use crate::animated_icon::{AnimatedIcon, StatusGlyph, status_glyph};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use constants::{
@@ -54,7 +55,7 @@ pub(crate) struct CanvasNode {
     pub(crate) agent: AgentIdentifier,
     pub(crate) label: String,
     pub(crate) color: Rgba,
-    pub(crate) clip: AnimClip,
+    pub(crate) clip: LiveIcon,
     pub(crate) state: NodeState,
     /// `Running 3:04 · 2 units`, `Waiting on you`, `Done · 2m ago`…
     pub(crate) status: String,
@@ -707,10 +708,9 @@ fn pipeline_box(
             px(13.0 * zoom),
             theme::danger(),
         ),
-        NodeState::Idle | NodeState::Done => AnimatedIcon::clip(
+        NodeState::Idle | NodeState::Done => AnimatedIcon::live(
             icon_id,
-            AnimClip::AgentsWand,
-            PlayMode::HoverOneshot,
+            LiveIcon::Companion,
             px(13.0 * zoom),
             theme::text_muted(),
         )
@@ -847,10 +847,9 @@ fn node_element(
                 .gap(px(6.0 * zoom))
                 .min_w_0()
                 .child(
-                    AnimatedIcon::clip(
+                    AnimatedIcon::live(
                         format!("agents-node-icon:{key}"),
                         node.clip,
-                        PlayMode::HoverOneshot,
                         px(14.0 * zoom),
                         node.color,
                     )
@@ -898,10 +897,9 @@ fn node_element(
                                     .into()
                             })
                             .child(
-                                AnimatedIcon::clip(
+                                AnimatedIcon::live(
                                     format!("agents-node-gate-icon:{key}"),
-                                    AnimClip::AgentsOracle,
-                                    PlayMode::HoverOneshot,
+                                    LiveIcon::Eye,
                                     px(13.0 * zoom),
                                     gate_color,
                                 )
@@ -993,10 +991,9 @@ fn ghost_node(
                 .on_click(cx.listener(|model, _, _, cx| model.create_free_form_agent(cx)))
         })
         .child(
-            AnimatedIcon::clip(
+            AnimatedIcon::live(
                 "agents-node-ghost-icon",
-                AnimClip::AgentsWand,
-                PlayMode::HoverOneshot,
+                LiveIcon::Companion,
                 px(14.0 * zoom),
                 if enabled {
                     theme::text_muted()

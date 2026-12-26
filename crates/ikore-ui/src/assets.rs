@@ -216,40 +216,11 @@ pub(crate) type AnimClipGroup = (&'static str, &'static [AnimAssetEntry]);
 /// Animated SVG frame sequences unified to the Proposta B Pulso 24x24 / 1.7 stroke grammar
 /// (`anim/<clip>/f00.svg`).
 pub(crate) static ANIM_GROUPS: &[AnimClipGroup] = &[
-    anim_clip_16!("ikore-brand"),
     anim_clip_16!("status-saved"),
     anim_clip_16!("status-loading"),
     anim_clip_16!("status-idle"),
     anim_clip_14!("status-attention"),
     anim_clip_16!("status-error"),
-    anim_clip_16!("info-tip"),
-    anim_clip_16!("nav-home"),
-    anim_clip_16!("nav-new-work"),
-    anim_clip_16!("nav-projects"),
-    anim_clip_16!("nav-forge"),
-    anim_clip_16!("nav-pulsations"),
-    anim_clip_16!("nav-observatory"),
-    anim_clip_16!("nav-pipelines"),
-    anim_clip_16!("nav-logs"),
-    anim_clip_16!("nav-learning"),
-    anim_clip_16!("nav-chat"),
-    anim_clip_16!("nav-notes"),
-    anim_clip_16!("nav-canvas"),
-    anim_clip_16!("nav-workspace"),
-    anim_clip_16!("nav-repo"),
-    anim_clip_16!("nav-branch"),
-    anim_clip_16!("nav-settings"),
-    anim_clip_16!("header-health"),
-    anim_clip_16!("header-palette"),
-    anim_clip_16!("header-bell"),
-    anim_clip_16!("panel-close"),
-    anim_clip_16!("panel-open"),
-    anim_clip_16!("action-play"),
-    anim_clip_16!("agents-ghost"),
-    anim_clip_16!("agents-terminal"),
-    anim_clip_16!("agents-api"),
-    anim_clip_16!("agents-wand"),
-    anim_clip_16!("agents-oracle"),
 ];
 
 fn load_anim_asset(path: &str) -> Option<&'static [u8]> {
@@ -375,6 +346,23 @@ mod tests {
         }
     }
 
+    /// Frames that no clip plays would stay in the binary for nothing.
+    #[test]
+    fn every_folder_of_frames_belongs_to_a_clip() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/anim");
+        let mut found: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        found.sort_unstable();
+        let mut clips: Vec<&str> = crate::animated_icon::AnimClip::ALL
+            .into_iter()
+            .map(crate::animated_icon::AnimClip::slug)
+            .collect();
+        clips.sort_unstable();
+        assert_eq!(found, clips);
+    }
+
     #[test]
     fn anim_asset_table_has_no_duplicates() {
         let mut paths: Vec<&str> = ANIM_GROUPS
@@ -382,7 +370,7 @@ mod tests {
             .flat_map(|(_, frames)| frames.iter().map(|(path, _)| *path))
             .collect();
         let total = paths.len();
-        assert_eq!(total, 542);
+        assert_eq!(total, 78);
         paths.sort_unstable();
         paths.dedup();
         assert_eq!(paths.len(), total, "duplicate path in ANIM_GROUPS");

@@ -9,9 +9,10 @@ use ikore_core::terminals::{
 };
 
 use crate::agents::{AgentDetailTab, AgentIdentifier};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode};
+use crate::animated_icon::AnimatedIcon;
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use super::config::{StageConfiguration, stage_configuration};
@@ -588,7 +589,7 @@ pub(super) struct DetailHeader {
     /// The pipeline stage, for a stage's agent.
     pub(super) subtitle: Option<String>,
     pub(super) color: Rgba,
-    pub(super) clip: AnimClip,
+    pub(super) clip: LiveIcon,
     pub(super) status: &'static str,
     pub(super) status_color: Rgba,
     pub(super) model_chip: String,
@@ -621,14 +622,8 @@ pub(super) fn detail_header(header: DetailHeader, cx: &mut Context<AppModel>) ->
         .gap_2()
         // The agent's colour marks the title instead of outlining the whole card.
         .child(
-            AnimatedIcon::clip(
-                format!("agent-header-icon:{key}"),
-                clip,
-                PlayMode::HoverOneshot,
-                px(16.0),
-                color,
-            )
-            .hover_pad(px(4.0)),
+            AnimatedIcon::live(format!("agent-header-icon:{key}"), clip, px(16.0), color)
+                .hover_pad(px(4.0)),
         )
         .child(
             div()

@@ -17,7 +17,7 @@ const SIDE: usize = 192;
 
 /// The drawings the app showed before the icons came alive (`anim/<clip>/f00.svg` at `674a936`).
 /// The Workspace is the one that was meant to change (`F28-C4-4F-5`).
-const BEFORE: [(LiveIcon, &str); 12] = [
+const BEFORE: [(LiveIcon, &str); 25] = [
     (
         LiveIcon::Home,
         r#"<path d="M3 10 12 3l9 7v10H15v-7H9v7H3Z" />"#,
@@ -62,6 +62,52 @@ const BEFORE: [(LiveIcon, &str); 12] = [
     (
         LiveIcon::Settings,
         r#"<circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12" />"#,
+    ),
+    (
+        LiveIcon::Palette,
+        r#"<path d="M8 4a3 3 0 1 0 0 6h8a3 3 0 1 0 0-6 3 3 0 0 0-3 3v10a3 3 0 1 0 3-3H8a3 3 0 1 0 3 3V7a3 3 0 0 0-3-3Z" />"#,
+    ),
+    (
+        LiveIcon::Health,
+        r#"<path d="M12 20S3 14.2 3 8.5A4.8 4.8 0 0 1 12 5.7a4.8 4.8 0 0 1 9 2.8C21 14.2 12 20 12 20Z" /><path d="M6.5 12h2.5l1.4-2.8 2.2 5.2 1.4-2.4h3.5" />"#,
+    ),
+    (
+        LiveIcon::Bell,
+        r#"<path d="M6 9a6 6 0 0 1 12 0v4.5l1.8 2.5H4.2L6 13.5Z" /><path d="M9.5 19a2.5 2.5 0 0 0 5 0" />"#,
+    ),
+    (
+        LiveIcon::PanelOpen,
+        r#"<path d="M3 4h18v16H3zM15 4v16m-5-5-3-3 3-3" />"#,
+    ),
+    (
+        LiveIcon::PanelClose,
+        r#"<path d="M3 4h18v16H3zM15 4v16M7 9l3 3-3 3" />"#,
+    ),
+    (
+        LiveIcon::Repo,
+        r#"<path d="M5 5q0-2 2-2h12v18H7q-2 0-2-2ZM5 19q0-2 2-2h12M9 7h5" />"#,
+    ),
+    (
+        LiveIcon::Branch,
+        r#"<path d="M6 3v12m0 0q0-4 6-4t6-4M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z" />"#,
+    ),
+    (LiveIcon::Play, r#"<path d="M6 3l14 9-14 9z" />"#),
+    (
+        LiveIcon::Info,
+        r#"<path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.3" />"#,
+    ),
+    (
+        LiveIcon::Bot,
+        r#"<path d="M6 6h12q3 0 3 3v8q0 3-3 3H6q-3 0-3-3V9q0-3 3-3ZM12 6V2m-4 9v4m8-4v4M1 11v4m22-4v4" />"#,
+    ),
+    (LiveIcon::Terminal, r#"<path d="M4 5l7 7-7 7m9 0h7" />"#),
+    (
+        LiveIcon::Chip,
+        r#"<path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" />"#,
+    ),
+    (
+        LiveIcon::Eye,
+        r#"<path d="M2 12q10-15 20 0-10 15-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z" />"#,
     ),
 ];
 
@@ -169,7 +215,7 @@ fn key(frame: &PieceFrame) -> String {
 
 #[test]
 fn every_rail_icon_has_the_movement_the_plan_asks_for() {
-    for icon in LiveIcon::ALL {
+    for icon in LiveIcon::rail() {
         let scene = icon.scene();
         assert!(
             (650.0..=800.0).contains(&scene.duration_ms),
@@ -212,6 +258,30 @@ fn every_rail_icon_has_the_movement_the_plan_asks_for() {
             scene.pieces.iter().any(|piece| piece.born),
             "{icon:?} has no piece that only exists while it plays"
         );
+    }
+}
+
+/// The icons around the rail move less, and never only as one block.
+#[test]
+fn every_other_icon_moves_at_least_two_pieces() {
+    for icon in LiveIcon::ALL {
+        let scene = icon.scene();
+        assert!(
+            (500.0..=800.0).contains(&scene.duration_ms),
+            "{icon:?} lasts {} ms",
+            scene.duration_ms
+        );
+        let start: Vec<_> = scene.frame(0.0, Mat::UNIT).map(|f| key(&f)).collect();
+        let mut moving = BTreeSet::new();
+        for step in 1..100 {
+            let t = scene.duration_ms * step as f32 / 100.0;
+            for (index, frame) in scene.frame(t, Mat::UNIT).enumerate() {
+                if key(&frame) != start[index] {
+                    moving.insert(scene.pieces[index].name);
+                }
+            }
+        }
+        assert!(moving.len() >= 2, "{icon:?}: {moving:?}");
     }
 }
 

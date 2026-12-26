@@ -769,10 +769,9 @@ pub(crate) fn info_tip(id: impl Into<SharedString>, text: impl Into<SharedString
                 .bg(theme::surface_hover())
         })
         .child(
-            crate::animated_icon::AnimatedIcon::clip(
+            crate::animated_icon::AnimatedIcon::live(
                 format!("info-anim:{id}"),
-                crate::animated_icon::AnimClip::InfoTip,
-                crate::animated_icon::PlayMode::HoverOneshot,
+                crate::live_icon::LiveIcon::Info,
                 px(14.0),
                 theme::text_subtle(),
             )
@@ -796,8 +795,9 @@ pub(crate) fn icon_button(
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
-    icon_button_div(
-        id,
+    let id = id.into();
+    let button = icon_button_div(
+        id.clone(),
         glyph,
         tooltip,
         selected,
@@ -805,36 +805,8 @@ pub(crate) fn icon_button(
         enabled,
         cx,
         handler,
-    )
-    .into_any_element()
-}
-
-/// [`icon_button`] with an explicit baked [`AnimClip`] override (used when two controls share a
-/// static fallback `Icon`, such as `AppView::Workspace` vs `rail-projects`).
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(crate) fn icon_button_clip(
-    id: impl Into<SharedString>,
-    glyph: Icon,
-    clip: crate::animated_icon::AnimClip,
-    tooltip: impl Into<Tooltip>,
-    selected: bool,
-    badge_count: Option<usize>,
-    enabled: bool,
-    cx: &mut Context<AppModel>,
-    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
-) -> AnyElement {
-    icon_button_div_with_spec(
-        id,
-        glyph,
-        Some(crate::animated_icon::IconHoverSpec::Clip(clip)),
-        tooltip,
-        selected,
-        badge_count,
-        enabled,
-        cx,
-        handler,
-    )
-    .into_any_element()
+    );
+    crate::live_icon::LiveArea::new(format!("icon-area:{id}"), button, None).into_any_element()
 }
 
 /// [`icon_button`] before it is erased, for the caller that tracks the button's focus itself.
@@ -852,7 +824,6 @@ pub(crate) fn icon_button_div(
     icon_button_div_with_spec(
         id,
         glyph,
-        crate::animated_icon::hover_spec(glyph),
         tooltip,
         selected,
         badge_count,
@@ -866,7 +837,6 @@ pub(crate) fn icon_button_div(
 fn icon_button_div_with_spec(
     id: impl Into<SharedString>,
     glyph: Icon,
-    hover: Option<crate::animated_icon::IconHoverSpec>,
     tooltip: impl Into<Tooltip>,
     selected: bool,
     badge_count: Option<usize>,
@@ -884,16 +854,9 @@ fn icon_button_div_with_spec(
         theme::text_muted()
     };
     let glyph_el = if enabled {
-        let spec = hover.unwrap_or_else(|| crate::animated_icon::interactive_hover_spec(glyph));
-        crate::animated_icon::AnimatedIcon::from_spec(
-            anim_id,
-            spec,
-            crate::animated_icon::PlayMode::HoverOneshot,
-            ICON_SIZE,
-            ink,
-        )
-        .hover_pad(px(9.0))
-        .into_any_element()
+        crate::animated_icon::AnimatedIcon::interactive(anim_id, glyph, ICON_SIZE, ink)
+            .hover_pad(px(9.0))
+            .into_any_element()
     } else {
         icon(glyph, ICON_SIZE, ink).into_any_element()
     };
