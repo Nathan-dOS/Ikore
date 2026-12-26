@@ -18,6 +18,11 @@ impl Entry {
     }
 }
 
+/// How many of the entries are files.
+pub fn file_count(entries: &[Entry]) -> usize {
+    entries.iter().filter(|entry| !entry.is_folder()).count()
+}
+
 /// Entries listed at most.
 pub const MOST_ENTRIES: usize = 2_000;
 
@@ -184,5 +189,13 @@ mod tests {
         assert_eq!(read(&zip, &found[0], 100).unwrap(), b"hello hello hello");
         assert!(read(&zip, &found[0], 4).is_none());
         assert!(entries(b"not a zip").is_none());
+    }
+
+    #[test]
+    fn a_folder_of_an_archive_is_not_one_of_its_files() {
+        let mut found = entries(&archive("docs/", b"")).unwrap();
+        assert_eq!(file_count(&found), 0);
+        found.extend(entries(&archive("docs/a.txt", b"hello")).unwrap());
+        assert_eq!((found.len(), file_count(&found)), (2, 1));
     }
 }

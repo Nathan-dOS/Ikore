@@ -1572,6 +1572,8 @@ pub(crate) fn zip(
         .zip_selected
         .unwrap_or(0)
         .min(entries.len() - 1);
+    // A folder has a row of its own, and is not a file.
+    let files = ikore_editor::archive::file_count(&entries);
     let packed: u64 = entries.iter().map(|entry| entry.compressed).sum();
     let list = entries.iter().take(500).enumerate().map(|(at, entry)| {
         div()
@@ -1672,8 +1674,8 @@ pub(crate) fn zip(
                 .border_color(theme::border())
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
                     "{} {}",
-                    entries.len(),
-                    if entries.len() == 1 { "file" } else { "files" }
+                    files,
+                    if files == 1 { "file" } else { "files" }
                 )))
                 .child(
                     div()

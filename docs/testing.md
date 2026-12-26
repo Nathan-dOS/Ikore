@@ -1573,3 +1573,17 @@ Run `cargo nextest run --locked --workspace -E 'package(ikore-editor) or test(wo
 - **Visual QA**: `4d6-unread` is the wall of a reading that failed. `demo-4d4` and `demo-4d6` open the two screens to use by hand.
 - **A real folder is not cut from providers**: With `4d4-project` and `4d6-project` the core is the real one, and it reads keys from the credential store of the system even with an isolated `IKORE_DATA_DIR`. Only read there: a note captured on it asks a model.
 - Evidence record: [Feature 28 Layer 4 finishing pass 2 validation](../quality/f28-acabamento-2-validation-2026-12-26.md).
+
+## Feature 28 Layer 4F: live icons and quota rings
+
+Run `cargo nextest run --locked --workspace -E 'test(live_icon) or test(rail_tests) or test(quota) or binary(/f28_quota/)' --retries 0` for focused regressions.
+
+- **The icons (`live_icon::tests`, `animated_icon::tests`)**: The still drawings the app had, both ends of every scene on its drawing, at least 60 positions and 3 moving pieces for the icons of the rail, no piece cut by its picture, and no folder of frames without a clip.
+- **The rail (`rail_tests`)**: The four corners of every button in both heights, with the neighbour still; the focus of the keyboard; a press on an icon that finished; reduced motion and a rail at rest without a frame asked. `animated_icon::take_plays` lists the icons that started.
+- **What a ring says (`quota_ring::tests`)**: The windows an account reports, the limit of 30%, what lights the dot, a window that turned, an extra account, and each provider told apart with a contrast of 3:1 on both themes.
+- **The card (`quota_ring::tests`)**: Its two delays, a jump from the ring to the card in one move, the click that keeps it, the keyboard in and back, and every situation inside the narrowest window. A button that has the focus is pressed when the key goes **up**, so a test sends both events.
+- **The sources (`quota::meter_tests`, `terminals::plan_usage`, `f28_quota_usage_request_e2e`)**: `get_usage` against the fixture CLI, never the real one; the limits of a model that hold nothing back; and the queue that waits before the first run of the day.
+- **Upgrade (`f28_quota_request_upgrade`)**: `V116 -> V117` beside a history that keeps its shape.
+- **`ADR-039` `rail-live`**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario rail-live -Samples 600 -WindowSize 1440x900 -EnforceThresholds -OutputPath <abs-path>/ui-latency-4f-rail.json`. The script walks the pointer of that window alone, by messages, over the rail and the rings. Every report counts the frames the icons and the rings asked for after the warm-up (`iconFramesAsked`, `ringFramesAsked`). In the `idle` scenario both must be zero: use `-WarmupSamples 240`, because a state of the status bar plays once while the app opens. An app opened to be measured reads no account, so no CLI of the machine starts.
+- **Visual QA**: `4f-icons` and `4f-icons-around` paint every icon at eleven instants, because a still capture shows no movement. `4f-rings` has every situation of a ring, and `4f-card-<codex|claude|antigravity|low|over|turned|stale|extra|notice>` keeps a card open. `demo-4f` is for the hand: its Refresh spends 9% of Claude's 5 hours.
+- Evidence record: [Feature 28 Sublayer 4F validation](../quality/f28-4f-validation-2026-12-26.md).

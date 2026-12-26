@@ -37,6 +37,9 @@ pub(crate) struct QuotaUi {
     pub(crate) over_card: bool,
     pub(crate) card_timer: Option<Task<()>>,
     pub(crate) window_active: bool,
+    /// The app is open to be measured: it reads no account, or each measure would start the
+    /// CLIs of whoever runs it.
+    pub(crate) measured: bool,
     task: Option<Task<()>>,
     poller: Option<Task<()>>,
     settings_task: Option<Task<()>>,
@@ -171,7 +174,11 @@ impl AppModel {
     }
 
     pub(crate) fn refresh_quota(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.is_disposed() || self.quota.loading || (force && self.refresh_quota_demo(cx)) {
+        if self.is_disposed()
+            || self.quota.measured
+            || self.quota.loading
+            || (force && self.refresh_quota_demo(cx))
+        {
             return;
         }
         let Some(backend) = self.settings_backend.clone() else {
