@@ -1679,6 +1679,7 @@ fn quota() -> ikore_core::quota::QuotaOverview {
             projections: vec![None],
             sources: Vec::new(),
             disclosure: None,
+            model_limits: Vec::new(),
             endpoint_switch: None,
         }],
         checked_at: now,

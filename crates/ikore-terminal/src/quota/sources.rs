@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use super::QuotaReading;
-use super::model::{QuotaWindow, UnavailableReason, bounded_label};
+use super::model::{MAX_WINDOWS, QuotaWindow, UnavailableReason, bounded_label};
 use crate::terminals::CliQuotaBucket;
 
 /// Only the newest rollouts are read, and only their tail (S4: 256 KiB of an 11.5 MB rollout
@@ -90,6 +90,7 @@ impl CodexLimits {
         Ok(QuotaReading {
             plan: self.plan_type,
             windows,
+            model_limits: None,
             observed_at: Some(observed_at),
         })
     }
@@ -210,6 +211,7 @@ pub(crate) fn antigravity_reading(
     Ok(QuotaReading {
         plan: None,
         windows,
+        model_limits: None,
         observed_at,
     })
 }
@@ -224,6 +226,127 @@ pub(crate) fn claude_window(name: &str) -> Option<(Option<&'static str>, u32)> {
         "seven_day_sonnet" => Some((Some("Sonnet"), 10_080)),
         _ => None,
     }
+}
+
+/// The `get_usage` reply of Claude Code 2.1.353 (F28 4F). Only these fields are read.
+#[derive(Deserialize)]
+struct ClaudeUsageReply {
+    subscription_type: Option<String>,
+    rate_limits_available: Option<bool>,
+    rate_limits: Option<ClaudeRateLimits>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeRateLimits {
+    five_hour: Option<RequestedWindow>,
+    seven_day: Option<RequestedWindow>,
+    seven_day_opus: Option<RequestedWindow>,
+    seven_day_sonnet: Option<RequestedWindow>,
+    #[serde(default)]
+    model_scoped: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct RequestedWindow {
+    /// Percent, 0-100; the frame of a run says the same as a fraction, 0-1.
+    utilization: Option<f64>,
+    utilization_precise: Option<f64>,
+    resets_at: Option<String>,
+}
+
+/// One item of `model_scoped`. Its filled shape was never seen, so an item that does not fit is
+/// left out alone.
+#[derive(Deserialize)]
+struct ModelLimit {
+    display_name: String,
+    #[serde(alias = "percent")]
+    utilization: f64,
+    resets_at: Option<String>,
+}
+
+fn reset_time(value: Option<&str>) -> Result<Option<DateTime<Utc>>, UnavailableReason> {
+    value
+        .map(|reset| {
+            DateTime::parse_from_rfc3339(reset)
+                .map(|reset| whole_minute(reset.to_utc()))
+                .map_err(|_| UnavailableReason::UnexpectedResponse)
+        })
+        .transpose()
+}
+
+/// The event of a run gives the same reset in whole seconds. Both must read as one instant, or the
+/// use of a run would look like a window that turned in the middle of it.
+fn whole_minute(at: DateTime<Utc>) -> DateTime<Utc> {
+    let minute = (at.timestamp() + 30).div_euclid(60) * 60;
+    DateTime::from_timestamp(minute, 0).unwrap_or(at)
+}
+
+/// Reads the `response` of a `get_usage` reply. A window the plan does not have is null.
+pub(crate) fn claude_usage_reading(
+    reply: serde_json::Value,
+) -> Result<QuotaReading, UnavailableReason> {
+    let reply: ClaudeUsageReply =
+        serde_json::from_value(reply).map_err(|_| UnavailableReason::UnexpectedResponse)?;
+    let mut reading = QuotaReading {
+        plan: reply.subscription_type.as_deref().map(plan_name),
+        windows: Vec::new(),
+        model_limits: Some(Vec::new()),
+        observed_at: None,
+    };
+    let Some(limits) = reply
+        .rate_limits
+        .filter(|_| reply.rate_limits_available != Some(false))
+    else {
+        return Ok(reading);
+    };
+    for (name, window) in [
+        ("five_hour", limits.five_hour),
+        ("seven_day", limits.seven_day),
+        ("seven_day_opus", limits.seven_day_opus),
+        ("seven_day_sonnet", limits.seven_day_sonnet),
+    ] {
+        let Some(window) = window else { continue };
+        let Some(used) = window.utilization_precise.or(window.utilization) else {
+            continue;
+        };
+        let (scope, minutes) = claude_window(name).ok_or(UnavailableReason::UnexpectedResponse)?;
+        let resets_at = reset_time(window.resets_at.as_deref())?;
+        reading.push(
+            QuotaWindow::new(scope, used, Some(minutes), resets_at)
+                .map_err(|_| UnavailableReason::UnexpectedResponse)?,
+        );
+    }
+    let scoped = match limits.model_scoped {
+        serde_json::Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    for item in scoped.into_iter().take(MAX_WINDOWS) {
+        let Ok(limit) = serde_json::from_value::<ModelLimit>(item) else {
+            continue;
+        };
+        let Ok(resets_at) = reset_time(limit.resets_at.as_deref()) else {
+            continue;
+        };
+        // The item does not say how long its window is, so nothing is claimed about it.
+        if let Ok(window) = QuotaWindow::new(
+            Some(&limit.display_name),
+            limit.utilization,
+            None,
+            resets_at,
+        ) && window.scope.is_some()
+        {
+            reading.push(window);
+        }
+    }
+    Ok(reading)
+}
+
+/// `pro` is `Pro` on screen.
+fn plan_name(plan: &str) -> String {
+    let mut letters = plan.trim().chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 #[derive(Deserialize)]
@@ -248,7 +371,8 @@ struct UnifiedWindow {
 }
 
 /// `Some` when `line` is a Claude `rate_limit_event` frame carrying windows: the reading, or why
-/// it was rejected. The frame reports every window at once, so it replaces the shown snapshot.
+/// it was rejected. The frame reports every window of the account at once, so those replace what is
+/// shown; the limits of single models are only updated, never cleared, because most frames name none.
 pub(crate) fn claude_rate_limit_frame(
     line: &[u8],
 ) -> Option<Result<QuotaReading, UnavailableReason>> {
@@ -263,6 +387,7 @@ pub(crate) fn claude_rate_limit_frame(
     let mut reading = QuotaReading {
         plan: None,
         windows: Vec::new(),
+        model_limits: None,
         observed_at: None,
     };
     for (name, window) in windows {
@@ -277,7 +402,7 @@ pub(crate) fn claude_rate_limit_frame(
             Err(reason) => return Some(Err(reason)),
         };
         match QuotaWindow::new(scope, window.utilization * 100.0, Some(minutes), resets_at) {
-            Ok(window) => reading.windows.push(window),
+            Ok(window) => reading.push(window),
             Err(_) => return Some(Err(UnavailableReason::UnexpectedResponse)),
         }
     }
@@ -388,6 +513,79 @@ mod tests {
         );
         let legacy = br#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour"}}"#;
         assert!(claude_rate_limit_frame(legacy).is_none());
+    }
+
+    fn usage_reply() -> serde_json::Value {
+        serde_json::from_str(&crate::quota::fixture("claude/usage-request.json")).unwrap()
+    }
+
+    #[test]
+    fn a_usage_reply_and_a_run_event_agree_on_the_same_number() {
+        let reply = claude_usage_reading(usage_reply()).unwrap();
+        assert_eq!(reply.plan.as_deref(), Some("Max"));
+        assert_eq!(reply.windows.len(), 2);
+        assert_eq!(reply.windows[0].label(), "5h");
+        assert_eq!(reply.windows[0].used_percent, 40.0);
+        assert_eq!(reply.windows[1].label(), "Weekly");
+        // The precise number wins over the rounded one.
+        assert_eq!(reply.windows[1].used_percent, 25.1);
+        let event = br#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.4,"resetsAt":4102444800}}}}"#;
+        let event = claude_rate_limit_frame(event).unwrap().unwrap();
+        assert_eq!(event.windows[0].used_percent, reply.windows[0].used_percent);
+        // The reply says 23:59:59.940 of the same reset.
+        assert_eq!(event.windows[0].resets_at, reply.windows[0].resets_at);
+        assert_eq!(event.windows[0].left_percent(), 60.0);
+        assert_eq!(
+            event.model_limits, None,
+            "a frame without models says nothing of them"
+        );
+    }
+
+    #[test]
+    fn limits_of_one_model_stay_out_of_the_windows_of_the_account() {
+        let reading = claude_usage_reading(usage_reply()).unwrap();
+        assert!(reading.windows.iter().all(|window| window.scope.is_none()));
+        let limits = reading.model_limits.unwrap();
+        let named: Vec<_> = limits
+            .iter()
+            .map(|limit| (limit.scope.as_deref().unwrap(), limit.used_percent))
+            .collect();
+        // `Fable` came as `percent`; the item with no number was left out alone.
+        assert_eq!(named, [("Opus", 45.0), ("Sonnet", 20.0), ("Fable", 61.0)]);
+        // A run event that names a model updates that one only.
+        let event = br#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.4},"seven_day_opus":{"utilization":1.0}}}}"#;
+        let event = claude_rate_limit_frame(event).unwrap().unwrap();
+        assert_eq!(event.windows.len(), 1);
+        assert!(event.model_limits.unwrap()[0].is_exhausted());
+    }
+
+    #[test]
+    fn a_plan_without_a_window_has_none_and_a_strange_reply_is_refused() {
+        let mut weekly = usage_reply();
+        weekly["rate_limits"]["five_hour"] = serde_json::Value::Null;
+        weekly["rate_limits"]["something_new"] = serde_json::json!({"utilization": 1});
+        let reading = claude_usage_reading(weekly).unwrap();
+        assert_eq!(reading.windows.len(), 1);
+        assert_eq!(reading.windows[0].label(), "Weekly");
+
+        let mut off = usage_reply();
+        off["rate_limits_available"] = serde_json::json!(false);
+        assert!(claude_usage_reading(off).unwrap().windows.is_empty());
+
+        for (field, value) in [
+            ("utilization_precise", serde_json::json!(140.0)),
+            ("utilization_precise", serde_json::json!("40")),
+            ("resets_at", serde_json::json!("soon")),
+        ] {
+            let mut reply = usage_reply();
+            reply["rate_limits"]["five_hour"][field] = value;
+            assert_eq!(
+                claude_usage_reading(reply),
+                Err(UnavailableReason::UnexpectedResponse),
+                "{field}"
+            );
+        }
+        assert!(claude_usage_reading(serde_json::json!([1])).is_err());
     }
 
     #[test]

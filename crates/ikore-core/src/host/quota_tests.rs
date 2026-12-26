@@ -337,6 +337,8 @@ fn primary_account_keeps_real_login_and_extra_account_uses_isolated_project_dir_
     assert!(primary.is_primary);
     assert_eq!(primary.account_id, PRIMARY_ACCOUNT_ID);
     assert_eq!(primary.config_dir, None);
+    let shown = || service.project_extra_account_name(&project_id, CliBackend::Claude);
+    assert_eq!(shown().unwrap(), None);
 
     // Register extra account and assign it to this project (`I27`, `N107`).
     let work = service
@@ -345,6 +347,7 @@ fn primary_account_keeps_real_login_and_extra_account_uses_isolated_project_dir_
     service
         .set_project_cli_account(&project_id, CliBackend::Claude, Some(&work.id))
         .unwrap();
+    assert_eq!(shown().unwrap().as_deref(), Some("Work"));
     let resolved = service
         .resolve_project_cli_account(&project_id, CliBackend::Claude)
         .unwrap();

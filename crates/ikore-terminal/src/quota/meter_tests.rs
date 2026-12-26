@@ -19,6 +19,7 @@ type Script = VecDeque<Result<QuotaReading, SourceError>>;
 struct Scripted {
     app_server: Mutex<Script>,
     rollout: Mutex<Script>,
+    claude_usage: Mutex<Script>,
     endpoint: Mutex<HashMap<CliBackend, Script>>,
     calls: Mutex<Vec<QuotaSource>>,
 }
@@ -50,6 +51,18 @@ impl QuotaCollectors for Scripted {
     fn codex_rollout(&self) -> Result<QuotaReading, SourceError> {
         self.calls.lock().unwrap().push(QuotaSource::CodexRollout);
         Self::next(&self.rollout)
+    }
+
+    fn claude_usage(
+        &self,
+        _executable: PathBuf,
+    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(QuotaSource::ClaudeUsageRequest);
+        let result = Self::next(&self.claude_usage);
+        Box::pin(async move { result })
     }
 
     fn credential_file(&self, backend: CliBackend) -> Option<PathBuf> {
@@ -101,7 +114,21 @@ fn reading_at(used: f64, hours_left: i64, now: chrono::DateTime<Utc>) -> QuotaRe
             )
             .unwrap(),
         ],
+        model_limits: None,
         observed_at: None,
+    }
+}
+
+/// What `get_usage` answers: the account's windows, with the limits of two models apart.
+fn claude_reading(used: f64, opus: f64) -> QuotaReading {
+    let limit = |model: &str, used| {
+        let reset = Utc::now() + chrono::Duration::days(3);
+        QuotaWindow::new(Some(model), used, Some(10_080), Some(reset)).unwrap()
+    };
+    QuotaReading {
+        plan: Some("Max".into()),
+        model_limits: Some(vec![limit("Opus", opus), limit("Sonnet", 20.0)]),
+        ..reading(used, 2)
     }
 }
 
@@ -164,7 +191,11 @@ async fn sources_run_in_priority_order_and_the_cache_spares_repeat_reads() {
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     assert_eq!(
         collectors.calls(),
-        [QuotaSource::CodexAppServer, QuotaSource::ClaudeEndpoint]
+        [
+            QuotaSource::CodexAppServer,
+            QuotaSource::ClaudeUsageRequest,
+            QuotaSource::ClaudeEndpoint
+        ]
     );
     let codex = quota(&overview, CliBackend::Codex);
     assert_eq!(codex.state, QuotaState::Fresh);
@@ -181,7 +212,10 @@ async fn sources_run_in_priority_order_and_the_cache_spares_repeat_reads() {
     meter.refresh(&discovery(), Utc::now(), false).await;
     assert!(collectors.calls().is_empty());
     let overview = meter.refresh(&discovery(), Utc::now(), true).await;
-    assert_eq!(collectors.calls(), [QuotaSource::CodexAppServer]);
+    assert_eq!(
+        collectors.calls(),
+        [QuotaSource::CodexAppServer, QuotaSource::ClaudeUsageRequest]
+    );
     assert_eq!(
         quota(&overview, CliBackend::Codex)
             .tightest(Utc::now())
@@ -213,6 +247,7 @@ async fn failing_sources_fall_through_and_a_stale_record_does_not_stop_the_chain
             QuotaSource::CodexAppServer,
             QuotaSource::CodexRollout,
             QuotaSource::CodexEndpoint,
+            QuotaSource::ClaudeUsageRequest,
             QuotaSource::ClaudeEndpoint,
         ]
     );
@@ -287,12 +322,15 @@ async fn provider_throttling_is_honored_even_by_a_forced_refresh() {
     let (meter, _data) = meter(collectors.clone(), false);
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     assert_eq!(
-        quota(&overview, CliBackend::Claude).state,
-        QuotaState::Unavailable(UnavailableReason::RateLimited)
+        quota(&overview, CliBackend::Claude).sources[1].last_error,
+        Some(UnavailableReason::RateLimited)
     );
     collectors.calls();
     meter.refresh(&discovery(), Utc::now(), true).await;
-    assert_eq!(collectors.calls(), [QuotaSource::CodexAppServer]);
+    assert_eq!(
+        collectors.calls(),
+        [QuotaSource::CodexAppServer, QuotaSource::ClaudeUsageRequest]
+    );
 }
 
 #[tokio::test]
@@ -311,16 +349,24 @@ async fn quota_kill_switch_disables_credential_collectors_only() {
     // Local sources still run; neither endpoint is ever called.
     assert_eq!(
         collectors.calls(),
-        [QuotaSource::CodexAppServer, QuotaSource::CodexRollout]
+        [
+            QuotaSource::CodexAppServer,
+            QuotaSource::CodexRollout,
+            QuotaSource::ClaudeUsageRequest
+        ]
     );
     assert_eq!(quota(&overview, CliBackend::Codex).state, QuotaState::Fresh);
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(
         claude.state,
-        QuotaState::Unavailable(UnavailableReason::Disabled)
+        QuotaState::Unavailable(UnavailableReason::SourceFailed)
     );
-    assert!(!claude.sources[0].enabled);
-    assert!(claude.sources[1].enabled, "run events still count");
+    assert!(
+        claude.sources[0].enabled,
+        "the CLI's own request reads no credential"
+    );
+    assert!(!claude.sources[1].enabled);
+    assert!(claude.sources[2].enabled, "run events still count");
     assert!(claude.disclosure.is_none());
     assert!(overview.credential_collectors_off.is_some());
     // Run events still fill the Claude bar.
@@ -390,7 +436,7 @@ async fn quota_first_use_disclosure_names_the_file_and_host_and_can_turn_it_off(
     assert!(!collectors.calls().contains(&QuotaSource::ClaudeEndpoint));
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(claude.endpoint_switch, Some(false));
-    assert!(!claude.sources[0].enabled);
+    assert!(!claude.sources[1].enabled);
     assert!(claude.disclosure.is_none());
     drop(data);
 }
@@ -456,7 +502,7 @@ async fn preflight_warns_only_on_fresh_low_windows() {
     meter.refresh(&discovery(), Utc::now(), false).await;
     let finding = meter.preflight(CliBackend::Codex, None).unwrap();
     assert_eq!(finding.window.used_percent, 92.0);
-    assert!(finding.message().starts_with("Codex 5h window is 92% used"));
+    assert!(finding.message().starts_with("Codex 5h window has 8% left"));
     meter.refresh(&discovery(), Utc::now(), true).await;
     assert!(meter.preflight(CliBackend::Codex, None).is_none());
     assert!(meter.preflight(CliBackend::Antigravity, None).is_none());
@@ -840,16 +886,17 @@ async fn collectors_disabled_build_uses_local_sources_without_credentials_or_dis
     let (meter, _data) = meter(collectors.clone(), false);
     meter.set_foreground(true);
     let overview = meter.refresh(&discovery(), Utc::now(), true).await;
-    assert_eq!(collectors.calls(), [QuotaSource::CodexAppServer]);
+    let local = [QuotaSource::CodexAppServer, QuotaSource::ClaudeUsageRequest];
+    assert_eq!(collectors.calls(), local);
     assert_eq!(quota(&overview, CliBackend::Codex).state, QuotaState::Fresh);
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(
         claude.state,
-        QuotaState::Unavailable(UnavailableReason::Disabled)
+        QuotaState::Unavailable(UnavailableReason::SourceFailed)
     );
     assert!(claude.disclosure.is_none());
     meter.refresh(&discovery(), Utc::now(), true).await;
-    assert_eq!(collectors.calls(), [QuotaSource::CodexAppServer]);
+    assert_eq!(collectors.calls(), local);
 }
 
 #[tokio::test]
@@ -867,4 +914,200 @@ async fn offline_quota_meter_never_reads_host_codex_rollout_or_credentials() {
         );
         assert!(item.disclosure.is_none());
     }
+}
+
+#[tokio::test]
+async fn the_usage_request_fills_claude_before_any_run_and_is_spared() {
+    let collectors = Arc::new(Scripted {
+        claude_usage: script([
+            Ok(claude_reading(40.0, 45.0)),
+            Ok(claude_reading(41.0, 46.0)),
+        ]),
+        ..Scripted::default()
+    });
+    let (meter, _data) = meter(collectors.clone(), true);
+    let asked = || {
+        let calls = collectors.calls();
+        calls
+            .into_iter()
+            .filter(|source| *source == QuotaSource::ClaudeUsageRequest)
+            .count()
+    };
+    // It starts a CLI, so it waits until the window is in use.
+    meter.set_foreground(false);
+    meter.refresh(&discovery(), Utc::now(), false).await;
+    assert_eq!(asked(), 0);
+    meter.set_foreground(true);
+    let overview = meter.refresh(&discovery(), Utc::now(), false).await;
+    assert_eq!(asked(), 1);
+    let claude = quota(&overview, CliBackend::Claude);
+    assert_eq!(claude.state, QuotaState::Fresh);
+    assert!(claude.sources[0].active);
+    let snapshot = claude.snapshot.as_ref().unwrap();
+    assert_eq!(snapshot.plan.as_deref(), Some("Max"));
+    assert_eq!(snapshot.windows[0].left_percent(), 60.0);
+
+    // The next minutes serve what is known, even once the 55 s cache is over; Refresh insists.
+    meter
+        .lock()
+        .get_mut(&CliBackend::Claude)
+        .unwrap()
+        .collected_at = None;
+    meter.refresh(&discovery(), Utc::now(), false).await;
+    assert_eq!(asked(), 0);
+    meter.set_foreground(false);
+    meter.refresh(&discovery(), Utc::now(), true).await;
+    assert_eq!(asked(), 1);
+}
+
+#[tokio::test]
+async fn the_limit_of_one_model_informs_and_holds_nothing_back() {
+    let collectors = Arc::new(Scripted {
+        claude_usage: script([Ok(claude_reading(40.0, 100.0))]),
+        ..Scripted::default()
+    });
+    let (meter, _data) = meter(collectors, true);
+    let overview = meter.refresh(&discovery(), Utc::now(), false).await;
+    let claude = quota(&overview, CliBackend::Claude);
+    assert_eq!(
+        claude.state,
+        QuotaState::Fresh,
+        "Opus is over, the account is not"
+    );
+    assert_eq!(claude.tightest(Utc::now()).unwrap().used_percent, 40.0);
+    assert!(claude.model_limits[0].is_exhausted());
+    assert!(meter.preflight(CliBackend::Claude, None).is_none());
+}
+
+#[tokio::test]
+async fn a_run_event_keeps_the_limits_of_the_models_and_the_name_of_the_plan() {
+    let collectors = Arc::new(Scripted {
+        claude_usage: script([Ok(claude_reading(10.0, 45.0))]),
+        ..Scripted::default()
+    });
+    let (meter, _data) = meter(collectors, true);
+    meter.refresh(&discovery(), Utc::now(), false).await;
+    assert!(meter.observe_claude_frame(&claude_frame_with_reset_windows(Utc::now())));
+    let overview = meter.overview();
+    let claude = quota(&overview, CliBackend::Claude);
+    let snapshot = claude.snapshot.as_ref().unwrap();
+    assert_eq!(snapshot.source, QuotaSource::ClaudeStreamEvent);
+    assert_eq!(snapshot.windows[0].used_percent, 30.0, "the event is newer");
+    assert_eq!(snapshot.plan.as_deref(), Some("Max"));
+    let named: Vec<_> = claude
+        .model_limits
+        .iter()
+        .map(|limit| (limit.scope.as_deref().unwrap(), limit.used_percent))
+        .collect();
+    assert_eq!(named, [("Opus", 45.0), ("Sonnet", 20.0)]);
+}
+
+#[tokio::test]
+async fn a_failed_usage_request_leaves_the_run_events_in_charge() {
+    let collectors = Arc::new(Scripted {
+        claude_usage: script([Err(UnavailableReason::UnexpectedResponse.into())]),
+        ..Scripted::default()
+    });
+    let (meter, _data) = meter(collectors, true);
+    let overview = meter.refresh(&discovery(), Utc::now(), false).await;
+    let claude = quota(&overview, CliBackend::Claude);
+    assert_eq!(
+        claude.state,
+        QuotaState::Unavailable(UnavailableReason::UnexpectedResponse)
+    );
+    assert!(claude.snapshot.is_none(), "never a guessed number");
+    assert!(meter.observe_claude_frame(&claude_frame_with_reset_windows(Utc::now())));
+    assert_eq!(
+        quota(&meter.overview(), CliBackend::Claude).state,
+        QuotaState::Fresh
+    );
+}
+
+#[tokio::test]
+async fn the_usage_request_has_a_history_like_every_other_source() {
+    let collectors = Arc::new(Scripted {
+        claude_usage: script([
+            Ok(claude_reading(10.0, 45.0)),
+            Ok(QuotaReading {
+                windows: vec![],
+                ..claude_reading(10.0, 45.0)
+            }),
+        ]),
+        ..Scripted::default()
+    });
+    let (data, path) = database();
+    let meter = QuotaMeter::with_collectors(path.clone(), collectors.clone(), true);
+    meter.set_foreground(true);
+    meter.refresh(&discovery(), Utc::now(), false).await;
+    assert!(meter.record_run_boundary(CliBackend::Claude, "run", None, SampleKind::RunStart));
+
+    // The end of the run comes from the other table, through a run event with the same reset.
+    let start = meter.store().latest(CliBackend::Claude).unwrap().unwrap();
+    assert_eq!(start.source, QuotaSource::ClaudeUsageRequest);
+    let event = QuotaSnapshot {
+        source: QuotaSource::ClaudeStreamEvent,
+        observed_at: Utc::now(),
+        windows: vec![QuotaWindow {
+            used_percent: 14.0,
+            ..start.windows[0].clone()
+        }],
+        ..start.clone()
+    };
+    meter
+        .store()
+        .record(&event, SampleKind::RunEnd, Some(("run", None)))
+        .unwrap();
+    let deltas = meter.run_deltas("run");
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].delta(), 4.0);
+    let samples = meter
+        .store()
+        .samples(
+            CliBackend::Claude,
+            &start.windows[0],
+            Utc::now() - chrono::Duration::hours(1),
+        )
+        .unwrap();
+    assert_eq!(
+        samples.len(),
+        3,
+        "a sample, a start and an end: {samples:?}"
+    );
+
+    // It survives a restart, without the limits of the models among the account's windows.
+    drop(meter);
+    let restarted = QuotaMeter::with_collectors(path, collectors, true);
+    let overview = restarted.overview();
+    let claude = quota(&overview, CliBackend::Claude);
+    assert_eq!(claude.state, QuotaState::Stale);
+    assert!(claude.model_limits.is_empty());
+    let later = Utc::now() + chrono::Duration::days(31);
+    assert_eq!(restarted.store().prune(later).unwrap(), 5);
+    drop(data);
+}
+
+#[test]
+fn a_window_of_one_model_kept_before_the_split_does_not_come_back_as_the_accounts() {
+    let (_data, path) = database();
+    let store = QuotaStore::new(path.clone());
+    let reset = Utc::now() + chrono::Duration::days(2);
+    let window = |scope, used| QuotaWindow::new(scope, used, Some(10_080), Some(reset)).unwrap();
+    store
+        .record(
+            &QuotaSnapshot::new(
+                CliBackend::Claude,
+                None,
+                vec![window(None, 30.0), window(Some("Opus"), 100.0)],
+                QuotaSource::ClaudeStreamEvent,
+                Utc::now(),
+            ),
+            SampleKind::Sample,
+            None,
+        )
+        .unwrap();
+    let meter = QuotaMeter::with_collectors(path, Arc::new(Scripted::default()), true);
+    let overview = meter.overview();
+    let claude = quota(&overview, CliBackend::Claude);
+    assert_eq!(claude.snapshot.as_ref().unwrap().windows.len(), 1);
+    assert_ne!(claude.state, QuotaState::Exhausted);
 }

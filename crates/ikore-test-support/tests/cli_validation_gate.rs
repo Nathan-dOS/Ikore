@@ -303,7 +303,7 @@ fn preflight_quota_warning_opens_a_human_checkpoint_and_never_switches_provider(
     let fallback = wait_for_cli_fallback(&harness);
     assert_eq!(fallback.error_code, CLI_QUOTA_LOW);
     assert!(
-        fallback.diagnostic.contains("Claude 5h window is 95% used"),
+        fallback.diagnostic.contains("Claude 5h window has 5% left"),
         "{}",
         fallback.diagnostic
     );

@@ -1,4 +1,5 @@
-//! Quota history (`quota_snapshots`, V48) and the quota switches kept in `runtime_settings`.
+//! Quota history (`quota_snapshots`, V48, and `quota_request_snapshots`, V117, read together
+//! through the view `quota_history`) and the quota switches kept in `runtime_settings`.
 //! Rows carry only validated numbers and labels: no token, account id, e-mail or reply body.
 
 use std::path::PathBuf;
@@ -65,6 +66,15 @@ fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
         .map(|value| value.to_utc())
 }
 
+/// `quota_snapshots` accepts the six sources of V48 and keeps its shape; the one that came later
+/// writes beside it.
+const fn table(source: QuotaSource) -> &'static str {
+    match source {
+        QuotaSource::ClaudeUsageRequest => "quota_request_snapshots",
+        _ => "quota_snapshots",
+    }
+}
+
 impl QuotaStore {
     pub fn new(db_path: impl Into<PathBuf>) -> Self {
         Self {
@@ -98,7 +108,7 @@ impl QuotaStore {
         let transaction = connection.transaction()?;
         if kind == SampleKind::Sample {
             let recent: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM quota_snapshots
+                "SELECT EXISTS(SELECT 1 FROM quota_history
                  WHERE backend=?1 AND kind='sample' AND observed_at>?2)",
                 params![
                     snapshot.backend.as_str(),
@@ -114,13 +124,17 @@ impl QuotaStore {
             Some((run_id, pulsation_id)) => (Some(run_id), pulsation_id),
             None => (None, None),
         };
+        let insert = format!(
+            "INSERT INTO {}
+             (backend, scope, window_minutes, used_percent, resets_at, source, plan,
+              observed_at, kind, run_id, pulsation_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            table(snapshot.source)
+        );
         let mut written = 0;
         for window in &snapshot.windows {
             written += transaction.execute(
-                "INSERT INTO quota_snapshots
-                 (backend, scope, window_minutes, used_percent, resets_at, source, plan,
-                  observed_at, kind, run_id, pulsation_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                &insert,
                 params![
                     snapshot.backend.as_str(),
                     window.scope,
@@ -146,7 +160,7 @@ impl QuotaStore {
         let connection = self.connection()?;
         let Some(observed_at) = connection
             .query_row(
-                "SELECT MAX(observed_at) FROM quota_snapshots WHERE backend=?1",
+                "SELECT MAX(observed_at) FROM quota_history WHERE backend=?1",
                 [backend.as_str()],
                 |row| row.get::<_, Option<String>>(0),
             )
@@ -157,7 +171,7 @@ impl QuotaStore {
         };
         let mut statement = connection.prepare(
             "SELECT scope, window_minutes, used_percent, resets_at, source, plan
-             FROM quota_snapshots WHERE backend=?1 AND observed_at=?2 ORDER BY id",
+             FROM quota_history WHERE backend=?1 AND observed_at=?2 ORDER BY source, id",
         )?;
         let rows = statement
             .query_map(params![backend.as_str(), observed_at], |row| {
@@ -210,7 +224,7 @@ impl QuotaStore {
     ) -> rusqlite::Result<Vec<(DateTime<Utc>, f64)>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT observed_at, used_percent FROM quota_snapshots
+            "SELECT observed_at, used_percent FROM quota_history
              WHERE backend=?1 AND scope IS ?2 AND window_minutes IS ?3 AND observed_at>=?4
              ORDER BY observed_at",
         )?;
@@ -259,7 +273,7 @@ impl QuotaStore {
     ) -> rusqlite::Result<Vec<RunQuotaDelta>> {
         let mut statement = connection.prepare_cached(
             "SELECT backend, scope, window_minutes, used_percent, resets_at, kind, observed_at
-             FROM quota_snapshots WHERE run_id=?1 ORDER BY id",
+             FROM quota_history WHERE run_id=?1 ORDER BY observed_at, id",
         )?;
         let rows = statement
             .query_map([run_id], |row| {
@@ -292,11 +306,11 @@ impl QuotaStore {
         let (started_at, ended_at) = (first.6.clone(), last.6.clone());
         let approximate: bool = connection.query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM quota_snapshots other
+               SELECT 1 FROM quota_history other
                WHERE other.backend=?1 AND other.run_id IS NOT NULL AND other.run_id<>?2
                  AND other.kind='run_start' AND other.observed_at<=?4
                  AND NOT EXISTS(
-                   SELECT 1 FROM quota_snapshots finished
+                   SELECT 1 FROM quota_history finished
                    WHERE finished.run_id=other.run_id AND finished.kind='run_end'
                      AND finished.observed_at<?3))",
             params![first.0, run_id, started_at, ended_at],
@@ -328,7 +342,7 @@ impl QuotaStore {
 
     pub fn has_run_start(&self, run_id: &str) -> rusqlite::Result<bool> {
         self.connection()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM quota_snapshots WHERE run_id=?1 AND kind='run_start')",
+            "SELECT EXISTS(SELECT 1 FROM quota_history WHERE run_id=?1 AND kind='run_start')",
             [run_id],
             |row| row.get(0),
         )
@@ -336,10 +350,16 @@ impl QuotaStore {
 
     /// Deletes rows older than the retention period. Returns the number removed.
     pub fn prune(&self, now: DateTime<Utc>) -> rusqlite::Result<usize> {
-        self.connection()?.execute(
-            "DELETE FROM quota_snapshots WHERE observed_at<?1",
-            [timestamp(now - RETENTION)],
-        )
+        let connection = self.connection()?;
+        let before = timestamp(now - RETENTION);
+        let mut removed = 0;
+        for table in ["quota_snapshots", "quota_request_snapshots"] {
+            removed += connection.execute(
+                &format!("DELETE FROM {table} WHERE observed_at<?1"),
+                [&before],
+            )?;
+        }
+        Ok(removed)
     }
 
     pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {

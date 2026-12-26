@@ -138,6 +138,16 @@ fn main() {
         );
         return;
     }
+    // Claude Code's own usage request (`get_usage`): one control request in, one reply out, and it
+    // waits for its input to close, as the real one does. `claude.fixture-usage.json` beside the
+    // executable says other numbers. The Companion starts the same CLI with some of the same
+    // arguments, so only the whole list tells this request.
+    if official_backend == Some("claude")
+        && args.iter().map(String::as_str).eq(CLAUDE_USAGE_ARGUMENTS)
+    {
+        exercise_claude_usage(&fixture_state);
+        return;
+    }
     if official_backend == Some("antigravity")
         && args.first().is_some_and(|argument| argument == "models")
     {
@@ -3063,4 +3073,58 @@ fn run_external_server(args: &[String]) {
         );
         std::io::stdout().flush().unwrap();
     }
+}
+
+/// `CLAUDE_USAGE_ARGUMENTS` of `ikore-terminal`, as the host launches the request.
+const CLAUDE_USAGE_ARGUMENTS: [&str; 14] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--no-chrome",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--setting-sources",
+    "",
+];
+
+fn exercise_claude_usage(state: &str) {
+    if state == "usage_old" {
+        eprintln!("error: unknown option '--no-session-persistence'");
+        std::process::exit(1);
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["request"]["subtype"], "get_usage");
+    // What the real one leaves behind in the temporary folder.
+    std::fs::create_dir_all(env::temp_dir().join("claude")).unwrap();
+    let usage = env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name("claude.fixture-usage.json"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_else(|| include_str!("../../fixtures/cli/claude/current/usage.json").to_owned());
+    let usage: serde_json::Value = serde_json::from_str(&usage).unwrap();
+    let subtype = if state == "usage_error" {
+        "error"
+    } else {
+        "success"
+    };
+    let reply = serde_json::json!({"type": "control_response", "response": {
+        "subtype": subtype, "request_id": request["request_id"], "response": usage
+    }})
+    .to_string();
+    if state == "usage_cut" {
+        print!("{}", &reply[..reply.len() / 2]);
+        return;
+    }
+    println!("{reply}");
+    std::io::stdout().flush().unwrap();
+    let mut rest = String::new();
+    let _ = std::io::stdin().read_to_string(&mut rest);
 }

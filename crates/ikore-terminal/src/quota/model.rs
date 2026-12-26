@@ -19,6 +19,8 @@ pub enum QuotaSource {
     CodexAppServer,
     CodexRollout,
     CodexEndpoint,
+    /// Claude Code's own `get_usage` request: no credential read, no model turn (F28 4F).
+    ClaudeUsageRequest,
     ClaudeEndpoint,
     ClaudeStreamEvent,
     AntigravityUsage,
@@ -30,6 +32,7 @@ impl QuotaSource {
             Self::CodexAppServer => "codex_app_server",
             Self::CodexRollout => "codex_rollout",
             Self::CodexEndpoint => "codex_endpoint",
+            Self::ClaudeUsageRequest => "claude_usage_request",
             Self::ClaudeEndpoint => "claude_endpoint",
             Self::ClaudeStreamEvent => "claude_stream_event",
             Self::AntigravityUsage => "antigravity_usage",
@@ -41,6 +44,7 @@ impl QuotaSource {
             Self::CodexAppServer,
             Self::CodexRollout,
             Self::CodexEndpoint,
+            Self::ClaudeUsageRequest,
             Self::ClaudeEndpoint,
             Self::ClaudeStreamEvent,
             Self::AntigravityUsage,
@@ -55,6 +59,7 @@ impl QuotaSource {
             Self::CodexAppServer => "Codex app-server",
             Self::CodexRollout => "Codex session logs",
             Self::CodexEndpoint => "Codex sign-in · chatgpt.com",
+            Self::ClaudeUsageRequest => "Claude Code usage",
             Self::ClaudeEndpoint => "Claude Code sign-in · api.anthropic.com",
             Self::ClaudeStreamEvent => "Claude run events",
             Self::AntigravityUsage => "agy /usage",
@@ -182,6 +187,11 @@ impl QuotaWindow {
         self.resets_at.is_none_or(|reset| reset > now)
     }
 
+    /// What the app shows: how much of the window is still there, with one decimal.
+    pub fn left_percent(&self) -> f64 {
+        ((100.0 - self.used_percent) * 10.0).round() / 10.0
+    }
+
     pub fn is_exhausted(&self) -> bool {
         self.used_percent >= 100.0
     }
@@ -205,10 +215,25 @@ impl QuotaWindow {
     }
 }
 
+/// `72%`, and `under 1%` for what is not over yet: never a zero that is not one.
+pub fn left_text(left: f64) -> String {
+    if left > 0.0 && left < 1.0 {
+        "under 1%".into()
+    } else {
+        format!("{:.0}%", left.max(0.0).floor())
+    }
+}
+
+/// A window as long as `minutes`, give or take 5%: a CLI may report 10,079 minutes for a week.
+fn about(length: u32, minutes: u32) -> bool {
+    length.abs_diff(minutes) * 20 <= minutes
+}
+
 pub fn window_label(minutes: Option<u32>) -> String {
     match minutes {
-        Some(10_080) => "Weekly".into(),
-        Some(1_440) => "Daily".into(),
+        Some(length) if about(length, 10_080) => "Weekly".into(),
+        Some(length) if about(length, 1_440) => "Daily".into(),
+        Some(length) if about(length, 300) => "5h".into(),
         Some(minutes) if minutes % 1_440 == 0 => format!("{} days", minutes / 1_440),
         Some(minutes) if minutes % 60 == 0 => format!("{}h", minutes / 60),
         Some(minutes) => format!("{minutes} min"),
@@ -317,12 +342,34 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_is_never_rounded_to_a_zero_that_is_not_one() {
+        let left = |used| {
+            let window = QuotaWindow::new(None, used, Some(300), None).unwrap();
+            left_text(window.left_percent())
+        };
+        assert_eq!(left(0.0), "100%");
+        assert_eq!(left(28.0), "72%");
+        assert_eq!(left(70.1), "29%");
+        assert_eq!(left(99.0), "1%");
+        assert_eq!(left(99.6), "under 1%");
+        assert_eq!(left(100.0), "0%");
+    }
+
+    #[test]
     fn labels_come_from_the_window_length() {
         assert_eq!(window_label(Some(300)), "5h");
         assert_eq!(window_label(Some(10_080)), "Weekly");
         assert_eq!(window_label(Some(1_440)), "Daily");
         assert_eq!(window_label(Some(43_200)), "30 days");
         assert_eq!(window_label(Some(45)), "45 min");
+        // Close is close enough; a length of its own keeps its own name.
+        assert_eq!(window_label(Some(10_079)), "Weekly");
+        assert_eq!(window_label(Some(1_439)), "Daily");
+        assert_eq!(window_label(Some(299)), "5h");
+        assert_eq!(window_label(Some(315)), "5h");
+        assert_eq!(window_label(Some(360)), "6h");
+        assert_eq!(window_label(Some(240)), "4h");
+        assert_eq!(window_label(Some(8_640)), "6 days");
         assert_eq!(window_label(None), "Limit");
         // The UI shows source labels verbatim; their separator must survive as one character.
         assert_eq!(

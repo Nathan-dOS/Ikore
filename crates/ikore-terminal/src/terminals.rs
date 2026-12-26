@@ -61,8 +61,8 @@ pub use model_catalog::{validate_catalog_effort, validate_catalog_model_selectio
 pub use observation_report::{
     CliObservationGroup, CliObservationRun, ObservationOutcome, PulsationTimeBreakdown,
 };
-pub(crate) use plan_usage::read_codex_app_server_usage;
 pub use plan_usage::{CliConnectionStatus, CliConnectionsSnapshot};
+pub(crate) use plan_usage::{read_claude_usage, read_codex_app_server_usage};
 
 pub mod dock_buffer;
 pub mod isolation;
