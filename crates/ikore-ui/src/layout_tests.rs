@@ -2396,6 +2396,7 @@ fn quota_overview_fixture() -> ikore_core::quota::QuotaOverview {
                 ],
                 sources: sources(CliBackend::Codex, QuotaSource::CodexAppServer),
                 disclosure: None,
+                model_limits: Vec::new(),
                 endpoint_switch: Some(true),
             },
             BackendQuota {
@@ -2415,6 +2416,7 @@ fn quota_overview_fixture() -> ikore_core::quota::QuotaOverview {
                     file: "D:/fixture/.claude/.credentials.json".into(),
                     host: "api.anthropic.com",
                 }),
+                model_limits: Vec::new(),
                 endpoint_switch: Some(true),
             },
             BackendQuota {
@@ -2424,6 +2426,7 @@ fn quota_overview_fixture() -> ikore_core::quota::QuotaOverview {
                 projections: vec![],
                 sources: sources(CliBackend::Antigravity, QuotaSource::AntigravityUsage),
                 disclosure: None,
+                model_limits: Vec::new(),
                 endpoint_switch: None,
             },
         ],

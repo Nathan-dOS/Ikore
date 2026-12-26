@@ -138,6 +138,16 @@ fn main() {
         );
         return;
     }
+    // Claude Code's own usage request (`get_usage`): one control request in, one reply out, and it
+    // waits for its input to close, as the real one does. `claude.fixture-usage.json` beside the
+    // executable says other numbers.
+    if official_backend == Some("claude")
+        && args.iter().any(|argument| argument == "--setting-sources")
+        && !args.iter().any(|argument| argument == "--model")
+    {
+        exercise_claude_usage(&fixture_state);
+        return;
+    }
     if official_backend == Some("antigravity")
         && args.first().is_some_and(|argument| argument == "models")
     {
@@ -3063,4 +3073,40 @@ fn run_external_server(args: &[String]) {
         );
         std::io::stdout().flush().unwrap();
     }
+}
+
+fn exercise_claude_usage(state: &str) {
+    if state == "usage_old" {
+        eprintln!("error: unknown option '--no-session-persistence'");
+        std::process::exit(1);
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["request"]["subtype"], "get_usage");
+    // What the real one leaves behind in the temporary folder.
+    std::fs::create_dir_all(env::temp_dir().join("claude")).unwrap();
+    let usage = env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name("claude.fixture-usage.json"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_else(|| include_str!("../../fixtures/cli/claude/current/usage.json").to_owned());
+    let usage: serde_json::Value = serde_json::from_str(&usage).unwrap();
+    let subtype = if state == "usage_error" {
+        "error"
+    } else {
+        "success"
+    };
+    let reply = serde_json::json!({"type": "control_response", "response": {
+        "subtype": subtype, "request_id": request["request_id"], "response": usage
+    }})
+    .to_string();
+    if state == "usage_cut" {
+        print!("{}", &reply[..reply.len() / 2]);
+        return;
+    }
+    println!("{reply}");
+    std::io::stdout().flush().unwrap();
+    let mut rest = String::new();
+    let _ = std::io::stdin().read_to_string(&mut rest);
 }

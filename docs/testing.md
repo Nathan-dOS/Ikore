@@ -1142,6 +1142,13 @@ physical display/DPI/IME behavior remain unqualified; the optional document
 resolver is not exposed. Actual results and execution limits are recorded in the
 [publication record](../quality/canvas-ai-publication-2026-10-29.md).
 
+Quota sources never touch a real account in tests: the meter is scripted
+(`quota::meter_tests`), and `f28_quota_usage_request_e2e` starts the fixture CLI
+as `claude`. The fixture answers `get_usage` with
+`fixtures/cli/claude/current/usage.json`, or with `claude.fixture-usage.json`
+beside the executable; the states `usage_error`, `usage_cut` and `usage_old` make
+it fail. All numbers are invented.
+
 Quota meter tests distinguish historical captured windows from live-window
 fixtures. Tests needing live windows copy the fixture and set relative future
 resets; captured files and production expiry rules remain unchanged.

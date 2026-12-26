@@ -124,7 +124,7 @@ Integration evidence: [2026-10-17 report](../../quality/main-merge-validation-20
 ## ADR-028: plan-quota meter
 
 The host shows how much of each subscription CLI's 5-hour and weekly windows is
-used. Sources are tried in order: official or local channels first (Codex
+left. Sources are tried in order: official or local channels first (Codex
 `app-server`, Codex rollout records, Claude run events, Antigravity `/usage`).
 For Claude and Codex the host may also read the CLI's own access token from the
 CLI's default credential file and query the provider's usage endpoint. This is a
@@ -143,6 +143,20 @@ terms do not allow other applications to collect or use Claude sign-in tokens,
 and OpenAI's terms do not allow programmatic extraction of ChatGPT data outside
 the API. Default builds therefore use only the official and local sources; the
 Claude bar fills from the events of the developer's own Claude Code runs.
+
+Amended on 2026-12-26 (Feature 28, 4F). Claude has a first source that reads no
+credential: the host opens the developer's own Claude Code, sends it one
+`get_usage` control request and closes it. The CLI signs in by itself, no
+message reaches a model, and the host reads the plan name, the windows of the
+account and the limits of single models. It runs at most every five minutes and
+only while the window is in use. The method is marked experimental in the
+official SDK, so an unknown answer means "unavailable" and the next source
+takes over. The limits of single models are shown and nothing else: only the
+account's windows decide the tightest one, the queue of runs and the warning
+before a stage. On the date of this amendment the Claude Code legal page forbids
+collecting, storing or intermediating credentials, which this does not do, and
+says nothing about an application that starts the user's installed CLI. That
+this is allowed is the project's reading, not a written permission.
 
 See the [threat model](../../quality/cli-threat-model.md) and the
 [quota module](../../crates/ikore-core/src/quota/mod.rs).

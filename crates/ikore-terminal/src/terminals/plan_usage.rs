@@ -1,5 +1,5 @@
-//! The global Connections page model, and the Codex `app-server` collector of the plan-quota
-//! meter (ADR-028, Codex source 1).
+//! The global Connections page model, and the two collectors of the plan-quota meter that ask the
+//! CLI itself (ADR-028): Codex's `app-server` and Claude Code's `get_usage`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,12 +9,12 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::{
     CliAvailability, CliBackend, ProcessTreeJob, copy_safe_environment, secure_probe_spec,
 };
-use crate::quota::sources::{codex_scope, epoch_seconds};
+use crate::quota::sources::{claude_usage_reading, codex_scope, epoch_seconds};
 use crate::quota::{
     BackendQuota, QuotaOverview, QuotaReading, QuotaWindow, UnavailableReason, model::MAX_WINDOWS,
 };
@@ -70,8 +70,70 @@ pub(crate) async fn read_codex_app_server_usage(
         })
 }
 
+/// One `get_usage` exchange with the developer's own Claude Code: no message to a model, no tool,
+/// no settings of the project, no session kept, no credential read by the host.
+pub(crate) async fn read_claude_usage(
+    executable: &Path,
+) -> Result<QuotaReading, UnavailableReason> {
+    claude_usage(executable, USAGE_TIMEOUT)
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::InvalidData => UnavailableReason::UnexpectedResponse,
+            _ => UnavailableReason::SourceFailed,
+        })
+}
+
+const CLAUDE_USAGE_ARGUMENTS: [&str; 14] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--no-chrome",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--setting-sources",
+    "",
+];
+
+async fn claude_usage(executable: &Path, deadline: Duration) -> std::io::Result<QuotaReading> {
+    let arguments = CLAUDE_USAGE_ARGUMENTS.map(str::to_owned).to_vec();
+    exchange(
+        CliBackend::Claude,
+        executable,
+        arguments,
+        deadline,
+        |stdin, stdout| Box::pin(read_claude_reply(stdin, stdout)),
+    )
+    .await
+}
+
 async fn codex_usage(executable: &Path) -> std::io::Result<QuotaReading> {
-    let spec = secure_probe_spec(CliBackend::Codex, executable, vec!["app-server".into()]).await?;
+    exchange(
+        CliBackend::Codex,
+        executable,
+        vec!["app-server".into()],
+        USAGE_TIMEOUT,
+        |stdin, stdout| Box::pin(read_codex_usage(stdin, stdout)),
+    )
+    .await
+}
+
+type Conversation = futures::future::BoxFuture<'static, std::io::Result<QuotaReading>>;
+
+/// Starts the CLI in a folder of its own, holds one conversation and ends its whole process tree.
+async fn exchange(
+    backend: CliBackend,
+    executable: &Path,
+    arguments: Vec<String>,
+    deadline: Duration,
+    talk: impl FnOnce(ChildStdin, ChildStdout) -> Conversation,
+) -> std::io::Result<QuotaReading> {
+    let spec = secure_probe_spec(backend, executable, arguments).await?;
     let directory = tempfile::tempdir()?;
     let mut command = Command::new(&spec.executable);
     command
@@ -83,8 +145,11 @@ async fn codex_usage(executable: &Path) -> std::io::Result<QuotaReading> {
         .kill_on_drop(true)
         .env_clear();
     copy_safe_environment(&mut command);
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        command.env("CODEX_HOME", home);
+    if backend == CliBackend::Claude {
+        // It leaves a folder in the temporary one; there it goes away with the exchange.
+        command
+            .env("TEMP", directory.path())
+            .env("TMP", directory.path());
     }
     for (name, value) in &spec.environment {
         command.env(name, value);
@@ -93,7 +158,7 @@ async fn codex_usage(executable: &Path) -> std::io::Result<QuotaReading> {
         ProcessTreeJob::spawn(&mut command).map_err(std::io::Error::from)?;
     let stdin = child.stdin.take().ok_or_else(invalid_response)?;
     let stdout = child.stdout.take().ok_or_else(invalid_response)?;
-    let result = tokio::time::timeout(USAGE_TIMEOUT, read_codex_usage(stdin, stdout)).await;
+    let result = tokio::time::timeout(deadline, talk(stdin, stdout)).await;
     process_tree.terminate();
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -123,6 +188,40 @@ async fn read_codex_usage(
     .await?;
     let result = reply(&mut reader, &mut budget, 2).await?;
     parse_codex_usage(result)
+}
+
+/// Sends the request and reads until its reply; whatever else the CLI says on the way is skipped.
+async fn read_claude_reply(
+    mut stdin: impl AsyncWrite + Unpin,
+    stdout: impl AsyncRead + Unpin,
+) -> std::io::Result<QuotaReading> {
+    let id = uuid::Uuid::new_v4().to_string();
+    send(
+        &mut stdin,
+        json!({"type": "control_request", "request_id": id, "request": {
+            "subtype": "get_usage", "skip_behaviors": true
+        }}),
+    )
+    .await?;
+    let mut reader = BufReader::new(stdout.take(MAX_RESPONSE_BYTES + 1));
+    let mut budget = MAX_RESPONSE_BYTES as usize;
+    loop {
+        let mut line = Vec::new();
+        let read = reader.read_until(b'\n', &mut line).await?;
+        if read == 0 || read > budget {
+            return Err(invalid_response());
+        }
+        budget -= read;
+        let mut frame: Value = serde_json::from_slice(&line).map_err(|_| invalid_response())?;
+        if frame["type"] != "control_response" || frame["response"]["request_id"] != id.as_str() {
+            continue;
+        }
+        let response = &mut frame["response"];
+        if response["subtype"] != "success" {
+            return Err(invalid_response());
+        }
+        return claude_usage_reading(response["response"].take()).map_err(|_| invalid_response());
+    }
 }
 
 async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) -> std::io::Result<()> {
@@ -189,6 +288,7 @@ fn parse_codex_usage(value: Value) -> std::io::Result<QuotaReading> {
     let mut usage = QuotaReading {
         plan: None,
         windows: Vec::new(),
+        model_limits: None,
         observed_at: None,
     };
     for (id, limits) in groups.into_iter().take(MAX_LIMIT_GROUPS) {
@@ -343,6 +443,79 @@ mod tests {
             .await
             .unwrap_err();
         assert!(!error.to_string().contains("sensitive"));
+    }
+
+    async fn claude_replies(reply: impl Fn(&str) -> String) -> std::io::Result<QuotaReading> {
+        let (client, server) = tokio::io::duplex(256 * 1024);
+        let (read, write) = tokio::io::split(client);
+        let answer = async move {
+            let (read, mut write) = tokio::io::split(server);
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["type"], "control_request");
+            assert_eq!(request["request"]["subtype"], "get_usage");
+            assert_eq!(request["request"]["skip_behaviors"], true);
+            let id = request["request_id"].as_str().unwrap();
+            let _ = write.write_all(reply(id).as_bytes()).await;
+            let _ = write.shutdown().await;
+        };
+        tokio::join!(read_claude_reply(write, read), answer).0
+    }
+
+    fn usage_body() -> Value {
+        serde_json::from_str(&crate::quota::fixture("claude/usage-request.json")).unwrap()
+    }
+
+    fn control_response(id: &str, subtype: &str) -> String {
+        json!({"type": "control_response", "response": {
+            "subtype": subtype, "request_id": id, "response": usage_body()
+        }})
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn claude_usage_asks_once_and_skips_what_is_not_the_reply() {
+        let usage = claude_replies(|id| {
+            format!(
+                "{}\n{}\n{}\n",
+                r#"{"type":"system","subtype":"init"}"#,
+                control_response("another", "error"),
+                control_response(id, "success"),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(usage.plan.as_deref(), Some("Max"));
+        assert_eq!(usage.windows[0].used_percent, 40.0);
+        assert_eq!(usage.model_limits.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn claude_usage_refuses_cut_oversized_and_failed_replies() {
+        type Reply = fn(&str) -> String;
+        let replies: [(&str, Reply); 5] = [
+            ("nothing", |_| String::new()),
+            ("cut", |id| {
+                let reply = control_response(id, "success");
+                reply[..reply.len() / 2].to_owned()
+            }),
+            ("too large", |id| {
+                format!(
+                    "{{\"type\":\"system\",\"text\":\"{}\"}}\n{}\n",
+                    "x".repeat(MAX_RESPONSE_BYTES as usize),
+                    control_response(id, "success")
+                )
+            }),
+            ("refused", |id| {
+                format!("{}\n", control_response(id, "error"))
+            }),
+            ("prose", |_| "Welcome to the new CLI!\n".into()),
+        ];
+        for (name, reply) in replies {
+            let error = claude_replies(reply).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{name}");
+        }
     }
 
     #[tokio::test]

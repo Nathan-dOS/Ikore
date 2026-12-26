@@ -137,6 +137,27 @@ Residual risks:
 - **Provider terms and client identification are not assessed.** Until ADR-028 G10 is completed, this item has no severity and must not be described as "no known high risk".
 - Qualification with real accounts is opt-in and outside the hermetic CI, as for every CLI backend.
 
+### The usage request of Claude Code — 2026-12-26
+
+ADR-028 was amended (Feature 28, 4F): the first Claude source is now a `get_usage` control request
+to the developer's installed Claude Code. It reuses the secured launcher, the reduced environment,
+the Job Object, the 20-second deadline and the 64 KiB budget of the Codex query. The working and
+temporary folders belong to the exchange and are deleted with it. The launch passes no tool, no
+prompt, no project setting, no MCP server, no browser and no session to keep. The host reads the
+plan name, percentages, reset times and names of models; it never logs or stores the reply.
+
+| Threat | Impact | Control | Automated evidence |
+|---|---|---|---|
+| The request turns into a model turn | tokens spent without the developer asking | only a control request is written; no user message exists in the exchange; observed cost on 2026-12-23: zero tokens | `claude_usage_asks_once_and_skips_what_is_not_the_reply` |
+| Hostile, cut, oversized or changed reply | wrong numbers, memory growth | bounded and typed read, matched by request id; anything else is "unavailable" and the next source takes over | `claude_usage_refuses_cut_oversized_and_failed_replies`, `a_plan_without_a_window_has_none_and_a_strange_reply_is_refused`, `a_cli_that_fails_the_request_says_nothing_and_the_run_events_take_over` |
+| Too many processes started | load on the machine, provider annoyed | one read per five minutes, only with the window in use, doubling backoff on failure | `the_usage_request_fills_claude_before_any_run_and_is_spared` |
+| The limit of one model stops unrelated work | runs held for no reason | limits of models stay out of the account's windows, which alone decide | `the_limit_of_one_model_informs_and_holds_nothing_back`, `a_model_at_its_limit_holds_no_run_and_raises_no_warning` |
+| The number of one account shown as another's | wrong decision by the developer | the account of a project is read without being chosen, and an extra account has no reading | `primary_account_keeps_real_login_and_extra_account_uses_isolated_project_dir_with_tos_notice` |
+
+Residual risks: the method is marked experimental and may change without notice; the source then
+fails closed. The provider's legal page (read again on 2026-12-26) does not address an application
+that starts the user's CLI for this. Severity: low to medium.
+
 ## Notes Scribe — 2026-10-22
 
 Decision: [ADR-029 public summary](../docs/adr/README.md#adr-029-companion-notes). The Notes Scribe is a canonical role that turns a developer capture into a structured note. It reads only the text the host gives it.
