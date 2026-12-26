@@ -140,10 +140,10 @@ fn main() {
     }
     // Claude Code's own usage request (`get_usage`): one control request in, one reply out, and it
     // waits for its input to close, as the real one does. `claude.fixture-usage.json` beside the
-    // executable says other numbers.
+    // executable says other numbers. The Companion starts the same CLI with some of the same
+    // arguments, so only the whole list tells this request.
     if official_backend == Some("claude")
-        && args.iter().any(|argument| argument == "--setting-sources")
-        && !args.iter().any(|argument| argument == "--model")
+        && args.iter().map(String::as_str).eq(CLAUDE_USAGE_ARGUMENTS)
     {
         exercise_claude_usage(&fixture_state);
         return;
@@ -3074,6 +3074,24 @@ fn run_external_server(args: &[String]) {
         std::io::stdout().flush().unwrap();
     }
 }
+
+/// `CLAUDE_USAGE_ARGUMENTS` of `ikore-terminal`, as the host launches the request.
+const CLAUDE_USAGE_ARGUMENTS: [&str; 14] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--no-chrome",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--setting-sources",
+    "",
+];
 
 fn exercise_claude_usage(state: &str) {
     if state == "usage_old" {
