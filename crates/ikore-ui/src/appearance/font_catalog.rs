@@ -31,7 +31,8 @@ macro_rules! family {
     };
 }
 
-/// Only the weights the app writes with: 400, 500, 600 and 700, and the italic of 400.
+/// Only the weights the app writes with: 400, 500, 600 and 700, and the italic of 400. The rare
+/// words in both bold and italic lean on it, and Windows thickens them.
 /// Space Grotesk and Cascadia Mono bring every weight in one file, and Space Grotesk has no
 /// italic. Comfortable goes from 500 to 700, so its two families have no 600.
 pub(crate) static FAMILIES: &[Family] = &[

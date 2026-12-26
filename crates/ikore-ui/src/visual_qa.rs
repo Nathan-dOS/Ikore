@@ -396,17 +396,13 @@ pub(crate) struct VisualQaSession {
 
 impl VisualQaSession {
     pub(crate) fn from_environment() -> Option<Self> {
-        let asked = std::env::var("IKORE_VISUAL_QA_SCENARIO").ok();
-        let raw = asked
-            .clone()
-            .or_else(|| std::env::var("IKORE_DEMO_FIXTURE").ok())?;
-        let scenario = VisualQaScenario::parse(&raw);
+        let raw = std::env::var("IKORE_VISUAL_QA_SCENARIO")
+            .ok()
+            .or_else(|| std::env::var("IKORE_DEMO_FIXTURE").ok())
+            .filter(|raw| !["", "0", "false"].contains(&raw.trim()))?;
         // Without its scenario the app would open for real, and read the plans of the CLIs here.
-        assert!(
-            scenario.is_some() || asked.is_none_or(|asked| asked.trim().is_empty()),
-            "no visual scenario is called {raw}"
-        );
-        let scenario = scenario?;
+        let scenario = VisualQaScenario::parse(&raw)
+            .unwrap_or_else(|| panic!("no visual scenario is called {raw}"));
         let theme_override = std::env::var("IKORE_VISUAL_QA_THEME")
             .ok()
             .and_then(|v| ThemeMode::from_id(&v));
@@ -438,11 +434,14 @@ impl VisualQaSession {
         })
     }
 
-    /// The typefaces of a profile over a scenario, from `IKORE_VISUAL_QA_FONTS`: a person sees a
-    /// pair on a real screen before the profiles can be chosen. An unknown name stops the app, so
-    /// a capture never shows the typefaces of today under another name.
+    /// The typefaces of a profile over a scenario or a measure, from `IKORE_VISUAL_QA_FONTS`: a
+    /// person sees a pair on a real screen before the profiles can be chosen. An unknown name
+    /// stops the app, so a capture never shows the typefaces of today under another name.
     pub(crate) fn typography_from_env() -> Option<&'static Typography> {
-        Self::from_environment()?;
+        let measured = ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some();
+        if !measured {
+            Self::from_environment()?;
+        }
         let id = std::env::var("IKORE_VISUAL_QA_FONTS").ok()?;
         (!id.trim().is_empty())
             .then(|| typography::by_id(&id).unwrap_or_else(|| panic!("no profile is called {id}")))

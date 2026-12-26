@@ -289,9 +289,11 @@ try {
                     if ($null -eq $readyPayload) {
                         throw "Timed out waiting for GPUI ready handshake for $pngName"
                     }
+                    # A binary from before the typefaces says nothing of them, and draws the v4.
+                    $drawnFonts = if ($readyPayload.PSObject.Properties['fonts']) { $readyPayload.fonts } else { 'v4' }
                     $wantedFonts = if ($Fonts) { $Fonts } else { 'v4' }
-                    if ($readyPayload.PSObject.Properties['fonts'] -and $readyPayload.fonts -ne $wantedFonts) {
-                        throw "$pngName was drawn with the typefaces of $($readyPayload.fonts), not $wantedFonts"
+                    if ($drawnFonts -ne $wantedFonts) {
+                        throw "$pngName was drawn with the typefaces of $drawnFonts, not $wantedFonts"
                     }
                     # Allow one extra compositor flush after GPUI settles.
                     Start-Sleep -Milliseconds 220
@@ -316,7 +318,7 @@ try {
                         quadrant        = $quad.Name
                         theme           = $quad.Theme
                         reducedMotion   = ($quad.Reduced -eq '1')
-                        fonts           = $wantedFonts
+                        fonts           = $drawnFonts
                         capturedWidth   = $dims[0]
                         capturedHeight  = $dims[1]
                         distinctSamples = $dims[2]

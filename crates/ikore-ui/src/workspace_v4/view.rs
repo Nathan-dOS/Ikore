@@ -1470,19 +1470,20 @@ pub(crate) fn tab_name(name: &str) -> (&str, &str) {
 }
 
 /// The name of a tab in `room` pixels: cut in its middle when it is long, so the type is always
-/// there, right after the cut. Measured once for each name.
+/// there, right after the cut. Measured once for each name in each typeface.
 fn tab_words(name: &str, room: f32, cx: &gpui::App) -> SharedString {
     use std::cell::RefCell;
     use std::collections::HashMap;
     thread_local! {
-        static CUT: RefCell<HashMap<(String, u32), SharedString>> = RefCell::default();
+        static CUT: RefCell<HashMap<(String, u32, &'static str), SharedString>> = RefCell::default();
     }
-    let asked = (name.to_owned(), room as u32);
+    let face = theme::ui_font();
+    let asked = (name.to_owned(), room as u32, face);
     if let Some(cut) = CUT.with_borrow(|cut| cut.get(&asked).cloned()) {
         return cut;
     }
     let system = cx.text_system();
-    let font = system.resolve_font(&gpui::font(theme::ui_font()));
+    let font = system.resolve_font(&gpui::font(face));
     let wide = |c: char| {
         system
             .advance(font, px(12.5), c)

@@ -82,7 +82,7 @@ fn parsed(face: &Face, weight: f32) -> ttf_parser::Face<'static> {
 
 #[test]
 fn every_weight_comes_from_its_embedded_file() {
-    native(|_, cx| {
+    native(|window, cx| {
         let text = cx.text_system();
         for family in FAMILIES {
             let mut inks: Vec<[f32; 3]> = Vec::new();
@@ -98,7 +98,7 @@ fn every_weight_comes_from_its_embedded_file() {
                     file.is_italic() == italic
                         && (file.is_variable() || f32::from(file.weight().to_number()) == weight)
                 }) else {
-                    // What the app never asks of this family.
+                    // Space Grotesk has no italic, and Comfortable goes from 500 to 700.
                     assert!(
                         (italic && family.name == "Space Grotesk")
                             || (weight == 600.0
@@ -126,6 +126,10 @@ fn every_weight_comes_from_its_embedded_file() {
                 let ink = served(text, id, 'm');
                 assert!(!inks.contains(&ink), "{} {weight}", family.name);
                 inks.push(ink);
+                // A line on screen asks Windows again, by name and weight: it is the same file.
+                let line = shape_in(window, face_of(family.name, weight, italic), "Hamburg 0@");
+                assert_eq!(line.runs.len(), 1, "{} {weight}", family.name);
+                assert_eq!(line.runs[0].font_id, id, "{} {weight}", family.name);
             }
         }
     });
@@ -194,9 +198,13 @@ fn a_bad_file_costs_only_its_own_family() {
 }
 
 fn shape(window: &Window, family: &'static str, text: &str) -> gpui::ShapedLine {
+    shape_in(window, font(family), text)
+}
+
+fn shape_in(window: &Window, font: Font, text: &str) -> gpui::ShapedLine {
     let run = TextRun {
         len: text.len(),
-        font: font(family),
+        font,
         color: gpui::black(),
         background_color: None,
         underline: None,

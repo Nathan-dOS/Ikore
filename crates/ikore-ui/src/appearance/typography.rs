@@ -71,10 +71,21 @@ pub(crate) const PROFILES: [Typography; 6] = [
 ];
 
 /// 0 is the v4, and `n` the profile `n - 1`.
+#[cfg(not(test))]
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+// A test that changes the look keeps it to itself: others read it at the same time.
+#[cfg(test)]
+thread_local! {
+    static ACTIVE: AtomicUsize = const { AtomicUsize::new(0) };
+}
+
 pub(crate) fn active() -> &'static Typography {
-    match ACTIVE.load(Ordering::Relaxed) {
+    #[cfg(not(test))]
+    let index = ACTIVE.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let index = ACTIVE.with(|active| active.load(Ordering::Relaxed));
+    match index {
         0 => &V4,
         index => &PROFILES[index - 1],
     }
@@ -85,7 +96,10 @@ pub(crate) fn set_active(chosen: &'static Typography) {
         .iter()
         .position(|profile| profile.id == chosen.id)
         .map_or(0, |index| index + 1);
+    #[cfg(not(test))]
     ACTIVE.store(index, Ordering::Relaxed);
+    #[cfg(test)]
+    ACTIVE.with(|active| active.store(index, Ordering::Relaxed));
 }
 
 pub(crate) fn by_id(id: &str) -> Option<&'static Typography> {
@@ -97,16 +111,8 @@ mod tests {
     use super::*;
     use crate::appearance::font_catalog::FAMILIES;
 
-    struct Back(&'static Typography);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            set_active(self.0);
-        }
-    }
-
     #[test]
     fn the_v4_stays_in_use_and_a_profile_changes_every_role_at_once() {
-        let _back = Back(active());
         assert_eq!(active(), &V4);
         assert_eq!(crate::theme::ui_font(), "Segoe UI Variable Text");
         assert_eq!(crate::theme::code_font(), "Cascadia Mono");

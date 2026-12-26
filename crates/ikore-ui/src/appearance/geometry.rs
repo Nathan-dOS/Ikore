@@ -7,6 +7,9 @@ use gpui::{Hsla, Styled, div, prelude::*, px};
 /// size and the place to click stay where they are. The layer has the very edges of the element:
 /// one that began inside the border would leave a gap where the scale of the screen rounds them
 /// apart. GPUI has no inner shadow.
+///
+/// The element becomes `relative`, so one that is `absolute` goes inside another. The layer covers
+/// the border: a colour that changes with the pointer or the focus has to be asked for here.
 pub(crate) fn outline<E: Styled + ParentElement>(
     element: E,
     color: impl Into<Hsla>,

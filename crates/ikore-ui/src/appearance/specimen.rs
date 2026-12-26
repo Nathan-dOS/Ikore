@@ -184,6 +184,7 @@ fn weights(family: &'static str) -> Div {
         .child(word(FontWeight::SEMIBOLD, "Semibold"))
         .child(word(FontWeight::BOLD, "Bold"))
         .child(word(FontWeight::NORMAL, "Italic").italic())
+        .child(word(FontWeight::SEMIBOLD, "Both").italic())
 }
 
 /// How wide the path is, as GPUI lays it out.
