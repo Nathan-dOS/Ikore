@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayer 4F | [Live icons on the rail, the plan quota as rings, `get_usage` as the first source of Claude, and latency](f28-4f-validation-2026-12-26.md) |
 | Feature 28 Layer 4 finishing pass 2 | [Workspace and Notes against the v4 prototype, the review of 4D6 and latency before and after](f28-acabamento-2-validation-2026-12-26.md) |
 | Feature 28 Sublayer 4D6 | [Notes: the wall of every project, the note page with Undo, Review new, the way to the Forge and latency with 170 notes](f28-4d6-validation-2026-12-25.md) |
 | Feature 28 Sublayer 4D4 | [The Workspace: the reading room, a reader per type, live agents, the review of 4D1 and latency with 12,000 files](f28-4d4-validation-2026-12-25.md) |
