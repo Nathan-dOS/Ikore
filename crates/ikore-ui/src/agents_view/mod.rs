@@ -1613,6 +1613,13 @@ mod tests {
                 "performance_workspace",
                 include_str!("../performance_workspace.rs"),
             ),
+            ("notes_v4 mod", include_str!("../notes_v4/mod.rs")),
+            ("notes_v4 view", include_str!("../notes_v4/view.rs")),
+            ("notes_v4 wall", include_str!("../notes_v4/wall.rs")),
+            ("notes_v4 card", include_str!("../notes_v4/card.rs")),
+            ("notes_v4 page", include_str!("../notes_v4/page.rs")),
+            ("notes_v4 review", include_str!("../notes_v4/review.rs")),
+            ("notes_v4 panel", include_str!("../notes_v4/panel.rs")),
             ("workspace_v4 mod", include_str!("../workspace_v4/mod.rs")),
             (
                 "workspace_v4 backend",

@@ -46,6 +46,9 @@ enum BenchmarkScenario {
     /// The Workspace with more than 12,000 files (`4D4`): the tree, a source of 20,000 lines, the
     /// search, tabs, a page, an agent writing, another branch and the changes.
     WorkspaceScale,
+    /// Notes with twelve projects and about 170 notes (`4D6`): the wall, the filters, a note that
+    /// grows into its page, "Review new", the search, a capture, the voice and the panel.
+    NotesScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -65,6 +68,7 @@ impl BenchmarkScenario {
             "logs-scale" => Some(Self::LogsScale),
             "observatory-scale" => Some(Self::ObservatoryScale),
             "workspace-scale" => Some(Self::WorkspaceScale),
+            "notes-scale" => Some(Self::NotesScale),
             _ => None,
         }
     }
@@ -85,6 +89,7 @@ impl BenchmarkScenario {
             Self::LogsScale => "logs-scale",
             Self::ObservatoryScale => "observatory-scale",
             Self::WorkspaceScale => "workspace-scale",
+            Self::NotesScale => "notes-scale",
         }
     }
 
@@ -105,6 +110,7 @@ impl BenchmarkScenario {
                 | Self::LogsScale
                 | Self::ObservatoryScale
                 | Self::WorkspaceScale
+                | Self::NotesScale
         )
     }
 }
@@ -259,6 +265,11 @@ impl FrameLatencyProbe {
     /// The workload drives the Workspace (`4D4`).
     pub(crate) fn drives_workspace(&self) -> bool {
         self.scenario == BenchmarkScenario::WorkspaceScale
+    }
+
+    /// The workload drives Notes (`4D6`).
+    pub(crate) fn drives_notes(&self) -> bool {
+        self.scenario == BenchmarkScenario::NotesScale
     }
 
     /// The workload drives the Forge (`4D5b`).

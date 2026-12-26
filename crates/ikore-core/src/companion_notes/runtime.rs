@@ -7,7 +7,7 @@ use super::contract::{
 use super::service::{history, note, running_turn};
 use super::{
     CONVERSATION_WINDOW, CaptureNoteRequest, CompanionNote, HashMap, MAX_CALLS, NoteStatus,
-    NoteTurnKind, NotesEvent, RAW_INPUT_MAX, REFINE_MESSAGE_MAX, reply_schema,
+    NoteTurnKind, NoteVersion, NotesEvent, RAW_INPUT_MAX, REFINE_MESSAGE_MAX, reply_schema,
 };
 use crate::feature_forge::service::{check_project, id, invalid, json, now, text};
 use crate::feature_forge::{RequestError, TurnError, TurnFailure, TurnFailureKind};
@@ -136,6 +136,11 @@ impl NoteScribeRuntime {
                 at
             ],
         )?;
+        // A fresh capture has its dot.
+        tx.execute(
+            "INSERT INTO companion_note_marks(note_id,is_new) VALUES(?1,1)",
+            [&note_id],
+        )?;
         let turn_id = insert_turn(
             &tx,
             &note_id,
@@ -263,6 +268,117 @@ impl NoteScribeRuntime {
             },
         );
         Ok(turn_id)
+    }
+
+    /// Keeps the note: it is not new any more (`N244`).
+    pub fn mark_seen(&self, project: &str, note_id: &str) -> Result<(), Error> {
+        self.mark(project, note_id, "is_new=0")
+    }
+
+    /// A pinned note sits above the days; pinning brings an archived one back.
+    pub fn set_pinned(&self, project: &str, note_id: &str, pinned: bool) -> Result<(), Error> {
+        self.mark(
+            project,
+            note_id,
+            if pinned {
+                "pinned=1,archived=0,is_new=0"
+            } else {
+                "pinned=0,is_new=0"
+            },
+        )
+    }
+
+    /// Off the wall without deleting anything.
+    pub fn set_archived(&self, project: &str, note_id: &str, archived: bool) -> Result<(), Error> {
+        self.mark(
+            project,
+            note_id,
+            if archived {
+                "archived=1,pinned=0,is_new=0"
+            } else {
+                "archived=0,is_new=0"
+            },
+        )
+    }
+
+    /// A mark is not a new version of the text, so the Scribe's answer on its way still lands.
+    fn mark(&self, project: &str, note_id: &str, assignment: &'static str) -> Result<(), Error> {
+        let mut db = self.persistence.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        note(&tx, project, note_id)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO companion_note_marks(note_id) VALUES(?1)",
+            [note_id],
+        )?;
+        tx.execute(
+            &format!("UPDATE companion_note_marks SET {assignment} WHERE note_id=?1"),
+            [note_id],
+        )?;
+        tx.commit()?;
+        self.announce(project, note_id);
+        Ok(())
+    }
+
+    /// Brings back the version the last adjustment replaced (`N244`). Only that one, once, and
+    /// only if nothing changed the note since.
+    pub fn undo_refine(
+        &self,
+        project: &str,
+        note_id: &str,
+        expected_revision: u64,
+    ) -> Result<(), Error> {
+        let mut db = self.persistence.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = note(&tx, project, note_id)?;
+        admissible(&tx, &current, expected_revision)?;
+        let last = history(&tx, note_id)?
+            .into_iter()
+            .rev()
+            .find(|turn| turn.kind == NoteTurnKind::Refine && turn.status == "completed")
+            .filter(|turn| !turn.undone && turn.note_revision + 1 == current.revision);
+        let Some((turn, previous)) =
+            last.and_then(|turn| turn.previous.clone().map(|previous| (turn, previous)))
+        else {
+            return Err(invalid("There is nothing to undo on this note"));
+        };
+        let at = now();
+        tx.execute(
+            "UPDATE companion_notes SET revision=revision+1,title=?2,summary=?3,content_markdown=?4,
+                    tags_json=?5,output_language=?6,updated_at=?7 WHERE id=?1",
+            params![
+                note_id,
+                previous.title,
+                previous.summary,
+                previous.content_markdown,
+                json(&previous.tags.iter().map(|tag| tag.id()).collect::<Vec<_>>())?,
+                previous.output_language,
+                at
+            ],
+        )?;
+        tx.execute(
+            "UPDATE companion_note_versions SET undone_at=?2 WHERE turn_id=?1",
+            params![turn.id, at],
+        )?;
+        record_turn_end(
+            &tx,
+            &AdmittedTurn {
+                project: project.into(),
+                note_id: note_id.into(),
+                turn_id: turn.id,
+                kind: NoteTurnKind::Refine,
+            },
+            "undone",
+        )?;
+        tx.commit()?;
+        self.announce(project, note_id);
+        Ok(())
+    }
+
+    fn announce(&self, project: &str, note_id: &str) {
+        self.events.publish(AppEvent::Notes(NotesEvent {
+            project_id: project.into(),
+            note_id: Some(note_id.into()),
+        }));
     }
 
     pub fn cancel(&self, turn_id: &str) -> bool {
@@ -474,6 +590,29 @@ impl NoteScribeRuntime {
                 at
             ],
         )?;
+        if turn.kind == NoteTurnKind::Refine
+            && let (Some(title), Some(summary), Some(content_markdown), Some(output_language)) = (
+                current.title.clone(),
+                current.summary.clone(),
+                current.content_markdown.clone(),
+                current.output_language.clone(),
+            )
+        {
+            // What this answer replaced, for Undo.
+            tx.execute(
+                "INSERT INTO companion_note_versions(turn_id,previous_json) VALUES(?1,?2)",
+                params![
+                    turn.turn_id,
+                    json(&NoteVersion {
+                        title,
+                        summary,
+                        content_markdown,
+                        tags: current.tags.clone(),
+                        output_language,
+                    })?
+                ],
+            )?;
+        }
         tx.execute(
             "UPDATE companion_note_turns SET status='completed',assistant_message=?2,response_json=?3,
                     notices_json=?4,calls=?5,updated_at=?6

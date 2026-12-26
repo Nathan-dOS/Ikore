@@ -44,6 +44,8 @@ pub(crate) enum Go {
         project: String,
         run: String,
     },
+    /// The new notes, one at a time (`R125`).
+    Ideas,
     /// Everything that ran, of a project or of the open one.
     Lanes(Option<String>),
     File {
@@ -63,6 +65,7 @@ impl Go {
             Self::Review(_) => return (Icon::Eye, "Review"),
             Self::Need(_) => return (Icon::Eye, ""),
             Self::Run { .. } | Self::Lanes(_) => AppView::Pulsations,
+            Self::Ideas => AppView::Notes,
             Self::Canvas { .. } => AppView::Agents,
             Self::Logs { .. } => AppView::Logs,
             Self::File { .. } => AppView::Workspace,
@@ -213,7 +216,7 @@ impl AppModel {
             | Go::File { project, .. }
             | Go::Lanes(Some(project)) => Some(project.clone()),
             Go::Need(id) => self.needs_you.item(id).map(|item| item.project_id.clone()),
-            Go::Review(_) | Go::Lanes(None) | Go::Step(_) | Go::View(_) => None,
+            Go::Review(_) | Go::Lanes(None) | Go::Step(_) | Go::View(_) | Go::Ideas => None,
         };
         let elsewhere = project.filter(|id| self.open_project_id(cx).as_deref() != Some(id));
         let Some(project) = elsewhere else {
@@ -263,6 +266,7 @@ impl AppModel {
         state.pending = None;
         state.trip = None;
         state.came = None;
+        self.notes.pending = None;
         cx.notify();
     }
 
@@ -307,6 +311,13 @@ impl AppModel {
                 // The list is only read with Logs on screen: the run opens when it comes.
                 self.select_view(AppView::Logs, cx);
                 self.want_log(crate::logs_v4::Wanted::Execution(run), cx);
+            }
+            Go::Ideas => {
+                self.select_view(AppView::Notes, cx);
+                self.notes.filter.clone_from(&self.home_v4.filter);
+                self.notes.tag = None;
+                self.notes.source = None;
+                self.start_review(cx);
             }
             Go::Lanes(_) => {
                 self.select_view(AppView::Pulsations, cx);
@@ -357,6 +368,10 @@ impl AppModel {
         let came = self.home_v4.came.take();
         self.home_v4.trip = None;
         self.shell_motion.start_home_zoom_out();
+        // Leaving keeps what was decided, and the others stay new.
+        if self.active_view() == AppView::Notes {
+            self.drop_review(cx);
+        }
         self.fold_into(came, cx);
         self.select_view(AppView::Home, cx);
         self.needs_you.hold_the_keyboard();
@@ -428,6 +443,7 @@ impl AppModel {
             return false;
         };
         match (&came.go, self.active_view()) {
+            (Go::Ideas, AppView::Notes) => self.notes.open.is_none() && !self.notes.search_open,
             (Go::Run { run, .. }, AppView::Pulsations) => {
                 let state = &self.pulsations_v4;
                 state.agent.is_none()

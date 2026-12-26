@@ -1105,7 +1105,24 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         self.ensure_forge_inputs(cx);
-        let (text, note) = words.map_or((None, None), |(text, note)| (Some(text), note));
+        let (mut text, note) = words.map_or((None, None), |(text, note)| (Some(text), note));
+        // What was written by hand and not sent stays above the words of the note.
+        if note.is_some()
+            && self.forge_v4.journey.note.is_none()
+            && let Some(seed) = &mut text
+        {
+            let written = if self.forge_v4.writing.as_deref() == Some(NEW) {
+                self.forge_v4
+                    .composer
+                    .as_ref()
+                    .map(|input| input.read(cx).value().to_owned())
+            } else {
+                self.forge_v4.drafts.get(NEW).cloned()
+            };
+            if let Some(written) = written.filter(|w| !w.trim().is_empty() && w != seed) {
+                *seed = format!("{written}\n\n{seed}");
+            }
+        }
         let state = &mut self.forge_v4;
         state.journey = Journey {
             note,

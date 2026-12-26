@@ -16,6 +16,7 @@ mod doubles;
 pub mod f28_bench;
 pub mod f28_visual_fixtures;
 mod http_fixture;
+pub mod notes_fixture;
 mod parity;
 pub mod prompt_inventory;
 pub mod pulsation_benchmark;

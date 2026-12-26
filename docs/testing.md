@@ -1542,3 +1542,14 @@ Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(companion)
 - **Words with a shape (`selectable_message`, `ikore-editor`)**: Code and strong words of a reply have letters of their own, and what is selected and copied stays the plain text.
 - **Visual QA**: `demo-4e` opens the three screens to use by hand, the Logs with their week. `4e-settings-<page>` takes any page of Settings on the demonstration, with the ids of `SettingsPage::id`; `4e-settings-search` takes the search. `4e-project-settings-<page>` with `-Workspace <folder>` opens the page on a real folder with the real core.
 - Evidence record: [Feature 28 Layer 4 finishing pass 1 validation](../quality/f28-acabamento-1-validation-2026-12-24.md).
+
+## Feature 28 Layer 4D6: Notes
+
+Run `cargo nextest run --locked --workspace -E 'test(notes_v4) or test(companion_notes) or binary(f28_notes_v4_upgrade)' --retries 0` for focused regressions.
+
+- **The screen (`notes_v4_tests`)**: The wall and its groups, filters and search, the page with Undo, "Review new", "Start a feature", the Home line, voice states and the two window sizes, on the demonstration. `debug_bounds` keeps the name of an element that left the screen, so assert on the state of the model that something is gone.
+- **On a real core (`notes_v4_core_tests`)**: A typed capture stored and redacted before the Scribe, the wall of two projects, two marks in a row and "Start a feature" of another project. The roles are set to a custom command line, which the host refuses before starting any process: no model is called.
+- **Core and upgrade (`companion_notes::v4_tests`, `f28_notes_v4_upgrade`)**: Marks, Undo and the list of every project; `V115 -> V116` on real notes, a second open and an interrupted migration.
+- **`ADR-039` `notes-scale`**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario notes-scale -WindowSize 1440x900 -EnforceThresholds -OutputPath <abs-path>/ui-latency-4d6-notes.json` (12 projects, about 170 notes: the wall, the filters, a note that grows into its page, "Review new", the search, a capture, the voice and the panel).
+- **Visual QA**: `scripts/capture-ui-visual.ps1` takes `demo-4d6` and the `4d6-*` scenarios of `notes_v4/shots.rs`; `-Scenarios 4d6-project -Workspace <folder>` opens a real folder with the real core.
+- Evidence record: [Feature 28 Sublayer 4D6 validation](../quality/f28-4d6-validation-2026-12-25.md).

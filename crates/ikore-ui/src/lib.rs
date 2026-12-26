@@ -75,8 +75,7 @@ mod native_editor;
 mod needs_you;
 #[cfg(test)]
 mod needs_you_core_tests;
-mod notes;
-mod notes_view;
+mod notes_v4;
 mod notifications;
 mod observatory_v4;
 #[cfg(test)]
@@ -88,6 +87,7 @@ mod performance_companion;
 mod performance_forge;
 mod performance_home;
 mod performance_logs;
+mod performance_notes;
 mod performance_observatory;
 mod performance_pipelines_v4;
 mod performance_pulsations;

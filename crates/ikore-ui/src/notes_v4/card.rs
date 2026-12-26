@@ -1,0 +1,456 @@
+//! A card of the wall (`R117`, `R123`): the title and the summary cut to two and three lines, the
+//! tags, where it came from, and what can be done with it under the pointer.
+
+use std::time::Instant;
+
+use gpui::{
+    AnyElement, BoxShadow, Context, Div, FontWeight, SharedString, canvas, div, point, prelude::*,
+    px,
+};
+use ikore_core::companion_notes::{CompanionNote, NoteSource, NoteStatus};
+
+use super::{
+    ARRIVAL_STEP, ARRIVES, GLOWS, NotesAction, POPS, REFILTER_STEP, REFILTERS, STAGGERED, count,
+    when_words,
+};
+use crate::app_model::AppModel;
+use crate::forge_v4::view::button;
+use crate::icons::Icon;
+use crate::motion;
+use crate::sizing::StyledExt;
+use crate::theme;
+use crate::widgets::{ButtonVariant, StateMark, icon, state_mark};
+
+/// Where the card is in its coming in: how visible and how far below its place.
+fn coming_in(model: &AppModel, id: &str, order: usize, at: Instant) -> (f32, f32) {
+    let notes = &model.notes;
+    let step = |since: Instant, step: std::time::Duration, length: std::time::Duration| {
+        let delay = step * order.min(STAGGERED) as u32;
+        let passed = at.saturating_duration_since(since).saturating_sub(delay);
+        motion::ease_page((passed.as_secs_f32() / length.as_secs_f32()).min(1.0))
+    };
+    let part = match (notes.popped.get(id), notes.refiltered, notes.arrived) {
+        (Some(since), ..) => {
+            let passed = at.saturating_duration_since(*since);
+            motion::ease_page((passed.as_secs_f32() / POPS.as_secs_f32()).min(1.0))
+        }
+        (None, Some(since), _) => step(since, REFILTER_STEP, REFILTERS),
+        (None, None, Some(since)) => step(since, ARRIVAL_STEP, ARRIVES),
+        (None, None, None) => return (1.0, 0.0),
+    };
+    let rise = if notes.refiltered.is_some() { 6.0 } else { 8.0 };
+    (part, rise * (1.0 - part))
+}
+
+/// The ring of a card that just changed: it fades in `1.2 s`.
+fn glow(model: &AppModel, id: &str, at: Instant) -> Option<BoxShadow> {
+    let since = *model.notes.glow.get(id)?;
+    let part = (at.saturating_duration_since(since).as_secs_f32() / GLOWS.as_secs_f32()).min(1.0);
+    let mut color: gpui::Hsla = theme::accent().into();
+    color.a = 1.0 - part;
+    Some(BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(3.0 * (1.0 - part)),
+    })
+}
+
+fn frame() -> Div {
+    div()
+        .relative()
+        .w_full()
+        .rounded(px(11.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface())
+        .px(px(12.0))
+        .pt(px(11.0))
+        .pb(px(9.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+}
+
+/// The voice note the computer is still transcribing: it has no words yet.
+pub(crate) fn transcribing() -> AnyElement {
+    frame()
+        .debug_selector(|| "note-card:transcribing".into())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.5))
+                .text_color(theme::running())
+                .child(state_mark(
+                    "note-transcribing",
+                    StateMark::Running,
+                    px(13.0),
+                ))
+                .child("Transcribing your voice…"),
+        )
+        .into_any_element()
+}
+
+/// The words of a note that has no title yet: the start of the capture.
+pub(crate) fn raw_words(note: &CompanionNote) -> String {
+    let line = note.raw_input.replace('\n', " ");
+    if line.chars().count() <= 90 {
+        line
+    } else {
+        line.chars().take(89).collect::<String>() + "…"
+    }
+}
+
+pub(crate) fn tag_chip(label: &'static str, lit: bool) -> Div {
+    div()
+        .px(px(6.0))
+        .h(px(19.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(if lit {
+            theme::accent_soft()
+        } else {
+            theme::surface_raised()
+        })
+        .flex()
+        .items_center()
+        .text_size(px(11.0))
+        .text_color(theme::text_muted())
+        .child(label)
+}
+
+pub(crate) fn project_pill(name: String) -> Div {
+    div()
+        .px(px(5.0))
+        .h(px(17.0))
+        .max_w(px(120.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface_raised())
+        .flex()
+        .items_center()
+        .text_size(px(10.5))
+        .text_color(theme::text_muted())
+        .child(div().truncate().child(name))
+}
+
+/// The status of a note that is not organized yet, or could not be.
+fn state_line(
+    model: &AppModel,
+    note: &CompanionNote,
+    cx: &mut Context<AppModel>,
+) -> Vec<AnyElement> {
+    let id = note.id.clone();
+    if note.status == NoteStatus::Failed {
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(12.5))
+            .text_color(theme::danger())
+            .child(icon(Icon::TriangleAlert, px(13.0), theme::danger()))
+            .child("Couldn't organize this note")
+            .into_any_element();
+        let again = id.clone();
+        let retry = button(
+            format!("note-retry:{id}"),
+            None,
+            "Organize again",
+            ButtonVariant::Secondary,
+            !model.notes.busy,
+            cx,
+            move |model, _, cx| {
+                cx.stop_propagation();
+                model.notes_action(NotesAction::Retry(again.clone()), cx);
+            },
+        )
+        .self_start()
+        .into_any_element();
+        return vec![line, retry];
+    }
+    vec![
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(12.5))
+            .text_color(theme::running())
+            .child(state_mark(
+                format!("note-organizing:{id}"),
+                StateMark::Running,
+                px(13.0),
+            ))
+            .child("Notes Scribe organizing…")
+            .into_any_element(),
+    ]
+}
+
+fn footer(model: &AppModel, note: &CompanionNote) -> Div {
+    let notes = &model.notes;
+    let mut line = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_w_0()
+        .text_size(px(11.5))
+        .text_color(theme::text_subtle())
+        .child(icon(
+            if note.source_type == NoteSource::Voice {
+                Icon::Mic
+            } else {
+                Icon::Keyboard
+            },
+            px(13.0),
+            theme::text_subtle(),
+        ))
+        .child(project_pill(
+            model
+                .note_project_name(&note.project_id)
+                .unwrap_or_default(),
+        ));
+    if let Some(feature) = notes.snapshot.features.get(&note.id) {
+        line = line.child(
+            div()
+                .debug_selector({
+                    let id = note.id.clone();
+                    move || format!("note-feature:{id}")
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .min_w_0()
+                .text_color(theme::purple())
+                .child(icon(Icon::Hammer, px(12.0), theme::purple()))
+                .child(div().min_w_0().truncate().child(feature.title.clone())),
+        );
+    }
+    if note.raw_redactions > 0 {
+        let words = count(
+            note.raw_redactions as usize,
+            "secret removed",
+            "secrets removed",
+        );
+        line = line.child(
+            div()
+                .id(SharedString::from(format!("note-secret:{}", note.id)))
+                .tooltip(crate::widgets::text_tooltip(words))
+                .child(icon(Icon::TriangleAlert, px(12.0), theme::warning())),
+        );
+    }
+    line.child(div().flex_1()).child(
+        div()
+            .flex_shrink_0()
+            .child(when_words(&note.created_at, notes.now())),
+    )
+}
+
+/// Pin, archive and start a feature, under the pointer or the keyboard.
+fn actions(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -> Div {
+    let group = SharedString::from(format!("note-card:{}", note.id));
+    let action = |glyph: Icon,
+                  name: &'static str,
+                  tip: &'static str,
+                  act: NotesAction,
+                  cx: &mut Context<AppModel>| {
+        let id = format!("note-{name}:{}", note.id);
+        let selector = id.clone();
+        div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector.clone())
+            .size(px(24.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::surface_raised()))
+            .focus_visible(|style| style.bg(theme::surface_raised()))
+            .tooltip(crate::widgets::text_tooltip(tip))
+            .on_click(cx.listener(move |model, _, _, cx| {
+                cx.stop_propagation();
+                model.notes_action(act.clone(), cx);
+            }))
+            .child(icon(glyph, px(13.0), theme::text_muted()))
+    };
+    let mut bar = div()
+        .absolute()
+        .top(px(6.0))
+        .right(px(6.0))
+        .p(px(1.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme::border_strong())
+        .bg(theme::surface_hover())
+        .flex()
+        .gap(px(1.0))
+        .invisible()
+        .group_hover(group, |bar| bar.visible())
+        .child(action(
+            Icon::Pin,
+            "pin",
+            if note.pinned { "Unpin" } else { "Pin" },
+            NotesAction::Pin(note.id.clone()),
+            cx,
+        ))
+        .child(action(
+            Icon::Archive,
+            "archive",
+            if note.archived {
+                "Unarchive"
+            } else {
+                "Archive"
+            },
+            NotesAction::Archive(note.id.clone()),
+            cx,
+        ));
+    if super::wall::can_start_feature(model, &note.id) {
+        bar = bar.child(action(
+            Icon::Hammer,
+            "feature",
+            "Start a feature with this note",
+            NotesAction::StartFeature(note.id.clone()),
+            cx,
+        ));
+    }
+    bar
+}
+
+pub(crate) fn card(
+    model: &mut AppModel,
+    id: &str,
+    order: usize,
+    at: Instant,
+    cx: &mut Context<AppModel>,
+) -> Option<AnyElement> {
+    let note = model.notes.note(id)?.clone();
+    let selected = model.notes.selected.as_deref() == Some(id);
+    let (shown, rise) = coming_in(model, id, order, at);
+    let ring = glow(model, id, at);
+    let group = SharedString::from(format!("note-card:{id}"));
+    let places = model.notes.places.clone();
+    let place = id.to_owned();
+    let mut body = Vec::new();
+    if note.status == NoteStatus::Ready {
+        body.push(
+            div()
+                .pr(px(14.0))
+                .text_size(px(13.4))
+                .line_height(px(18.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .overflow_hidden()
+                .line_clamp(2)
+                .child(note.display_title())
+                .into_any_element(),
+        );
+        if let Some(summary) = note.summary.clone() {
+            body.push(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(18.0))
+                    .text_color(theme::text_muted())
+                    .overflow_hidden()
+                    .line_clamp(3)
+                    .child(summary)
+                    .into_any_element(),
+            );
+        }
+        if !note.tags.is_empty() {
+            body.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.0))
+                    .children(note.tags.iter().map(|tag| tag_chip(tag.label(), false)))
+                    .into_any_element(),
+            );
+        }
+    } else {
+        body.push(
+            div()
+                .pr(px(14.0))
+                .italic()
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .text_color(theme::text_muted())
+                .overflow_hidden()
+                .line_clamp(2)
+                .child(raw_words(&note))
+                .into_any_element(),
+        );
+        body.extend(state_line(model, &note, cx));
+    }
+    let open = id.to_owned();
+    let card = frame()
+        .id(group.clone())
+        .debug_selector({
+            let id = group.clone();
+            move || id.to_string()
+        })
+        .group(group.clone())
+        .top(px(rise))
+        .opacity(if note.archived { 0.7 * shown } else { shown })
+        .when(selected, |card| card.border_color(theme::accent()))
+        .when_some(ring, |card, ring| {
+            card.border_color(theme::accent()).shadow(vec![ring])
+        })
+        .cursor_pointer()
+        .tab_index(0)
+        .hover(move |style| {
+            style.border_color(if selected {
+                theme::accent()
+            } else {
+                theme::border_strong()
+            })
+        })
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .on_click(cx.listener(move |model, _, _, cx| {
+            model.notes_action(NotesAction::Open(open.clone()), cx);
+        }))
+        .child(
+            canvas(
+                move |area, _, _| {
+                    places.borrow_mut().insert(place, area);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .children(body)
+        .child(footer(model, &note))
+        .when(note.status == NoteStatus::Failed, |card| {
+            card.child(
+                div()
+                    .absolute()
+                    .left(px(-1.0))
+                    .top(px(8.0))
+                    .bottom(px(8.0))
+                    .w(px(3.0))
+                    .rounded_r(px(2.0))
+                    .bg(theme::danger()),
+            )
+        })
+        .when(note.is_new, |card| {
+            card.child(
+                div()
+                    .debug_selector({
+                        let id = id.to_owned();
+                        move || format!("note-new:{id}")
+                    })
+                    .absolute()
+                    .top(px(12.0))
+                    .right(px(11.0))
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(theme::accent())
+                    .group_hover(group.clone(), |dot| dot.invisible()),
+            )
+        })
+        .child(actions(model, &note, cx));
+    Some(card.into_any_element())
+}

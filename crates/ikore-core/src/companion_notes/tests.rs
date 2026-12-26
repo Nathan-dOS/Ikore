@@ -12,16 +12,16 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-struct Fixture {
+pub(super) struct Fixture {
     _data: tempfile::TempDir,
     _workspace: tempfile::TempDir,
-    persistence: PersistenceService,
-    events: Arc<AppEventBus>,
-    project: String,
+    pub(super) persistence: PersistenceService,
+    pub(super) events: Arc<AppEventBus>,
+    pub(super) project: String,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let persistence = PersistenceService::initialize(data.path()).unwrap();
@@ -42,7 +42,7 @@ impl Fixture {
         }
     }
 
-    fn runtime(&self, gateway: Arc<dyn LlmGateway>) -> Arc<NoteScribeRuntime> {
+    pub(super) fn runtime(&self, gateway: Arc<dyn LlmGateway>) -> Arc<NoteScribeRuntime> {
         let mut runtime = NoteScribeRuntime::new(
             self.persistence.clone(),
             self.events.clone(),
@@ -53,11 +53,11 @@ impl Fixture {
         Arc::new(runtime)
     }
 
-    fn notes(&self) -> CompanionNotesService {
+    pub(super) fn notes(&self) -> CompanionNotesService {
         CompanionNotesService::new(self.persistence.clone())
     }
 
-    fn capture(&self, runtime: &Arc<NoteScribeRuntime>, raw: &str) -> CompanionNote {
+    pub(super) fn capture(&self, runtime: &Arc<NoteScribeRuntime>, raw: &str) -> CompanionNote {
         runtime
             .capture(CaptureNoteRequest {
                 project_id: self.project.clone(),
@@ -68,16 +68,16 @@ impl Fixture {
             .unwrap()
     }
 
-    fn note(&self, id: &str) -> CompanionNote {
+    pub(super) fn note(&self, id: &str) -> CompanionNote {
         self.notes().get(&self.project, id).unwrap()
     }
 
-    fn turns(&self, id: &str) -> Vec<NoteTurn> {
+    pub(super) fn turns(&self, id: &str) -> Vec<NoteTurn> {
         self.notes().history(&self.project, id).unwrap()
     }
 
     /// The note's exchange log keys, in order (ADR-037 M2).
-    fn exchange_keys(&self, id: &str) -> Vec<String> {
+    pub(super) fn exchange_keys(&self, id: &str) -> Vec<String> {
         self.persistence
             .connection()
             .unwrap()
@@ -93,7 +93,7 @@ impl Fixture {
     }
 }
 
-fn reply(language: &str, title: &str, tags: &[&str]) -> String {
+pub(super) fn reply(language: &str, title: &str, tags: &[&str]) -> String {
     json!({
         "outputLanguage": language,
         "message": "Wrote the note.",
@@ -126,20 +126,20 @@ fn response(request: &LlmRequest, content: String) -> LlmResponse {
 
 /// Answers with the next scripted reply (the last one repeats) and keeps
 /// every request it was sent.
-struct ScriptedGateway {
+pub(super) struct ScriptedGateway {
     replies: Mutex<VecDeque<String>>,
     requests: Mutex<Vec<LlmRequest>>,
 }
 
 impl ScriptedGateway {
-    fn new(replies: Vec<String>) -> Arc<Self> {
+    pub(super) fn new(replies: Vec<String>) -> Arc<Self> {
         Arc::new(Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
         })
     }
 
-    fn requests(&self) -> Vec<LlmRequest> {
+    pub(super) fn requests(&self) -> Vec<LlmRequest> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -166,13 +166,13 @@ impl LlmGateway for ScriptedGateway {
 }
 
 /// Holds every request until it is released or cancelled.
-struct GatedGateway {
-    release: tokio::sync::Notify,
+pub(super) struct GatedGateway {
+    pub(super) release: tokio::sync::Notify,
     reply: String,
 }
 
 impl GatedGateway {
-    fn new(reply: String) -> Arc<Self> {
+    pub(super) fn new(reply: String) -> Arc<Self> {
         Arc::new(Self {
             release: tokio::sync::Notify::new(),
             reply,
@@ -213,7 +213,7 @@ impl LlmGateway for FailingGateway {
 }
 
 /// Waits until the gated request has reached the gateway.
-async fn until_running(fixture: &Fixture, note_id: &str) -> String {
+pub(super) async fn until_running(fixture: &Fixture, note_id: &str) -> String {
     for _ in 0..200 {
         if let Some(turn) = fixture
             .notes()

@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayer 4D6 | [Notes: the wall of every project, the note page with Undo, Review new, the way to the Forge and latency with 170 notes](f28-4d6-validation-2026-12-25.md) |
 | Feature 28 Sublayer 4D4 | [The Workspace: the reading room, a reader per type, live agents, the review of 4D1 and latency with 12,000 files](f28-4d4-validation-2026-12-25.md) |
 | Feature 28 Sublayer 4D1 | [The Observatory: the Sky, the load of a project, the review of 4D3 and latency with 10,000 notes](f28-4d1-validation-2026-12-24.md) |
 | Feature 28 Layer 4 finishing pass 1 | [Companion, Settings and Logs against the v4 prototype, the keyboard after a click and latency](f28-acabamento-1-validation-2026-12-24.md) |

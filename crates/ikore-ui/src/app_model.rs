@@ -314,7 +314,7 @@ pub struct AppModel {
     /// Settings pages over the host's own commands (`S13`).
     pub(crate) host_settings: crate::settings_host::HostSettings,
     pub(crate) forge: crate::forge::ForgeUi,
-    pub(crate) notes: crate::notes::NotesUi,
+    pub(crate) notes: crate::notes_v4::NotesUi,
     pub(crate) canvas: crate::canvas::CanvasUi,
     /// The Agents canvas: layout, physics, pan and zoom (feature 25, M1).
     pub(crate) agents_canvas: crate::agents_canvas::AgentsCanvas,
@@ -347,7 +347,6 @@ pub struct AppModel {
     /// proportions.
     pub(crate) forge_triage_split: Entity<crate::split_pane::SplitPaneState>,
     /// Notes: the capture and list column against the selected note.
-    pub(crate) notes_split: Entity<crate::split_pane::SplitPaneState>,
     /// Vault: files/search column | (graph | inspector).
     pub(crate) vault_files_split: Entity<crate::split_pane::SplitPaneState>,
     pub(crate) vault_detail_split: Entity<crate::split_pane::SplitPaneState>,
@@ -894,8 +893,6 @@ impl AppModel {
             cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.55, 300.0, 260.0));
         let forge_triage_split =
             cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.58, 300.0, 260.0));
-        let notes_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::new(300.0, 240.0, 440.0, 360.0));
         // Right minimum = graph + inspector minimums plus their sash, so the files column
         // never pushes the inspector out at the 960 px window.
         let vault_files_split =
@@ -912,7 +909,6 @@ impl AppModel {
             cx.observe(&forge_feature_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_incubation_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_triage_split, |_, _, cx| cx.notify()),
-            cx.observe(&notes_split, |_, _, cx| cx.notify()),
             cx.observe(&vault_files_split, |_, _, cx| cx.notify()),
             cx.observe(&vault_detail_split, |_, _, cx| cx.notify()),
             cx.observe(&editor, |model, _, cx| {
@@ -995,7 +991,7 @@ impl AppModel {
             companion: crate::companion_hub::CompanionHub::default(),
             host_settings: crate::settings_host::HostSettings::default(),
             forge: crate::forge::ForgeUi::new(cx),
-            notes: crate::notes::NotesUi::new(cx),
+            notes: crate::notes_v4::NotesUi::new(cx),
             canvas: crate::canvas::CanvasUi::new(cx),
             agents_canvas: crate::agents_canvas::AgentsCanvas::new(cx.focus_handle()),
             canvas_authoring: crate::canvas_authoring_ui::CanvasAuthoringUi::default(),
@@ -1020,7 +1016,6 @@ impl AppModel {
             forge_feature_split,
             forge_incubation_split,
             forge_triage_split,
-            notes_split,
             vault_files_split,
             vault_detail_split,
             vault: cx.new(|_| VaultModel::default()),
@@ -1399,7 +1394,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_workspace);
-            let updates = if workspace {
+            let notes = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_notes);
+            let updates = if notes {
+                crate::performance_notes::apply(self, frame, cx)
+            } else if workspace {
                 crate::performance_workspace::apply(self, frame, cx)
             } else if observatory {
                 crate::performance_observatory::apply(self, frame, cx)
@@ -1510,7 +1511,15 @@ impl AppModel {
             },
             engine_running_jobs: pulsations.running_jobs,
             companion_streaming: self.chat.read(cx).streaming_count(),
-            notes_running: self.notes.snapshot.running.len(),
+            // Its dot says there are new notes, or one the Scribe is organizing (`N305`).
+            notes_running: self.notes.snapshot.running.len()
+                + self
+                    .notes
+                    .snapshot
+                    .notes
+                    .iter()
+                    .filter(|note| note.is_new && !note.archived)
+                    .count(),
             clarifications: self.resolution.read(cx).chips.len(),
             agent_fallbacks: agents.fallbacks.len(),
         }
@@ -1531,19 +1540,22 @@ impl AppModel {
                 self.leave_home(cx);
             }
         }
-        // The Workspace begins with the app's sidebar closed, the tree being inside it (`N210`);
-        // leaving gives it back as it was, unless the developer moved it.
-        if view == AppView::Workspace && self.active_view != AppView::Workspace {
+        // The Workspace begins with the app's sidebar closed, the tree being inside it (`N210`),
+        // and Notes because the wall says the project of each note (`R117`). Leaving them for any
+        // other screen gives it back as it was, unless the developer moved it.
+        let quiet = |view| matches!(view, AppView::Workspace | AppView::Notes);
+        if quiet(view) && !quiet(self.active_view) {
             if !self.projects_sidebar.user_toggled {
                 self.workspace_v4.sidebar_before = Some(self.projects_sidebar.open);
                 self.projects_sidebar.open = false;
             }
-        } else if view != AppView::Workspace
+        } else if !quiet(view)
             && let Some(before) = self.workspace_v4.sidebar_before.take()
             && !self.projects_sidebar.user_toggled
         {
             self.projects_sidebar.open = before;
         }
+        let entering_notes = view == AppView::Notes && self.active_view != AppView::Notes;
         self.active_view = view;
         self.navigation.update(cx, |navigation, _| {
             navigation.active = view;
@@ -1592,6 +1604,7 @@ impl AppModel {
                 self.ensure_forge_inputs(cx);
                 self.refresh_forge(cx);
             }
+            AppView::Notes if entering_notes => self.enter_notes(cx),
             AppView::Notes => self.refresh_notes(cx),
             AppView::Canvas => self.refresh_canvas(cx),
             // Both explorers show the same tree; either one opening consumes the stale marker.
@@ -8169,7 +8182,6 @@ impl AppModel {
         self.vault
             .update(cx, |vault, _| *vault = VaultModel::default());
         self.forge = crate::forge::ForgeUi::new(cx);
-        self.notes = crate::notes::NotesUi::new(cx);
         self.canvas = crate::canvas::CanvasUi::new(cx);
         self.pending_canvas_workspace = None;
         self.canvas_close_requested = false;
@@ -9083,6 +9095,10 @@ impl AppModel {
                     }
                     model.refresh_projects_sidebar(cx);
                     model.refresh_needs_you(cx);
+                    // The Home and the rail count the new notes before Notes is opened.
+                    if !model.notes.loaded {
+                        model.refresh_notes(cx);
+                    }
                     // A queued message whose conversation came free without an event (an error
                     // the developer cleared, a target that was applied) leaves on the poll.
                     model.flush_chat_queue(cx);
@@ -9298,8 +9314,10 @@ impl AppModel {
         self.active_view = active_view;
         self.restore_project_place_for_session(&restored.project_id, session.is_none(), cx);
         if self.core.is_some() && !self.projects_sidebar.user_toggled {
-            self.projects_sidebar.open =
-                crate::projects_sidebar::ProjectsSidebar::default_open_for_view(self.active_view);
+            self.projects_sidebar.open = self.active_view != AppView::Notes
+                && crate::projects_sidebar::ProjectsSidebar::default_open_for_view(
+                    self.active_view,
+                );
         }
         // What the last project had open goes away before a run of this one is opened.
         self.reset_pipelines_v4_for_project_switch(cx);
@@ -9307,6 +9325,7 @@ impl AppModel {
         self.arrive_at_visit(&restored.project_id, cx);
         self.recall_place_for_home(&restored.project_id);
         self.home_project_opened(&restored.project_id, cx);
+        self.notes_project_opened(&restored.project_id, cx);
         let active_view = self.active_view;
         self.needs_resync = false;
         self.session_dirty = false;
@@ -9698,18 +9717,8 @@ impl AppModel {
                     self.refresh_forge(cx);
                 }
             }
-            AppEvent::Notes(event) => {
-                if self
-                    .workspace
-                    .read(cx)
-                    .project_id
-                    .as_ref()
-                    .is_some_and(|p| p.as_ref() == event.project_id)
-                {
-                    // Reports what finished once the snapshot shows it (`notes.rs`).
-                    self.refresh_notes(cx);
-                }
-            }
+            // The wall is of every project; it reports what finished once it shows it.
+            AppEvent::Notes(_) => self.refresh_notes(cx),
             AppEvent::Drawings(event) => {
                 if self
                     .workspace

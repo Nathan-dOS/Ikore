@@ -1557,6 +1557,7 @@ fn line(
     };
     let dot = match (told.group, seen) {
         (_, true) => theme::border_strong(),
+        (Group::Ideas, _) => theme::accent(),
         (Group::Failed, _) => theme::danger(),
         (Group::Delivered, _) => theme::success(),
         _ => theme::gray(),
