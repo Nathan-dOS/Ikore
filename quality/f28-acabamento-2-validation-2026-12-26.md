@@ -59,25 +59,26 @@ In milliseconds. All passed (P99 at most 16.67 ms, P95 at most 4 ms over `idle`)
 
 | Scenario | Samples | P50 | P95 | P99 | Maximum |
 |---|---|---|---|---|---|
-| `idle`, run 1 | 680 | 8.33 | 9.58 | 10.48 | 11.08 |
-| `idle`, run 2 | 680 | 8.32 | 9.00 | 9.51 | 10.49 |
-| `workspace-scale`, run 1 | 680 | 8.32 | 10.27 | 12.30 | 24.57 |
-| `workspace-scale`, run 2 | 680 | 8.33 | 10.90 | 14.26 | 20.95 |
-| `notes-scale`, run 1 | 680 | 8.34 | 9.90 | 12.45 | 16.04 |
-| `notes-scale`, run 2 | 680 | 8.34 | 10.71 | 13.53 | 15.98 |
-| `home-scale`, run 1 | 680 | 8.37 | 10.19 | 12.93 | 14.66 |
-| `home-scale`, run 2 | 680 | 8.33 | 10.32 | 12.99 | 17.77 |
-| `shell-single-page` | 80 | 8.34 | 8.81 | 9.12 | 9.12 |
+| `idle`, run 1 | 680 | 8.34 | 9.58 | 10.49 | 20.51 |
+| `idle`, run 2 | 680 | 8.33 | 8.97 | 9.41 | 10.40 |
+| `workspace-scale`, run 1 | 680 | 8.33 | 9.90 | 11.39 | 27.50 |
+| `workspace-scale`, run 2 | 680 | 8.35 | 9.96 | 11.38 | 24.62 |
+| `notes-scale`, run 1 | 680 | 8.33 | 9.68 | 11.70 | 16.08 |
+| `notes-scale`, run 2 | 680 | 8.34 | 9.62 | 10.68 | 15.87 |
+| `home-scale`, run 1 | 680 | 8.36 | 9.99 | 11.36 | 13.69 |
+| `home-scale`, run 2 | 680 | 8.35 | 9.64 | 10.15 | 15.44 |
+| `shell-single-page` | 80 | 8.42 | 9.33 | 10.54 | 10.54 |
 
-The machine was slower than on the day of 4D6 (`notes-scale` had P99 9.88 ms then), so the binary of
-the base and this one were measured in turns, three runs each. They are the same:
+An earlier measure of this pass, on `8dfec85`, was slower than the day of 4D6 (`notes-scale` had P99
+9.88 ms then), and so was the Home, which did not change. The binary of the base and that one were
+measured in turns, three runs each. They are the same:
 
 | Scenario | Binary | Mean | P95 | P99 |
 |---|---|---|---|---|
 | `notes-scale` | `fd738ca` | 8.38 · 8.35 · 8.39 | 10.30 · 9.98 · 10.65 | 13.21 · 12.70 · 12.96 |
-| `notes-scale` | this delivery | 8.35 · 8.33 · 8.35 | 10.40 · 9.93 · 10.35 | 12.53 · 11.43 · 11.99 |
+| `notes-scale` | `8dfec85` | 8.35 · 8.33 · 8.35 | 10.40 · 9.93 · 10.35 | 12.53 · 11.43 · 11.99 |
 | `workspace-scale` | `fd738ca` | 8.61 · 8.83 · 8.36 | 11.37 · 12.50 · 10.53 | 14.22 · 16.38 · 13.55 |
-| `workspace-scale` | this delivery | 8.56 · 8.78 · 8.69 | 11.33 · 12.48 · 11.95 | 14.90 · 15.45 · 14.47 |
+| `workspace-scale` | `8dfec85` | 8.56 · 8.78 · 8.69 | 11.33 · 12.48 · 11.95 | 14.90 · 15.45 · 14.47 |
 
 `shell-single-page` was run with 120 samples, as in the earlier records; with 720 its fixture is not
 reported as ready, with good times (P99 9.83 and 10.50 ms).
