@@ -278,7 +278,7 @@ pub struct NoteTurn {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotesSnapshot {
-    /// Newest first, at most [`LIST_LIMIT`].
+    /// Newest first: the newest [`LIST_LIMIT`] and the pinned ones from before them.
     pub notes: Vec<CompanionNote>,
     /// Running turn id by note id.
     pub running: HashMap<String, String>,

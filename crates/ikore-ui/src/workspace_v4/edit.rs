@@ -8,7 +8,7 @@ use ikore_core::workspace_reading::SaveRefusal;
 use ikore_editor::highlight::Language;
 use ikore_editor::merge::merge3;
 
-use super::view_bars::{action, edit_block};
+use super::view_bars::{action, edit_block, primary};
 use super::{Editing, FileKey, Find, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
@@ -661,15 +661,16 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
             action("ws-discard", None, "Discard", false)
                 .on_click(cx.listener(|model, _, window, cx| model.ws_cancel_edit(window, cx))),
         )
-        .child(
-            action(
-                "ws-save",
-                Some(Icon::Save),
-                if saving { "Saving…" } else { "Save" },
-                dirty,
-            )
-            .on_click(cx.listener(|model, _, _, cx| model.ws_save(cx))),
-        );
+        .child({
+            let words = if saving { "Saving…" } else { "Save" };
+            // Solid once there is something to save.
+            let button = if dirty {
+                primary("ws-save", Some(Icon::Save), words)
+            } else {
+                action("ws-save", Some(Icon::Save), words, false).opacity(0.6)
+            };
+            button.on_click(cx.listener(|model, _, _, cx| model.ws_save(cx)))
+        });
     let mut column = div()
         .id("ws-editing")
         .debug_selector(|| "ws-editing".into())

@@ -3,10 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{
-    AnyElement, BoxShadow, Context, Div, FontWeight, SharedString, canvas, div, point, prelude::*,
-    px,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, canvas, div, prelude::*, px};
 use ikore_core::companion_notes::{CompanionNote, NoteSource, NoteStatus};
 
 use super::{
@@ -42,25 +39,21 @@ fn coming_in(model: &AppModel, id: &str, order: usize, at: Instant) -> (f32, f32
     (part, rise * (1.0 - part))
 }
 
-/// The ring of a card that just changed: it fades in `1.2 s`.
-fn glow(model: &AppModel, id: &str, at: Instant) -> Option<BoxShadow> {
+/// How much is left of the ring of a card that just changed: it fades in `1.2 s`.
+fn glow(model: &AppModel, id: &str, at: Instant) -> Option<f32> {
     let since = *model.notes.glow.get(id)?;
-    let part = (at.saturating_duration_since(since).as_secs_f32() / GLOWS.as_secs_f32()).min(1.0);
-    let mut color: gpui::Hsla = theme::accent().into();
-    color.a = 1.0 - part;
-    Some(BoxShadow {
-        color,
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(3.0 * (1.0 - part)),
-    })
+    let part = at.saturating_duration_since(since).as_secs_f32() / GLOWS.as_secs_f32();
+    let left = 1.0 - motion::ease_out_cubic(part.min(1.0));
+    (left > 0.0).then_some(left)
 }
+
+const RADIUS: f32 = 11.0;
 
 fn frame() -> Div {
     div()
         .relative()
         .w_full()
-        .rounded(px(11.0))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(theme::border())
         .bg(theme::surface())
@@ -330,7 +323,7 @@ pub(crate) fn card(
     let note = model.notes.note(id)?.clone();
     let selected = model.notes.selected.as_deref() == Some(id);
     let (shown, rise) = coming_in(model, id, order, at);
-    let ring = glow(model, id, at);
+    let glow = glow(model, id, at);
     let group = SharedString::from(format!("note-card:{id}"));
     let places = model.notes.places.clone();
     let place = id.to_owned();
@@ -395,8 +388,19 @@ pub(crate) fn card(
         .top(px(rise))
         .opacity(if note.archived { 0.7 * shown } else { shown })
         .when(selected, |card| card.border_color(theme::accent()))
-        .when_some(ring, |card, ring| {
-            card.border_color(theme::accent()).shadow(vec![ring])
+        .when_some(glow, |card, left| {
+            let rest = if selected {
+                theme::accent()
+            } else {
+                theme::border()
+            };
+            card.border_color(theme::mix(theme::accent(), rest, left))
+                .child(crate::widgets::ring(
+                    gpui::Hsla::from(theme::accent()).opacity(left),
+                    3.0,
+                    1.0,
+                    RADIUS,
+                ))
         })
         .cursor_pointer()
         .tab_index(0)
@@ -424,15 +428,14 @@ pub(crate) fn card(
         .children(body)
         .child(footer(model, &note))
         .when(note.status == NoteStatus::Failed, |card| {
+            // It follows the corners, as the edge of the card itself.
             card.child(
                 div()
                     .absolute()
-                    .left(px(-1.0))
-                    .top(px(8.0))
-                    .bottom(px(8.0))
-                    .w(px(3.0))
-                    .rounded_r(px(2.0))
-                    .bg(theme::danger()),
+                    .inset(px(-1.0))
+                    .rounded(px(RADIUS))
+                    .border_l_3()
+                    .border_color(theme::danger()),
             )
         })
         .when(note.is_new, |card| {

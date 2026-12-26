@@ -805,7 +805,10 @@ fn refine(model: &mut AppModel, id: &str, message: String, cx: &mut Context<AppM
     model.notes.refine.update(cx, |input, cx| input.clear(cx));
     let id = id.to_owned();
     later(cx, REWRITES, move |model, cx| {
-        rewrite(model, &id, &turn_id, &message, cx);
+        // The captures do not wait for it.
+        if model.notes.running_turn(&id) == Some(&turn_id) {
+            rewrite(model, &id, &turn_id, &message, cx);
+        }
     });
 }
 

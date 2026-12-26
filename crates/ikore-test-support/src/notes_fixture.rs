@@ -23,6 +23,18 @@ pub fn refuse_models(harness: &CoreTestHarness, project: &str) {
     }
 }
 
+/// Takes the notes out of reach, so a reading of them fails, or puts them back.
+pub fn readable(harness: &CoreTestHarness, readable: bool) {
+    let (from, to) = if readable {
+        ("marks_away", "companion_note_marks")
+    } else {
+        ("companion_note_marks", "marks_away")
+    };
+    database(harness)
+        .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+        .expect("fixture table");
+}
+
 /// A new, organized note.
 pub fn ready_note(harness: &CoreTestHarness, project: &str, id: &str, title: &str) {
     let db = database(harness);

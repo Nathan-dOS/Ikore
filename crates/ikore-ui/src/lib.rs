@@ -23,6 +23,7 @@ mod chat_view;
 mod checkpoint_review;
 mod choices;
 mod cli_connections;
+mod coded_text;
 mod command_palette;
 mod companion_demo;
 mod companion_dock;

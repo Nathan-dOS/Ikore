@@ -324,3 +324,45 @@ async fn the_model_of_the_scribe_is_the_one_configured_or_the_feature_agents() {
         Some("haiku")
     );
 }
+
+#[tokio::test]
+async fn a_pinned_note_stays_however_many_came_after_it() {
+    let fixture = Fixture::new();
+    let runtime = fixture.runtime(ScriptedGateway::new(vec![
+        reply("en", "Kept on top", &["ui_ux"]),
+        reply("en", "Left behind", &["ui_ux"]),
+    ]));
+    let pinned = ready(&fixture, &runtime, "keep this one").await;
+    let old = ready(&fixture, &runtime, "this one is only old").await;
+    runtime
+        .set_pinned(&fixture.project, &pinned.id, true)
+        .unwrap();
+    {
+        let mut db = fixture.persistence.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        for at in 0..LIST_LIMIT {
+            tx.execute(
+                "INSERT INTO companion_notes(id,project_id,capture_request_id,status,raw_input,
+                    title,summary,content_markdown,output_language,created_at,updated_at)
+                 SELECT ?1,project_id,?1,status,raw_input,title,summary,content_markdown,
+                    output_language,?2,?2 FROM companion_notes WHERE id=?3",
+                params![
+                    format!("later-{at:04}"),
+                    format!("2099-01-01T00:{:02}:{:02}Z", at / 60, at % 60),
+                    old.id
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let all = fixture.notes().all().unwrap();
+    assert!(all.truncated);
+    assert_eq!(all.notes.len(), LIST_LIMIT + 1);
+    assert_eq!(
+        all.notes.last().map(|note| note.id.as_str()),
+        Some(pinned.id.as_str()),
+        "newest first, and the pinned one after them"
+    );
+    assert!(!all.notes.iter().any(|note| note.id == old.id));
+}

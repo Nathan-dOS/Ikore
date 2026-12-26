@@ -250,6 +250,16 @@ pub fn text_muted() -> Rgba {
     rgb(text_muted_rgb())
 }
 
+/// A status colour as the ink of small words over its own soft fill. On a light screen it is
+/// darkened until it reads (about 4.5:1); on a dark one it does already.
+pub fn pill_ink(ink: Rgba) -> Rgba {
+    if is_dark() {
+        ink
+    } else {
+        mix(ink, text(), 0.7)
+    }
+}
+
 /// Eyebrows and tertiary labels (`--subtle`).
 pub fn text_subtle() -> Rgba {
     rgb(pick(0x5f6b7b, 0x8b95a3))

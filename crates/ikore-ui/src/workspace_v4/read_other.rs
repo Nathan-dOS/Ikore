@@ -4,15 +4,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, Empty, FontWeight, PathBuilder, Rgba, SharedString, div, img, point,
-    prelude::*, px, size,
+    AnyElement, Context, Div, Empty, FontWeight, HighlightStyle, PathBuilder, Rgba, SharedString,
+    StyledText, div, img, point, prelude::*, px, size,
 };
 use ikore_editor::data::Value;
 use ikore_editor::rich::parse_rich;
 use ikore_editor::tables::EnvLine;
 
 use super::pictures::Pictures;
-use super::view_bars::action;
+use super::view_bars::{action, choice, choices, primary};
 use super::{Comparison, FileKey, Mode, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
@@ -44,33 +44,70 @@ fn scrolled(id: &'static str, content: Vec<AnyElement>, model: &AppModel) -> Any
         .into_any_element()
 }
 
-fn title(text: impl Into<String>, side: Option<String>) -> AnyElement {
+/// The name of what a file describes, and what is known about it in chips.
+fn title(text: impl Into<String>, about: Vec<String>, side: Option<String>) -> AnyElement {
     div()
+        .pb(px(4.0))
         .flex()
-        .items_baseline()
-        .gap(px(10.0))
+        .flex_col()
+        .gap(px(8.0))
         .child(
             div()
-                .text_size(px(20.0))
+                .text_size(px(26.0))
+                .line_height(px(33.0))
                 .font_weight(FontWeight::BOLD)
                 .child(text.into()),
         )
-        .children(side.map(|side| {
+        .child(
             div()
-                .text_size(px(12.0))
-                .text_color(theme::text_subtle())
-                .child(side)
-        }))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .children(
+                    about
+                        .into_iter()
+                        .map(|words| pill(words, theme::text_muted(), theme::surface_raised())),
+                )
+                .children(side.map(|side| {
+                    div()
+                        .ml(px(4.0))
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(12.0))
+                        .text_color(theme::text_subtle())
+                        .child(side)
+                })),
+        )
         .into_any_element()
+}
+
+fn pill(words: impl Into<SharedString>, ink: Rgba, ground: Rgba) -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(19.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(ground)
+        .text_size(px(11.5))
+        .text_color(theme::pill_ink(ink))
+        .child(words.into())
+}
+
+fn required() -> Div {
+    pill("required", theme::needs(), theme::needs_soft())
 }
 
 fn subtitle(text: impl Into<String>) -> AnyElement {
     div()
-        .pt(px(12.0))
-        .pb(px(4.0))
+        .pt(px(16.0))
+        .pb(px(6.0))
+        .mb(px(4.0))
         .border_b_1()
         .border_color(theme::border())
-        .text_size(px(14.0))
+        .text_size(px(19.0))
+        .line_height(px(25.0))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
         .into_any_element()
@@ -78,9 +115,16 @@ fn subtitle(text: impl Into<String>) -> AnyElement {
 
 fn words(text: impl Into<String>) -> AnyElement {
     div()
+        .text_size(px(14.0))
+        .line_height(px(22.0))
+        .child(text.into())
+        .into_any_element()
+}
+
+fn quiet(text: impl Into<String>) -> AnyElement {
+    div()
         .text_size(px(12.5))
-        .line_height(px(20.0))
-        .text_color(theme::text_muted())
+        .text_color(theme::text_subtle())
         .child(text.into())
         .into_any_element()
 }
@@ -145,7 +189,22 @@ pub(crate) fn openapi(
         .and_then(|info| info.get("version"))
         .map(Value::preview)
         .map(|v| v.trim_matches('"').to_owned());
-    let mut content = vec![title(name, version.map(|v| format!("version {v}")))];
+    let written = api
+        .get("openapi")
+        .or_else(|| api.get("swagger"))
+        .map(Value::preview)
+        .map(|v| format!("OpenAPI {}", v.trim_matches('"')));
+    let server = api
+        .get("servers")
+        .and_then(|servers| servers.items().first())
+        .and_then(|server| server.get("url"))
+        .and_then(Value::text)
+        .map(str::to_owned);
+    let about = written
+        .into_iter()
+        .chain(version.map(|v| format!("version {v}")))
+        .collect();
+    let mut content = vec![title(name, about, server)];
     if let Some(text) = info
         .and_then(|info| info.get("description"))
         .and_then(Value::text)
@@ -153,7 +212,7 @@ pub(crate) fn openapi(
         content.push(words(text));
     }
     let all = endpoints(&api);
-    content.push(words(format!(
+    content.push(quiet(format!(
         "{} {} · click one for what it takes and gives",
         all.len(),
         if all.len() == 1 {
@@ -168,8 +227,15 @@ pub(crate) fn openapi(
             tag = endpoint.tag;
             content.push(subtitle(tag));
         }
-        let open = model.workspace_v4.open_cells.contains(&at);
+        // The first one is open, to show what each holds; a click turns any of them.
+        let cell = (doc.key.clone(), at);
+        let open = model.workspace_v4.open_cells.contains(&cell) != (at == 0);
         let ink = method_ink(endpoint.method);
+        let name = endpoint
+            .operation
+            .get("operationId")
+            .and_then(Value::text)
+            .map(str::to_owned);
         let summary = endpoint
             .operation
             .get("summary")
@@ -179,88 +245,194 @@ pub(crate) fn openapi(
         let row = div()
             .id(("ws-endpoint", at))
             .debug_selector(move || format!("ws-endpoint:{at}"))
-            .h(px(30.0))
+            .h(px(37.0))
+            .px(px(12.0))
             .flex()
             .items_center()
             .gap(px(10.0))
-            .rounded(px(6.0))
             .cursor_pointer()
             .hover(|s| s.bg(theme::surface_hover()))
             .on_click(cx.listener(move |model, _, _, cx| {
-                if !model.workspace_v4.open_cells.remove(&at) {
-                    model.workspace_v4.open_cells.insert(at);
+                if !model.workspace_v4.open_cells.remove(&cell) {
+                    model.workspace_v4.open_cells.insert(cell.clone());
                 }
                 cx.notify();
             }))
             .child(
                 div()
-                    .w(px(58.0))
+                    .w(px(56.0))
+                    .h(px(21.0))
                     .flex_shrink_0()
                     .flex()
+                    .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(5.0))
                     .bg(theme::mix(ink, theme::surface(), 0.16))
                     .font_family(theme::FONT_MONO)
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
+                    .text_color(theme::pill_ink(ink))
                     .child(endpoint.method.to_uppercase()),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .font_family(theme::FONT_MONO)
                     .text_size(px(12.5))
-                    .child(endpoint.path.to_owned()),
+                    .child(with_parts(endpoint.path)),
             )
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.0))
-                    .text_color(theme::text_subtle())
+                    .text_size(px(12.5))
+                    .text_color(theme::text_muted())
                     .child(summary),
-            );
-        content.push(row.into_any_element());
-        if open {
-            content.push(operation(endpoint.operation));
-        }
+            )
+            .children(name.map(|name| {
+                div()
+                    .flex_shrink_0()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(theme::text_subtle())
+                    .child(name)
+            }))
+            .child(icon(
+                if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                },
+                px(12.0),
+                theme::text_subtle(),
+            ));
+        content.push(
+            div()
+                .mb(px(4.0))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface())
+                .overflow_hidden()
+                .child(row)
+                .when(open, |card| card.child(operation(endpoint.operation)))
+                .into_any_element(),
+        );
     }
     scrolled("ws-openapi", content, model)
 }
 
+/// A path with the parts that are filled in told apart: `/repos/{owner}`.
+fn with_parts(path: &str) -> StyledText {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    while let Some(start) = path[from..].find('{') {
+        let start = from + start;
+        let Some(end) = path[start..].find('}') else {
+            break;
+        };
+        let end = start + end + 1;
+        let style = HighlightStyle {
+            color: Some(theme::purple().into()),
+            ..Default::default()
+        };
+        parts.push((start..end, style));
+        from = end;
+    }
+    StyledText::new(path.to_owned()).with_highlights(parts)
+}
+
+/// What an endpoint takes and gives.
 fn operation(operation: &Value) -> AnyElement {
+    let heading = |words: String| {
+        div()
+            .pt(px(10.0))
+            .pb(px(3.0))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text_muted())
+            .child(words)
+            .into_any_element()
+    };
     let mut lines: Vec<AnyElement> = Vec::new();
-    for parameter in operation
+    let parameters = operation
         .get("parameters")
         .map(Value::items)
-        .unwrap_or_default()
-    {
+        .unwrap_or_default();
+    if !parameters.is_empty() {
+        lines.push(heading("Parameters".into()));
+    }
+    for parameter in parameters {
         let name = parameter.get("name").and_then(Value::text).unwrap_or("?");
         let place = parameter.get("in").and_then(Value::text).unwrap_or("");
-        let required = parameter.get("required") == Some(&Value::Bool(true));
-        lines.push(property_line(
-            name,
-            &schema_type(parameter.get("schema")),
-            &format!("{place}{}", if required { " · required" } else { "" }),
-            0,
-        ));
+        let needed = parameter.get("required") == Some(&Value::Bool(true));
+        let kind = schema_type(parameter.get("schema"));
+        lines.push(property_line(name, &kind, place, needed, 0));
     }
-    for (status, response) in operation
+    let body = operation
+        .get("requestBody")
+        .and_then(|body| body.get("content"))
+        .and_then(|content| content.entries().first());
+    if let Some((kind, content)) = body {
+        let mut fields = Vec::new();
+        if let Some(schema) = content.get("schema") {
+            properties(schema, 0, &mut fields);
+        }
+        if !fields.is_empty() {
+            lines.push(heading(format!("Body · {kind}")));
+            lines.extend(fields);
+        }
+    }
+    let responses = operation
         .get("responses")
         .map(Value::entries)
-        .unwrap_or_default()
-    {
-        let what = response
-            .get("description")
-            .and_then(Value::text)
-            .unwrap_or_default();
-        lines.push(property_line(status, "response", what, 0));
+        .unwrap_or_default();
+    if !responses.is_empty() {
+        lines.push(heading("Responses".into()));
+        lines.push(
+            div()
+                .pt(px(2.0))
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(responses.iter().map(|(status, response)| {
+                    let what = response
+                        .get("description")
+                        .and_then(Value::text)
+                        .unwrap_or_default();
+                    let ink = match status.chars().next() {
+                        Some('2') => theme::success(),
+                        Some('4') => theme::warning(),
+                        Some('5') => theme::danger(),
+                        _ => theme::running(),
+                    };
+                    div()
+                        .min_h(px(24.0))
+                        .px(px(9.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .text_size(px(12.0))
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ink)
+                                .child(status.clone()),
+                        )
+                        .child(what.to_owned())
+                }))
+                .into_any_element(),
+        );
     }
     div()
-        .ml(px(68.0))
-        .mb(px(6.0))
-        .pl(px(10.0))
-        .border_l_2()
+        .px(px(14.0))
+        .pb(px(12.0))
+        .border_t_1()
         .border_color(theme::border())
         .flex()
         .flex_col()
@@ -283,16 +455,18 @@ fn schema_type(schema: Option<&Value>) -> String {
     }
 }
 
-fn property_line(name: &str, kind: &str, what: &str, depth: usize) -> AnyElement {
+fn property_line(name: &str, kind: &str, what: &str, needed: bool, depth: usize) -> AnyElement {
     div()
-        .min_h(px(24.0))
-        .pl(px(depth as f32 * 18.0))
+        .min_h(px(29.0))
+        .py(px(3.0))
+        .pl(px(8.0 + depth as f32 * 18.0))
+        .pr(px(8.0))
         .flex()
         .items_center()
         .gap(px(10.0))
         .border_b_1()
         .border_color(theme::border())
-        .text_size(px(12.0))
+        .text_size(px(12.5))
         .child(
             div()
                 .w(px(180.0))
@@ -318,6 +492,7 @@ fn property_line(name: &str, kind: &str, what: &str, depth: usize) -> AnyElement
                 .text_color(theme::text_muted())
                 .child(what.to_owned()),
         )
+        .when(needed, |line| line.child(required()))
         .into_any_element()
 }
 
@@ -355,15 +530,11 @@ fn properties(schema: &Value, depth: usize, out: &mut Vec<AnyElement>) {
                 .trim()
                 .to_owned();
         }
-        let name = if required.contains(&name.as_str()) {
-            format!("{name} *")
-        } else {
-            name.clone()
-        };
         out.push(property_line(
-            &name,
+            name,
             &schema_type(Some(property)),
             &what,
+            required.contains(&name.as_str()),
             depth,
         ));
         properties(property, depth + 1, out);
@@ -383,11 +554,11 @@ pub(crate) fn schema(
         .and_then(Value::text)
         .unwrap_or_else(|| doc.key.name())
         .to_owned();
-    let mut content = vec![title(name, Some(schema_type(Some(&schema))))];
+    let about = vec!["JSON Schema".to_owned(), schema_type(Some(&schema))];
+    let mut content = vec![title(name, about, None)];
     if let Some(text) = schema.get("description").and_then(Value::text) {
         content.push(words(text));
     }
-    content.push(words("Fields with * are required."));
     properties(&schema, 0, &mut content);
     scrolled("ws-schema", content, model)
 }
@@ -464,7 +635,7 @@ fn stroke_ink(name: &str) -> Rgba {
         "danger" | "red" => theme::danger(),
         "orange" => theme::amber(),
         "blue" => theme::running(),
-        _ => theme::text_muted(),
+        _ => theme::text_subtle(),
     }
 }
 
@@ -514,7 +685,17 @@ pub(crate) fn drawing(
                     origin.y + px((y - top + MARGIN) * scale),
                 )
             };
-            for shape in &drawn {
+            // Lines first, so a box is never crossed by one; what they say last, so no box
+            // covers it.
+            let line =
+                |shape: &&Shape| matches!(shape.kind.as_str(), "arrow" | "line" | "connector");
+            let lines = || drawn.iter().filter(line);
+            let boxes = drawn.iter().filter(|shape| !line(shape));
+            let order = lines()
+                .map(|shape| (shape, true, false))
+                .chain(boxes.map(|shape| (shape, true, true)))
+                .chain(lines().map(|shape| (shape, false, true)));
+            for (shape, body, says) in order {
                 let ink = stroke_ink(&shape.stroke);
                 let a = at(shape.x, shape.y);
                 let b = at(shape.x + shape.w, shape.y + shape.h);
@@ -531,6 +712,7 @@ pub(crate) fn drawing(
                     }
                 };
                 match shape.kind.as_str() {
+                    _ if !body => {}
                     "arrow" | "line" | "connector" => {
                         stroke(&[a, b]);
                         if shape.kind != "line" {
@@ -571,27 +753,63 @@ pub(crate) fn drawing(
                         gpui::BorderStyle::Solid,
                     )),
                 }
-                if !shape.label.is_empty() {
-                    let size_px = px((13.0 * scale).max(4.0));
-                    for (line_at, line) in shape.label.lines().enumerate() {
-                        let shaped = window.text_system().shape_line(
-                            SharedString::from(line.to_owned()),
-                            size_px,
-                            &[gpui::TextRun {
-                                len: line.len(),
-                                font: gpui::font(theme::FONT_UI),
-                                color: theme::text().into(),
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
-                            }],
-                            None,
-                        );
-                        let count = shape.label.lines().count() as f32;
-                        let y = mid.y + size_px * 1.3 * (line_at as f32 - count / 2.0);
-                        let origin = point(mid.x - shaped.width / 2.0, y);
-                        let _ = shaped.paint(origin, size_px * 1.3, window, cx);
+                if !says || shape.label.is_empty() {
+                    continue;
+                }
+                // The words of an arrow stand on a plate over it; the first line of a box is
+                // its name and the others say what it is.
+                let over = line(&shape);
+                let plain = shape.kind == "text";
+                let count = shape.label.lines().count();
+                for (line_at, words) in shape.label.lines().enumerate() {
+                    let name = !over && !plain && line_at == 0;
+                    let size_px = px((match () {
+                        () if over => 11.5,
+                        () if name => 13.5,
+                        () if plain => 13.0,
+                        () => 12.0,
+                    } * scale)
+                        .max(4.0));
+                    let mut font = gpui::font(theme::FONT_UI);
+                    if name && count > 1 {
+                        font.weight = FontWeight::SEMIBOLD;
                     }
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(words.to_owned()),
+                        size_px,
+                        &[gpui::TextRun {
+                            len: words.len(),
+                            font,
+                            color: if name || plain {
+                                theme::text().into()
+                            } else {
+                                theme::text_muted().into()
+                            },
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    );
+                    let height = px(18.0 * scale);
+                    let y = mid.y + height * (line_at as f32 - count as f32 / 2.0);
+                    let origin = point(mid.x - shaped.width / 2.0, y);
+                    if over {
+                        let room = px(7.0 * scale);
+                        let plate = gpui::Bounds::new(
+                            point(origin.x - room, y - px(1.0 * scale)),
+                            size(shaped.width + room * 2.0, height + px(2.0 * scale)),
+                        );
+                        window.paint_quad(gpui::quad(
+                            plate,
+                            plate.size.height / 2.0,
+                            theme::surface(),
+                            px(1.0),
+                            theme::border_strong(),
+                            gpui::BorderStyle::Solid,
+                        ));
+                    }
+                    let _ = shaped.paint(origin, height, window, cx);
                 }
             }
         },
@@ -637,10 +855,13 @@ pub(crate) fn env(
             .flex()
             .items_center()
             .gap(px(8.0))
+            .mb(px(6.0))
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(8.0))
-            .bg(theme::bg())
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::surface_raised())
             .text_size(px(12.5))
             .text_color(theme::text_muted())
             .child(icon(Icon::Lock, px(13.0), theme::text_muted()))
@@ -678,15 +899,16 @@ pub(crate) fn env(
                             let name = name.clone();
                             move || format!("ws-env:{name}")
                         })
-                        .min_h(px(30.0))
-                        .px(px(12.0))
+                        .min_h(px(36.0))
+                        .pl(px(12.0))
+                        .pr(px(4.0))
                         .flex()
                         .items_center()
                         .gap(px(12.0))
                         .border_b_1()
                         .border_color(theme::border())
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .child(
                             div()
                                 .w(px(220.0))
@@ -745,6 +967,23 @@ fn joined(value: Option<&Value>) -> String {
     }
 }
 
+/// The room of `In [1]:` beside a cell.
+const CELL_MARK: f32 = 68.0;
+
+fn cell_mark(side: &str, count: &str, ink: Rgba) -> Div {
+    div()
+        .w(px(CELL_MARK))
+        .pr(px(9.0))
+        .flex_shrink_0()
+        .text_right()
+        .whitespace_nowrap()
+        .font_family(theme::FONT_MONO)
+        .text_size(px(11.5))
+        .line_height(px(18.0))
+        .text_color(ink)
+        .child(format!("{side} [{count}]:"))
+}
+
 pub(crate) fn notebook(
     model: &mut AppModel,
     doc: &Arc<files::Doc>,
@@ -754,6 +993,12 @@ pub(crate) fn notebook(
         return super::read_code::source(model, doc, cx);
     };
     let cells = value.get("cells").map(Value::items).unwrap_or_default();
+    let about = value.get("metadata");
+    let language = about
+        .and_then(|about| about.get("language_info")?.get("name"))
+        .or_else(|| about?.get("kernelspec")?.get("language"))
+        .and_then(Value::text)
+        .unwrap_or("python");
     let mut content = Vec::new();
     for (at, cell) in cells.iter().take(300).enumerate() {
         let kind = cell.get("cell_type").and_then(Value::text).unwrap_or("raw");
@@ -764,14 +1009,13 @@ pub(crate) fn notebook(
                 model,
                 row: None,
             };
+            // Words stand over the code, not over its marks.
+            let mut words = div().pl(px(CELL_MARK));
             for (part, block) in parsed(&source).iter().enumerate() {
-                content.push(super::read_page::block(
-                    &page,
-                    block,
-                    &format!("nb:{at}:{part}"),
-                    cx,
-                ));
+                let path = format!("nb:{at}:{part}");
+                words = words.child(super::read_page::block(&page, block, &path, cx));
             }
+            content.push(words.into_any_element());
             continue;
         }
         let count = match cell.get("execution_count") {
@@ -781,27 +1025,29 @@ pub(crate) fn notebook(
         content.push(
             div()
                 .debug_selector(move || format!("ws-cell:{at}"))
+                .pt(px(4.0))
                 .flex()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(44.0))
-                        .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.0))
-                        .text_color(theme::text_subtle())
-                        .pt(px(10.0))
-                        .child(format!("[{count}]")),
-                )
-                .child(div().flex_1().min_w_0().child(super::read_page::code_block(
+                .child(cell_mark("In", &count, theme::running()).pt(px(11.0)))
+                .child(div().flex_1().min_w_0().child(super::read_page::code_box(
                     SharedString::from(format!("ws-nb-code:{at}")),
-                    "python",
+                    language,
+                    "",
                     &source,
                     None,
                     cx,
                 )))
                 .into_any_element(),
         );
+        // What it gave is marked once, beside the first of it.
+        let mut marked = false;
+        let mut mark = || {
+            let first = !std::mem::replace(&mut marked, true);
+            if first {
+                cell_mark("Out", &count, theme::danger())
+            } else {
+                div().w(px(CELL_MARK)).flex_shrink_0()
+            }
+        };
         for (shown, output) in cell
             .get("outputs")
             .map(Value::items)
@@ -823,8 +1069,9 @@ pub(crate) fn notebook(
                     content.push(
                         div()
                             .debug_selector(move || format!("ws-cell-image:{at}:{shown}"))
-                            .ml(px(52.0))
-                            .mb(px(10.0))
+                            .mb(px(12.0))
+                            .flex()
+                            .child(mark().pt(px(4.0)))
                             .child(picture_box(
                                 &model.workspace_v4.pictures,
                                 Arc::clone(picture),
@@ -845,17 +1092,24 @@ pub(crate) fn notebook(
             if !text.is_empty() {
                 content.push(
                     div()
-                        .ml(px(52.0))
-                        .mb(px(8.0))
-                        .px(px(10.0))
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(12.0))
-                        .text_color(theme::text_muted())
-                        .children(
-                            text.lines()
-                                .take(40)
-                                .map(|line| line.to_owned())
-                                .map(|line| div().child(line)),
+                        .mb(px(12.0))
+                        .flex()
+                        .child(mark())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(14.0))
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(12.0))
+                                .line_height(px(18.0))
+                                .text_color(theme::text_muted())
+                                .children(
+                                    text.lines()
+                                        .take(40)
+                                        .map(|line| line.to_owned())
+                                        .map(|line| div().child(line)),
+                                ),
                         )
                         .into_any_element(),
                 );
@@ -979,7 +1233,22 @@ fn picture_box(
         .w(px(w))
         .h(px(h))
         .flex_shrink_0()
-        .child(img(image).w(px(w)).h(px(h)))
+        .child(img(image).w(px(w)).h(px(h)).rounded(px(6.0)))
+}
+
+/// A picture as wide as its place allows, up to `most`, never cut by it.
+fn picture_within(
+    seen: &Pictures,
+    image: Arc<gpui::Image>,
+    pixels: Option<(u32, u32)>,
+    most: f32,
+) -> Div {
+    let (w, h) = pixels.unwrap_or((640, 400));
+    seen.saw(&image, (w, h));
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let mut place = div().w(px(w.min(most))).max_w_full().flex_shrink_0();
+    place.style().aspect_ratio = Some(w / h);
+    place.child(img(image).size_full().rounded(px(6.0)))
 }
 
 struct Swipe;
@@ -1019,10 +1288,10 @@ pub(crate) fn image(
             .into_any_element();
     }
     let before = state.head_images.get(&doc.key.path).cloned();
-    let chip = |id: &'static str, words: &'static str, on: bool| action(id, None, words, on);
-    let mut bar = div()
+    let mut ways = choices("ws-comparisons");
+    let bar = div()
         .flex_shrink_0()
-        .h(px(32.0))
+        .h(px(36.0))
         .px(px(12.0))
         .flex()
         .items_center()
@@ -1043,7 +1312,7 @@ pub(crate) fn image(
             ("ws-compare-swipe", "Swipe", Comparison::Swipe),
             ("ws-compare-overlay", "Overlay", Comparison::Overlay),
         ] {
-            bar = bar.child(chip(id, words, comparison == each).on_click(cx.listener(
+            ways = ways.child(choice(id, words, comparison == each).on_click(cx.listener(
                 move |model, _, _, cx| {
                     model.workspace_v4.comparison = each;
                     cx.notify();
@@ -1053,11 +1322,22 @@ pub(crate) fn image(
         match before {
             None => super::read_code::empty("There is no earlier version in Git to compare with."),
             Some((old, old_pixels)) => {
-                let fit = (720.0 / w.max(1) as f32).min(1.0);
+                // Whole, as large as the room lets it be.
+                let (room_w, room_h) = match state.compare_room.get() {
+                    (0.0, _) => (720.0, f32::MAX),
+                    (width, height) => (width - 2.0 * AIR, height - 2.0 * AIR),
+                };
+                let within = |width: f32, height: f32| {
+                    (width / w.max(1) as f32)
+                        .min(height / h.max(1) as f32)
+                        .clamp(0.05, 1.0)
+                };
+                let fit = within(room_w, room_h);
                 let swipe = state.swipe;
                 match comparison {
                     Comparison::Side => {
-                        let half = (380.0 / w.max(1) as f32).min(1.0);
+                        // Two of them, and the name over each.
+                        let half = within((room_w - 16.0) / 2.0, room_h - 24.0);
                         div()
                             .flex()
                             .gap(px(16.0))
@@ -1152,18 +1432,47 @@ pub(crate) fn image(
                                                     )),
                                             ),
                                     )
+                                    // Each side says which it is while there is room for it.
+                                    .when(swipe > 0.18, |frame| {
+                                        frame.child(side_name("Last commit").left(px(8.0)))
+                                    })
+                                    .when(swipe < 0.88, |frame| {
+                                        frame.child(side_name("Now").right(px(8.0)))
+                                    })
                                     .child(
                                         div()
                                             .id("ws-swipe-handle")
                                             .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .left(px(width * swipe - 7.0))
-                                            .w(px(14.0))
+                                            .top(px(-6.0))
+                                            .bottom(px(-6.0))
+                                            .left(px(width * swipe - 11.0))
+                                            .w(px(22.0))
                                             .cursor_col_resize()
                                             .flex()
                                             .justify_center()
-                                            .child(div().w(px(2.0)).h_full().bg(theme::accent()))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(10.0))
+                                                    .w(px(2.0))
+                                                    .h_full()
+                                                    .bg(theme::accent()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .size(px(20.0))
+                                                    .rounded_full()
+                                                    .bg(theme::accent())
+                                                    .child(crate::widgets::ring(
+                                                        gpui::Hsla::from(theme::accent())
+                                                            .opacity(0.28),
+                                                        4.0,
+                                                        0.0,
+                                                        10.0,
+                                                    )),
+                                            )
                                             .on_drag(Swipe, |_, _, _, cx| cx.new(|_| Empty)),
                                     )
                                     .on_drag_move::<Swipe>(cx.listener(
@@ -1182,6 +1491,16 @@ pub(crate) fn image(
             }
         }
     };
+    let room = std::rc::Rc::clone(&model.workspace_v4.compare_room);
+    let measure = gpui::canvas(
+        move |area, window, _| {
+            let now = (f32::from(area.size.width), f32::from(area.size.height));
+            if room.replace(now) != now {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    );
     div()
         .id("ws-image")
         .debug_selector(|| "ws-image".into())
@@ -1189,18 +1508,47 @@ pub(crate) fn image(
         .min_h_0()
         .flex()
         .flex_col()
-        .child(bar)
+        .child(bar.child(ways))
         .child(
             div()
-                .id("ws-image-scroll")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_scroll()
-                .bg(theme::bg())
-                .p(px(20.0))
-                .child(body),
+                .flex()
+                .flex_col()
+                .child(measure.absolute().size_full())
+                .child(
+                    div()
+                        .id("ws-image-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_scroll()
+                        .p(px(AIR))
+                        .flex()
+                        .flex_col()
+                        .child(div().my_auto().child(body)),
+                ),
         )
         .into_any_element()
+}
+
+/// The room around two pictures compared.
+const AIR: f32 = 22.0;
+
+/// The name of a side over a picture, which may be of any colour.
+fn side_name(words: &'static str) -> Div {
+    div()
+        .absolute()
+        .top(px(8.0))
+        .h(px(21.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(6.0))
+        .bg(gpui::black().opacity(0.62))
+        .text_size(px(11.5))
+        .text_color(gpui::white())
+        .child(words)
 }
 
 fn words_small(text: &str, ink: Rgba) -> Div {
@@ -1232,27 +1580,30 @@ pub(crate) fn zip(
                 let name = entry.name.clone();
                 move || format!("ws-zip:{name}")
             })
-            .h(px(26.0))
+            .h(px(28.0))
             .px(px(12.0))
             .flex()
             .items_center()
             .gap(px(8.0))
+            .border_b_1()
+            .border_color(theme::border())
             .cursor_pointer()
             .when(at == selected, |row| row.bg(theme::accent_soft()))
-            .hover(|row| row.bg(theme::surface_hover()))
+            .when(at != selected, |row| {
+                row.hover(|row| row.bg(theme::surface_hover()))
+            })
             .on_click(cx.listener(move |model, _, _, cx| {
                 model.workspace_v4.zip_selected = Some(at);
                 cx.notify();
             }))
-            .child(icon(
-                if entry.is_folder() {
-                    Icon::Folder
+            .child({
+                let (glyph, ink) = if entry.is_folder() {
+                    (Icon::Folder, theme::text_muted())
                 } else {
-                    Icon::FileText
-                },
-                px(12.0),
-                theme::text_subtle(),
-            ))
+                    super::view::file_icon(&FileKey::project(&entry.name))
+                };
+                icon(glyph, px(14.0), ink)
+            })
             .child(
                 div()
                     .flex_1()
@@ -1262,9 +1613,10 @@ pub(crate) fn zip(
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .font_family(theme::FONT_MONO)
-                    .text_size(px(11.0))
-                    .text_color(theme::text_subtle())
+                    .text_size(px(12.0))
+                    .text_color(theme::text_muted())
                     .child(files::size_words(entry.size)),
             )
     });
@@ -1277,16 +1629,13 @@ pub(crate) fn zip(
             (bytes, picture)
         })
     });
+    let drawn = read.as_ref().as_ref().and_then(|(_, (_, pixels))| *pixels);
     let preview: AnyElement = match read.as_ref() {
         Some((bytes, (image, pixels))) => {
             let (image, pixels) = (image.clone(), *pixels);
             match image {
-                Some(image) => {
-                    let (w, h) = pixels.unwrap_or((320, 200));
-                    let scale = (360.0 / w.max(1) as f32).min(1.0);
-                    picture_box(&model.workspace_v4.pictures, image, Some((w, h)), scale)
-                        .into_any_element()
-                }
+                Some(image) => picture_within(&model.workspace_v4.pictures, image, pixels, 560.0)
+                    .into_any_element(),
                 None if !bytes.iter().take(4_000).any(|&b| b == 0) => div()
                     .font_family(theme::FONT_MONO)
                     .text_size(px(11.5))
@@ -1314,18 +1663,23 @@ pub(crate) fn zip(
         .child(
             div()
                 .flex_shrink_0()
-                .h(px(32.0))
+                .h(px(36.0))
                 .px(px(12.0))
                 .flex()
                 .items_center()
+                .gap(px(6.0))
                 .border_b_1()
                 .border_color(theme::border())
-                .child(format!(
-                    "{} {} · {} packed · opening one does not extract the archive",
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    "{} {}",
                     entries.len(),
-                    if entries.len() == 1 { "file" } else { "files" },
-                    files::size_words(packed)
-                )),
+                    if entries.len() == 1 { "file" } else { "files" }
+                )))
+                .child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(format!("· {} packed", files::size_words(packed))),
+                ),
         )
         .child(
             div()
@@ -1335,11 +1689,26 @@ pub(crate) fn zip(
                 .child(
                     div()
                         .id("ws-zip-list")
-                        .w(gpui::relative(0.5))
+                        .w(gpui::relative(0.46))
                         .h_full()
                         .overflow_y_scroll()
                         .border_r_1()
                         .border_color(theme::border())
+                        .child(
+                            div()
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .border_b_1()
+                                .border_color(theme::border())
+                                .bg(theme::surface())
+                                .text_size(px(12.0))
+                                .text_color(theme::text_muted())
+                                .child("Name")
+                                .child("Size"),
+                        )
                         .children(list),
                 )
                 .child(
@@ -1352,12 +1721,17 @@ pub(crate) fn zip(
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
+                        .child(div().text_color(theme::text_muted()).child(match drawn {
+                            Some((w, h)) => format!("{} · {w} × {h}", entry.name),
+                            None => entry.name.clone(),
+                        }))
+                        .child(preview)
                         .child(
                             div()
-                                .text_color(theme::text_muted())
-                                .child(entry.name.clone()),
-                        )
-                        .child(preview),
+                                .text_size(px(11.5))
+                                .text_color(theme::text_subtle())
+                                .child("Opening one does not extract the archive."),
+                        ),
                 ),
         )
         .into_any_element()
@@ -1382,31 +1756,28 @@ pub(crate) fn card_because(
     let open = key.clone();
     let reveal = key.clone();
     let changed = super::view::changed_words(doc.modified_ms, model.workspace_v4.now());
-    let chip = |text: String| {
-        div()
-            .px(px(9.0))
-            .rounded_full()
-            .bg(theme::surface_raised())
-            .text_size(px(11.0))
-            .text_color(theme::text_muted())
-            .child(text)
-    };
+    let chip = |text: String| pill(text, theme::text_muted(), theme::surface_raised());
     let mut chips = vec![chip(files::size_words(doc.size))];
     chips.extend(doc.facts.iter().cloned().map(chip));
     if doc.modified_ms > 0 {
         chips.push(chip(format!("changed {changed}")));
     }
     let header = div()
+        .mt(px(18.0))
         .flex()
-        .gap(px(18.0))
-        .p(px(18.0))
+        .gap(px(20.0))
+        .p(px(24.0))
         .rounded(px(12.0))
-        .bg(theme::bg())
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface())
         .child(
             div()
-                .size(px(64.0))
+                .size(px(76.0))
                 .flex_shrink_0()
-                .rounded(px(10.0))
+                .rounded(px(16.0))
+                .border_1()
+                .border_color(theme::border_strong())
                 .bg(theme::surface_raised())
                 .flex()
                 .items_center()
@@ -1422,13 +1793,13 @@ pub(crate) fn card_because(
                 .gap(px(5.0))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(theme::text_subtle())
                         .child(doc.kind.label()),
                 )
                 .child(
                     div()
-                        .text_size(px(17.0))
+                        .text_size(px(18.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(key.name().to_owned()),
                 )
@@ -1446,11 +1817,10 @@ pub(crate) fn card_because(
                         .flex()
                         .gap(px(6.0))
                         .child(
-                            action(
+                            primary(
                                 "ws-open-system",
                                 Some(Icon::ExternalLink),
                                 "Open in system app",
-                                true,
                             )
                             .on_click(cx.listener(
                                 move |model, _, _, cx| model.ws_open_externally(&open, false, cx),

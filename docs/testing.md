@@ -1553,3 +1553,16 @@ Run `cargo nextest run --locked --workspace -E 'test(notes_v4) or test(companion
 - **`ADR-039` `notes-scale`**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario notes-scale -WindowSize 1440x900 -EnforceThresholds -OutputPath <abs-path>/ui-latency-4d6-notes.json` (12 projects, about 170 notes: the wall, the filters, a note that grows into its page, "Review new", the search, a capture, the voice and the panel).
 - **Visual QA**: `scripts/capture-ui-visual.ps1` takes `demo-4d6` and the `4d6-*` scenarios of `notes_v4/shots.rs`; `-Scenarios 4d6-project -Workspace <folder>` opens a real folder with the real core.
 - Evidence record: [Feature 28 Sublayer 4D6 validation](../quality/f28-4d6-validation-2026-12-25.md).
+
+## Feature 28 Layer 4 finishing pass 2 (`Workspace`, `Notes`)
+
+Run `cargo nextest run --locked --workspace -E 'package(ikore-editor) or test(workspace_v4) or test(notes_v4) or test(coded_text) or test(companion_notes)' --retries 0` for focused regressions of the second finishing pass.
+
+- **Logs in columns (`ikore-editor` `tables`, `workspace_v4::files`, `workspace_v4_tests`)**: The parts of a line, the sign that begins a word, a line that does not fit its columns, the whole file measured when it is read, and a stretch picked over the columns that is still the line as it is written.
+- **The place in view (`workspace_v4_tests`)**: The title of a page and the symbol of the code follow the reading, by line, since names repeat.
+- **A page written again under a pick (`workspace_v4_tests`)**: What was picked cannot end inside a letter of the new text, which ends a release build.
+- **Code in a sentence (`coded_text`)**: The runs of a text whose code has the letters of a terminal; a back quote that closes nothing is a letter.
+- **Notes that cannot be read (`notes_v4_tests`, `notes_v4_core_tests`, `notes_fixture::readable`)**: The wall says so and `Try again` reads them, on a real core.
+- **Visual QA**: `4d6-unread` is the wall of a reading that failed. `demo-4d4` and `demo-4d6` open the two screens to use by hand.
+- **A real folder is not cut from providers**: With `4d4-project` and `4d6-project` the core is the real one, and it reads keys from the credential store of the system even with an isolated `IKORE_DATA_DIR`. Only read there: a note captured on it asks a model.
+- Evidence record: [Feature 28 Layer 4 finishing pass 2 validation](../quality/f28-acabamento-2-validation-2026-12-26.md).

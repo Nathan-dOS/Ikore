@@ -11,7 +11,9 @@ use ikore_editor::highlight::{Language, Lines, highlight};
 use ikore_editor::mermaid::{Diagram, layout};
 use ikore_editor::outline::{Symbol, outline};
 use ikore_editor::rich::{Block, parse_rich};
-use ikore_editor::tables::{EnvLine, Table, delimiter_of, parse_env, parse_table};
+use ikore_editor::tables::{
+    EnvLine, LogLevel, Table, delimiter_of, log_level, log_parts, parse_env, parse_table,
+};
 use ikore_editor::{archive, office, tables};
 
 use super::{FileKey, Mode, Root};
@@ -152,15 +154,19 @@ impl Kind {
 
     pub(crate) fn icon(self) -> Icon {
         match self {
-            Self::Markdown | Self::Wiki => Icon::FileText,
+            Self::Markdown => Icon::FileText,
+            Self::Wiki => Icon::BookOpen,
             Self::Note => Icon::Star,
+            Self::Code(Language::Toml) => Icon::Braces,
             Self::Code(_) | Self::Html | Self::Svg => Icon::CodeFile,
             Self::Data(_) | Self::OpenApi(_) | Self::Schema => Icon::Braces,
             Self::Csv | Self::Workbook => Icon::TableView,
             Self::Database => Icon::Database,
             Self::Slides => Icon::Picture,
             Self::Env => Icon::Key,
-            Self::Image | Self::Drawing => Icon::Picture,
+            Self::Drawing => Icon::Workflow,
+            Self::Image => Icon::Picture,
+            Self::Log => Icon::ScrollText,
             Self::Audio => Icon::Music,
             Self::Video => Icon::Film,
             Self::Zip => Icon::Package,
@@ -362,6 +368,60 @@ pub(crate) struct Doc {
     pub(crate) pixels: Option<(u32, u32)>,
     /// What a card says of a file the app does not read.
     pub(crate) facts: Vec<String>,
+    /// The lines of a log and the room its columns take, in letters.
+    pub(crate) log: Arc<LogShape>,
+}
+
+/// The longest time and the longest name of a module that have a column. A line with a longer one
+/// is drawn as it is written, or part of it would be out of sight.
+const LOG_TIME: usize = 32;
+const LOG_TARGET: usize = 40;
+
+#[derive(Debug, Default)]
+pub(crate) struct LogShape {
+    pub(crate) lines: Vec<LogLine>,
+    /// How many lines there are of each level.
+    pub(crate) counts: [usize; 5],
+    pub(crate) time: usize,
+    pub(crate) target: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LogLine {
+    pub(crate) level: LogLevel,
+    /// Whether it is drawn in columns.
+    pub(crate) columns: bool,
+    /// Letters of its message, or of all of it when it has no columns.
+    pub(crate) letters: usize,
+}
+
+impl LogShape {
+    fn of<'a>(lines: impl Iterator<Item = &'a str>) -> Self {
+        let mut shape = Self::default();
+        for line in lines {
+            let level = log_level(line);
+            shape.counts[level as usize] += 1;
+            let parts = log_parts(line).and_then(|parts| {
+                let time = parts.time.len();
+                let target = line[parts.target.clone()].chars().count();
+                (time <= LOG_TIME && target <= LOG_TARGET).then_some((time, target, parts.message))
+            });
+            let (columns, letters) = match parts {
+                Some((time, target, message)) => {
+                    shape.time = shape.time.max(time);
+                    shape.target = shape.target.max(target);
+                    (true, line[message].chars().count())
+                }
+                None => (false, line.chars().count()),
+            };
+            shape.lines.push(LogLine {
+                level,
+                columns,
+                letters,
+            });
+        }
+        shape
+    }
 }
 
 impl Doc {
@@ -603,6 +663,10 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         Kind::Pdf => pdf_facts(&bytes),
         _ => Vec::new(),
     };
+    let log = match kind {
+        Kind::Log => LogShape::of(text.lines()),
+        _ => LogShape::default(),
+    };
     let longest = (0..starts.len())
         .max_by_key(|&at| starts.get(at + 1).copied().unwrap_or(text.len()) - starts[at])
         .unwrap_or(0);
@@ -633,6 +697,7 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         image,
         pixels,
         facts,
+        log: Arc::new(log),
     }
 }
 
@@ -801,6 +866,36 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_log_is_measured_whole_and_what_does_not_fit_has_no_columns() {
+        let long = "ikore_core::pipeline_files::legacy_tests::kept";
+        let mut text = "INFO ready\n".repeat(3_000);
+        text.push_str("2026-12-03 09:14:02 WARN ikore::app slow\n");
+        text.push_str(&format!("09:14:02 ERROR {long} failed\n"));
+        text.push_str("    at main.rs:12\n");
+        let doc = read(FileKey::project("a.log"), file(&text));
+        assert_eq!(doc.log.lines.len(), doc.line_count());
+        assert_eq!((doc.log.time, doc.log.target), (19, "ikore::app".len()));
+        assert_eq!(
+            doc.log.lines[3_000..]
+                .iter()
+                .map(|line| (line.columns, line.level))
+                .collect::<Vec<_>>(),
+            [
+                (true, LogLevel::Warn),
+                (false, LogLevel::Error),
+                (false, LogLevel::Other)
+            ]
+        );
+        assert_eq!(doc.log.counts, [1, 1, 3_000, 0, 1]);
+        assert!(
+            read(FileKey::project("a.rs"), file("fn a() {}"))
+                .log
+                .lines
+                .is_empty()
+        );
     }
 
     #[test]

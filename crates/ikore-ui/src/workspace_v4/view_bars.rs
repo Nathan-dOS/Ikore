@@ -7,7 +7,6 @@ use gpui::{
 };
 use ikore_core::workspace_reading::Change;
 
-use super::view::agent_ink;
 use super::{FileKey, Mode, NOTICE_ENTERS, Root, files};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
@@ -55,6 +54,94 @@ pub(crate) fn action(
             )
         }))
         .child(words.into())
+}
+
+/// The one thing to do next, solid: a save with something to save, the way out of a card.
+pub(crate) fn primary(
+    id: impl Into<SharedString>,
+    glyph: Option<Icon>,
+    words: impl Into<SharedString>,
+) -> gpui::Stateful<Div> {
+    let id = id.into();
+    let selector = id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .flex_shrink_0()
+        .h(px(24.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .rounded(px(6.0))
+        .bg(theme::accent())
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::on_accent())
+        .cursor_pointer()
+        .hover(|b| b.bg(theme::accent_hover()))
+        .children(glyph.map(|glyph| icon(glyph, px(12.0), theme::on_accent())))
+        .child(words.into())
+}
+
+/// The ways to look at one thing, side by side, the chosen one raised.
+pub(crate) fn choices(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(1.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface_raised())
+}
+
+pub(crate) fn choice(
+    id: impl Into<SharedString>,
+    words: impl Into<SharedString>,
+    chosen: bool,
+) -> gpui::Stateful<Div> {
+    let id = id.into();
+    let selector = id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .relative()
+        .h(px(20.0))
+        .px(px(9.0))
+        .flex()
+        .items_center()
+        .rounded(px(6.0))
+        .text_size(px(12.0))
+        .cursor_pointer()
+        .map(|side| {
+            if chosen {
+                side.bg(theme::surface())
+                    .text_color(theme::text())
+                    .child(crate::widgets::ring(theme::border_strong(), 1.0, 0.0, 6.0))
+            } else {
+                side.text_color(theme::text_muted())
+                    .hover(|side| side.text_color(theme::text()))
+            }
+        })
+        .child(words.into())
+}
+
+/// What stands for a symbol in the path, its menu and the panel.
+pub(crate) fn symbol_icon(kind: ikore_editor::outline::SymbolKind) -> Icon {
+    use ikore_editor::outline::SymbolKind;
+    match kind {
+        SymbolKind::Function => Icon::CodeFile,
+        SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Trait => Icon::Braces,
+        SymbolKind::Impl => Icon::Package,
+        SymbolKind::Const => Icon::Hash,
+        SymbolKind::Module => Icon::Folder,
+        SymbolKind::Heading => Icon::Outline,
+    }
 }
 
 /// Why a file cannot be edited now, if it cannot.
@@ -155,9 +242,14 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
             left = left
                 .child(
                     div()
-                        .px(px(5.0))
-                        .rounded(px(4.0))
-                        .bg(theme::surface_raised())
+                        .flex_shrink_0()
+                        .h(px(18.0))
+                        .px(px(7.0))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme::border_strong())
                         .text_size(px(11.0))
                         .child(super::view::root_label(key.root)),
                 )
@@ -169,7 +261,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                 .child(separator());
         }
         let (glyph, ink) = super::view::file_icon(key);
-        left = left.child(icon(glyph, px(12.0), ink)).child(
+        left = left.child(icon(glyph, px(13.0), ink)).child(
             div()
                 .flex_shrink_0()
                 .font_weight(FontWeight::MEDIUM)
@@ -181,19 +273,26 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                 div()
                     .id("ws-symbol")
                     .debug_selector(|| "ws-symbol".into())
+                    .min_w_0()
+                    .h(px(22.0))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .px(px(4.0))
-                    .rounded(px(4.0))
+                    .px(px(5.0))
+                    .rounded(px(5.0))
+                    .text_color(theme::text())
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::surface_hover()))
                     .on_click(cx.listener(|model, _, _, cx| {
                         model.workspace_v4.symbol_menu = !model.workspace_v4.symbol_menu;
                         cx.notify();
                     }))
-                    .child(icon(Icon::Braces, px(11.0), theme::text_subtle()))
-                    .child(symbol),
+                    .child(icon(
+                        symbol_icon(symbol.kind),
+                        px(12.0),
+                        theme::text_muted(),
+                    ))
+                    .child(div().min_w_0().truncate().child(symbol.label())),
             );
         }
     }
@@ -206,30 +305,10 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
         let modes = doc.kind.modes();
         if !modes.is_empty() && !editing && !diffing {
             let chosen = state.mode_of(doc);
-            let track = crate::widgets::segment_track(
-                div().id("ws-modes").debug_selector(|| "ws-modes".into()),
-            )
-            .children(modes.iter().map(|(mode, words)| {
+            let track = choices("ws-modes").children(modes.iter().map(|(mode, words)| {
                 let mode = *mode;
-                let id = SharedString::from(format!("ws-mode:{words}"));
-                let selector = id.clone();
-                div()
-                    .id(id)
-                    .debug_selector(move || selector.to_string())
-                    .px(px(9.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .text_size(px(12.0))
-                    .cursor_pointer()
-                    .when(mode == chosen, |s| {
-                        s.bg(theme::surface_raised()).text_color(theme::text())
-                    })
-                    .when(mode != chosen, |s| {
-                        s.text_color(theme::text_muted())
-                            .hover(|s| s.text_color(theme::text()))
-                    })
+                choice(format!("ws-mode:{words}"), *words, mode == chosen)
                     .on_click(cx.listener(move |model, _, _, cx| model.ws_set_mode(mode, cx)))
-                    .child(*words)
             }));
             right = right.child(track);
         }
@@ -362,8 +441,12 @@ fn symbol_menu(doc: &files::Doc, cx: &mut Context<AppModel>) -> AnyElement {
                         cx,
                     );
                 }))
-                .child(icon(Icon::Braces, px(11.0), theme::text_subtle()))
-                .child(symbol.label())
+                .child(icon(
+                    symbol_icon(symbol.kind),
+                    px(12.0),
+                    theme::text_subtle(),
+                ))
+                .child(div().min_w_0().truncate().child(symbol.label()))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -509,10 +592,8 @@ pub(crate) fn banners(
                 .into_any_element(),
             );
         }
-        let pulse = gpui::div()
-            .size(px(9.0))
-            .rounded_full()
-            .bg(agent_ink(&agent));
+        let ink = state.agent_ink(&agent);
+        let pulse = gpui::div().size(px(9.0)).rounded_full().bg(ink);
         let glyph = if writing && !reduced_motion() {
             pulse
                 .with_animation("ws-writing", crate::motion::soft_pulse(), |dot, part| {
@@ -524,11 +605,11 @@ pub(crate) fn banners(
         };
         notices.push(Notice {
             id: "held",
-            tone: agent_ink(&agent),
+            tone: ink,
             glyph,
             words: words(
                 agent.clone(),
-                agent_ink(&agent),
+                ink,
                 format!(
                     "{} this file · {} · since {since}",
                     if writing { "writes" } else { "wrote" },
@@ -552,13 +633,14 @@ pub(crate) fn banners(
         .filter(|_| state.holder(key).is_none() && !branch_differs)
     {
         let execution = execution.clone();
+        let ink = state.agent_ink(agent);
         notices.push(Notice {
             id: "read",
-            tone: agent_ink(agent),
-            glyph: icon(Icon::Eye, px(14.0), agent_ink(agent)).into_any_element(),
+            tone: ink,
+            glyph: icon(Icon::Eye, px(14.0), ink).into_any_element(),
             words: words(
                 agent.clone(),
-                agent_ink(agent),
+                ink,
                 format!("reads this file now · {execution}"),
                 Some("Reading does not hold the file: you can edit it.".into()),
             ),

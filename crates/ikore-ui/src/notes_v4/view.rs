@@ -533,8 +533,12 @@ pub(crate) fn status_segments(model: &AppModel) -> Vec<AnyElement> {
         .iter()
         .filter(|note| notes.in_scope(note) && !note.archived)
         .count();
+    let scope = segment("status-notes-scope", Some(Icon::NotebookPen), project);
+    if !notes.known() {
+        return vec![scope];
+    }
     vec![
-        segment("status-notes-scope", Some(Icon::NotebookPen), project),
+        scope,
         segment("status-notes-count", None, count(kept, "note", "notes")),
         segment(
             "status-notes-new",

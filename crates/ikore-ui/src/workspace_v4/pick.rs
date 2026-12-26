@@ -277,7 +277,20 @@ pub(crate) fn pickable<E: InteractiveElement + Styled>(
     element: E,
     layout: TextLayout,
     text: String,
+    spot: (usize, usize),
+    tabs: Vec<usize>,
+    cx: &mut Context<AppModel>,
+) -> E {
+    pickable_from(element, layout, text, spot, 0, tabs, cx)
+}
+
+/// The same for a part of a piece, drawn by itself, that begins at `start`.
+pub(crate) fn pickable_from<E: InteractiveElement + Styled>(
+    element: E,
+    layout: TextLayout,
+    text: String,
     (row, piece): (usize, usize),
+    start: usize,
     tabs: Vec<usize>,
     cx: &mut Context<AppModel>,
 ) -> E {
@@ -286,7 +299,7 @@ pub(crate) fn pickable<E: InteractiveElement + Styled>(
         Spot {
             row,
             piece,
-            at: without_tabs(&tabs, drawn),
+            at: start + without_tabs(&tabs, drawn),
         }
     });
     let to = Rc::clone(&place);

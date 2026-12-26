@@ -1339,9 +1339,26 @@ impl AppModel {
             .position(|row| row.key() == Some(key))
         {
             self.workspace_v4.tree_focus = at;
-            self.workspace_v4
-                .tree_scroll
-                .scroll_to_item(at, ScrollStrategy::Center);
+            // In sight, it stays where it is. Else it comes to the middle, by whole rows: the last
+            // of Highlighted is cut right above the tree, and two halves would read as one line.
+            let handle = &self.workspace_v4.tree_scroll;
+            let (height, down) = {
+                let base = &handle.0.borrow().base_handle;
+                (
+                    f32::from(base.bounds().size.height),
+                    -f32::from(base.offset().y),
+                )
+            };
+            let top = at as f32 * super::ROW_HEIGHT;
+            let in_sight = height > 0.0 && top >= down && top + super::ROW_HEIGHT <= down + height;
+            if !in_sight {
+                let above = if height > 0.0 {
+                    (height / super::ROW_HEIGHT / 2.0) as usize
+                } else {
+                    3
+                };
+                handle.scroll_to_item_strict_with_offset(at, ScrollStrategy::Top, above);
+            }
         }
     }
 
@@ -1360,6 +1377,21 @@ impl AppModel {
                     } else {
                         format!("{above}/{part}")
                     };
+                    // An ignored folder is closed until it is opened, and its content is listed
+                    // then: what is under it comes into the tree with it.
+                    if self.ws_is_ignored_folder(&above) {
+                        if !self.workspace.read(cx).folders.toggled.contains(&above) {
+                            let path = above.clone();
+                            self.workspace
+                                .update(cx, |workspace, _| workspace.folders.toggle(&path));
+                            self.workspace_v4.rows_stale = true;
+                        }
+                        if !self.workspace_v4.folders.contains_key(&above) {
+                            self.ws_list_folder(above.clone(), cx);
+                            break;
+                        }
+                        continue;
+                    }
                     let open = tree::expanded(&self.workspace.read(cx).folders, &above, files);
                     if !open {
                         let path = above.clone();
@@ -1424,38 +1456,57 @@ impl AppModel {
         }
     }
 
+    /// A folder Git ignores, or one inside it.
+    fn ws_is_ignored_folder(&self, path: &str) -> bool {
+        let state = &self.workspace_v4;
+        let inside = state.folders.values().flatten();
+        state
+            .listing
+            .entries
+            .iter()
+            .any(|entry| entry.folder && entry.ignored && entry.path == path)
+            || inside
+                .into_iter()
+                .any(|entry| entry.folder && entry.path == path)
+    }
+
+    /// Lists what is in an ignored folder; the file being read is shown once it is there.
+    fn ws_list_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        let (Some(root), Some(backend)) = (self.ws_root(cx), self.workspace_v4.backend.clone())
+        else {
+            return;
+        };
+        let epoch = self.workspace_v4.epoch;
+        let reply = backend.folder(root, path.clone());
+        cx.spawn(async move |this, cx| {
+            let Ok(entries) = reply.await else {
+                return;
+            };
+            let _ = this.update(cx, |model, cx| {
+                if model.workspace_v4.epoch != epoch {
+                    return;
+                }
+                let under = format!("{path}/");
+                model.workspace_v4.folders.insert(path, entries);
+                model.workspace_v4.rows_stale = true;
+                let reading = model.workspace_v4.current.clone();
+                if let Some(key) =
+                    reading.filter(|key| key.root == Root::Project && key.path.starts_with(&under))
+                {
+                    model.ws_reveal(&key, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn ws_toggle_folder(&mut self, root: Root, path: String, cx: &mut Context<Self>) {
         if root == Root::Project {
-            let ignored = self
-                .workspace_v4
-                .listing
-                .entries
-                .iter()
-                .any(|entry| entry.folder && entry.ignored && entry.path == path)
-                || self
-                    .workspace_v4
-                    .folders
-                    .values()
-                    .flatten()
-                    .any(|entry| entry.folder && entry.path == path);
             self.workspace
                 .update(cx, |workspace, _| workspace.folders.toggle(&path));
-            if ignored
-                && !self.workspace_v4.folders.contains_key(&path)
-                && let (Some(project_root), Some(backend)) =
-                    (self.ws_root(cx), self.workspace_v4.backend.clone())
-            {
-                let reply = backend.folder(project_root, path.clone());
-                cx.spawn(async move |this, cx| {
-                    if let Ok(entries) = reply.await {
-                        let _ = this.update(cx, |model, cx| {
-                            model.workspace_v4.folders.insert(path, entries);
-                            model.workspace_v4.rows_stale = true;
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+            if self.ws_is_ignored_folder(&path) && !self.workspace_v4.folders.contains_key(&path) {
+                self.ws_list_folder(path, cx);
             }
         } else if !self.workspace_v4.open_roots.remove(&(root, path.clone())) {
             self.workspace_v4.open_roots.insert((root, path));
@@ -2050,17 +2101,26 @@ impl AppModel {
     }
 
     /// The symbol the top of the reading is in.
-    pub(crate) fn ws_symbol(&self) -> Option<String> {
+    pub(crate) fn ws_symbol(&self) -> Option<&ikore_editor::outline::Symbol> {
         let doc = self.workspace_v4.doc()?;
-        let top = self
-            .workspace_v4
-            .line_scroll
-            .0
-            .borrow()
-            .base_handle
-            .logical_scroll_top()
-            .0;
-        symbol_at(&doc.symbols, top + 3).map(|symbol| symbol.label())
+        let lines = reads_by_line(doc, self.workspace_v4.mode_of(doc));
+        let row = self.ws_top_row(doc, lines);
+        let line = if lines {
+            row + 3
+        } else {
+            // A page is rows of blocks: the heading over the first one in sight, once more than
+            // the end of it is.
+            let page = self.workspace_v4.page_list.as_ref();
+            let ends = page.is_some_and(|(_, items, list)| {
+                let at = row + items.saturating_sub(doc.blocks.len());
+                list.bounds_for_item(at).is_some_and(|block| {
+                    f32::from(block.bottom() - list.viewport_bounds().top()) < 36.0
+                })
+            });
+            let row = (row + usize::from(ends)).min(doc.blocks.len().checked_sub(1)?);
+            doc.blocks.get(row)?.line()
+        };
+        symbol_at(&doc.symbols, line)
     }
 }
 

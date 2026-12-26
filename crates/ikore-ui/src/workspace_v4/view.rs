@@ -128,7 +128,7 @@ fn fit_highlight(state: &mut WorkspaceV4) {
 
 const HIGHLIGHT_TITLE: f32 = 28.0;
 const HIGHLIGHT_GROUP: f32 = 22.0;
-const HIGHLIGHT_ROW: f32 = 36.0;
+const HIGHLIGHT_ROW: f32 = 39.0;
 /// Rows of the most used files that always have their room.
 const HIGHLIGHT_KEPT: usize = 4;
 
@@ -136,20 +136,18 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
     let header = div()
         .flex_shrink_0()
-        .h(px(36.0))
+        .h(px(34.0))
         .pl(px(12.0))
-        .pr(px(6.0))
+        .pr(px(8.0))
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .gap(px(2.0))
         .child(
             div()
                 .flex_1()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text_muted())
+                .text_color(theme::text())
                 .child("Explorer"),
         )
         .child(tool(
@@ -166,7 +164,7 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         ))
         .child(tool(
             "ws-collapse",
-            Icon::ChevronUp,
+            Icon::FoldAll,
             "Close the folders",
             cx,
             AppModel::ws_collapse_all,
@@ -175,6 +173,7 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .id("ws-explorer")
         .debug_selector(|| "ws-explorer".into())
         .flex_shrink_0()
+        .bg(theme::surface())
         .w(px(TREE_WIDTH))
         .h_full()
         .min_h_0()
@@ -203,12 +202,18 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let failed = state.error.is_some() && state.listing.entries.is_empty();
     let waiting = state.loading && state.listing.entries.is_empty();
     if count == 0 || failed || waiting {
+        // With no file open, the middle of the screen says why and what to do.
+        let told = state.current.is_none();
         let words = if state.loading {
             "Reading the project…".to_owned()
         } else if let Some(error) = &state.error {
-            error.clone()
+            if told {
+                "No files to show.".to_owned()
+            } else {
+                error.clone()
+            }
         } else if state.listed.is_none() {
-            "Open a project to read its files.".to_owned()
+            "No project open.".to_owned()
         } else {
             "This project has no files yet.".to_owned()
         };
@@ -576,41 +581,51 @@ fn group_header(
         .into_any_element()
 }
 
-/// The icon of a file by its name, before it is read.
+/// The icon of a file by its name, before it is read. A type has one colour everywhere.
 pub(crate) fn file_icon(key: &FileKey) -> (Icon, Rgba) {
+    use ikore_editor::data::DataFormat;
+    use ikore_editor::highlight::Language;
+    if key.is_changes() {
+        return (Icon::GitCompare, theme::warning());
+    }
+    // `.gitignore` and the others of Git are lists, not code; `.gitlab-ci.yml` is not one.
+    if key.name().starts_with(".git") && !key.name()[1..].contains('.') {
+        return (Icon::FileText, theme::text_subtle());
+    }
     let kind = files::kind_of(key, b"");
     let ink = match kind {
         files::Kind::Note => theme::accent(),
-        files::Kind::Code(ikore_editor::highlight::Language::Rust) => theme::amber(),
+        files::Kind::Code(Language::Rust) => theme::amber(),
+        files::Kind::Code(Language::Toml) => theme::text_muted(),
         files::Kind::Code(_) | files::Kind::Html => theme::warning(),
-        files::Kind::Markdown | files::Kind::Wiki => theme::running(),
-        files::Kind::Image | files::Kind::Drawing => theme::purple(),
+        files::Kind::Data(DataFormat::Yaml) => theme::purple(),
+        files::Kind::Data(DataFormat::Json) => theme::warning(),
+        files::Kind::Data(DataFormat::Toml) => theme::text_muted(),
+        files::Kind::OpenApi(_) | files::Kind::Schema | files::Kind::Drawing => theme::accent(),
+        files::Kind::Markdown | files::Kind::Document => theme::running(),
+        files::Kind::Wiki => theme::success(),
+        files::Kind::Image | files::Kind::Svg => theme::purple(),
         files::Kind::Audio | files::Kind::Video => theme::accent(),
         files::Kind::Pdf => theme::danger(),
-        files::Kind::Csv | files::Kind::Workbook | files::Kind::Database | files::Kind::Zip => {
-            theme::success()
-        }
-        files::Kind::Document => theme::running(),
-        files::Kind::Slides => theme::warning(),
+        files::Kind::Csv | files::Kind::Workbook | files::Kind::Database => theme::success(),
+        files::Kind::Slides | files::Kind::Zip | files::Kind::Notebook => theme::amber(),
+        files::Kind::Env => theme::warning(),
         _ => theme::text_subtle(),
     };
     (kind.icon(), ink)
 }
 
-/// The colour of an agent, from its name.
-pub(crate) fn agent_ink(name: &str) -> Rgba {
-    let palette = [
-        theme::success(),
-        theme::purple(),
-        theme::amber(),
-        theme::running(),
-        theme::accent(),
-        theme::needs(),
-    ];
-    let hash = name.bytes().fold(0u32, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
-    });
-    palette[hash as usize % palette.len()]
+impl WorkspaceV4 {
+    /// The colour of an agent: the one of its role, as in Logs, Pulsations and Pipelines.
+    pub(crate) fn agent_ink(&self, name: &str) -> Rgba {
+        let id = self
+            .agents
+            .touches
+            .iter()
+            .find(|touch| touch.agent == name && !touch.agent_id.is_empty())
+            .map_or(name, |touch| touch.agent_id.as_str());
+        crate::pipelines_v4::blocks::role_color(&id.replace("_agent", ""))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -639,11 +654,12 @@ fn highlight_row(
         .h(px(HIGHLIGHT_ROW))
         .flex_shrink_0()
         .relative()
-        .pl(px(14.0))
+        .pl(px(16.0))
         .pr(px(10.0))
+        .pt(px(3.0))
         .flex()
-        .items_center()
-        .gap(px(8.0))
+        .items_start()
+        .gap(px(7.0))
         .cursor_pointer()
         .when(selected, |row| {
             row.bg(theme::accent_soft()).child(
@@ -673,18 +689,20 @@ fn highlight_row(
         }))
         .child(
             div()
-                .w(px(14.0))
+                .w(px(16.0))
+                .h(px(18.0))
                 .flex_shrink_0()
                 .flex()
+                .items_center()
                 .justify_center()
                 .child(if dot {
                     div()
-                        .size(px(7.0))
+                        .size(px(8.0))
                         .rounded_full()
-                        .bg(agent_ink(who.unwrap_or_default()))
+                        .bg(state.agent_ink(who.unwrap_or_default()))
                         .into_any_element()
                 } else {
-                    icon(glyph, px(13.0), ink).into_any_element()
+                    icon(glyph, px(14.0), ink).into_any_element()
                 }),
         )
         .child(
@@ -697,6 +715,7 @@ fn highlight_row(
                     div()
                         .truncate()
                         .text_size(px(12.5))
+                        .line_height(px(18.0))
                         .text_color(theme::text())
                         .child(key.name().to_owned()),
                 )
@@ -705,33 +724,42 @@ fn highlight_row(
                         .flex()
                         .gap(px(4.0))
                         .truncate()
-                        .text_size(px(11.0))
-                        .text_color(theme::text_subtle())
+                        .text_size(px(11.5))
+                        .line_height(px(15.0))
+                        .text_color(theme::text_muted())
                         .children(who.map(|who| {
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(agent_ink(who))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(state.agent_ink(who))
                                 .child(who.to_owned())
                         }))
                         .child(div().min_w_0().truncate().child(what.to_owned())),
                 ),
         )
-        .children((!age.is_empty()).then(|| {
+        // On the line of the name, the age last, so the ages of a group stand in one column.
+        .child(
             div()
                 .flex_shrink_0()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(10.5))
-                .text_color(theme::text_subtle())
-                .child(age.to_owned())
-        }))
-        .when(held, |row| {
-            row.child(icon(Icon::Lock, px(11.0), theme::text_subtle()))
-        })
-        .children(
-            (group == Group::Differs)
-                .then(|| differs_letter(state, &key.path))
-                .flatten()
-                .map(branch_mark),
+                .h(px(18.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .when(held, |marks| {
+                    marks.child(icon(Icon::Lock, px(11.0), theme::text_subtle()))
+                })
+                .children((!age.is_empty()).then(|| {
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(10.5))
+                        .text_color(theme::text_subtle())
+                        .child(age.to_owned())
+                }))
+                .children(
+                    (group == Group::Differs)
+                        .then(|| differs_letter(state, &key.path))
+                        .flatten()
+                        .map(branch_mark),
+                ),
         );
     // The box slides when what it says changes places (`5.3`).
     let row = match state.highlight_changed {
@@ -771,29 +799,89 @@ fn differs_letter(state: &super::WorkspaceV4, path: &str) -> Option<&'static str
     })
 }
 
+/// How a Nebula is read: by its profile, or by its folders as they are.
+fn nebula_mode(folders: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let side = |id: &'static str, words: &'static str, value: bool, cx: &mut Context<AppModel>| {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .h(px(16.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .rounded(px(4.0))
+            .text_size(px(10.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if folders == value {
+                theme::text()
+            } else {
+                theme::text_muted()
+            })
+            .when(folders == value, |side| side.bg(theme::surface_hover()))
+            .hover(|side| side.text_color(theme::text()))
+            .on_click(cx.listener(move |model, _, _, cx| {
+                cx.stop_propagation();
+                model.workspace_v4.nebula_folders = value;
+                model.workspace_v4.rows_stale = true;
+                cx.notify();
+            }))
+            .child(words)
+    };
+    div()
+        .flex_shrink_0()
+        .p(px(1.0))
+        .flex()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme::border())
+        .child(side("ws-nebula-profile", "Profile", false, cx))
+        .child(side("ws-nebula-folders", "Folders", true, cx))
+        .into_any_element()
+}
+
 fn branch_mark(letter: &'static str) -> gpui::Div {
     div()
         .flex_shrink_0()
+        .font_weight(FontWeight::BOLD)
         .font_family(theme::FONT_MONO)
         .text_size(px(10.5))
         .text_color(theme::purple())
         .child(letter)
 }
 
+/// How far each folder of the tree steps in.
+const TREE_STEP: f32 = 17.0;
+
 fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
+    let hovered = state.tree_hovered;
     let base = |depth: usize| {
+        // What is in a root starts under its name, and each folder steps in from there.
+        let steps = depth.saturating_sub(1);
         div()
+            .relative()
             .h(px(super::ROW_HEIGHT))
             .w_full()
-            .pl(px(8.0 + depth as f32 * 12.0))
-            .pr(px(8.0))
+            .pl(px(8.0 + steps as f32 * TREE_STEP))
+            .pr(px(10.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(5.0))
             .text_size(px(12.5))
             .cursor_pointer()
             .hover(|s| s.bg(theme::surface_hover()))
+            // The lines of the folders above show while the pointer is on the tree.
+            .when(hovered, |row| {
+                row.children((0..steps).map(|step| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(13.5 + step as f32 * TREE_STEP))
+                        .w(px(1.0))
+                        .bg(theme::mix(theme::border_strong(), theme::surface(), 0.7))
+                }))
+            })
     };
     let chevron = |open: bool| {
         div().w(px(12.0)).flex_shrink_0().child(icon(
@@ -814,47 +902,42 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
                     Icon::Repo,
                     state.view_branch.clone().or_else(|| state.branch_name()),
                 ),
-                Root::Nebula => (Icon::Cloud, Some("Nebula".to_owned())),
-                Root::Wiki => (Icon::BookOpen, None),
+                // The two ways to read it take the place of its name of kind while it is open.
+                Root::Nebula => (Icon::Cloud, (!*open).then(|| "Nebula".to_owned())),
+                Root::Wiki => (Icon::BookOpen, Some("read only".to_owned())),
             };
-            let nebula_folders = state.nebula_folders;
             base(0)
                 .id(("ws-root", at))
                 .debug_selector(move || format!("ws-root:{root:?}"))
+                .when(at > 0, |head| {
+                    head.border_t_1().border_color(theme::border())
+                })
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text())
                 .on_click(cx.listener(move |model, _, _, cx| model.ws_toggle_root(root, cx)))
                 .child(chevron(*open))
-                .child(icon(glyph, px(12.0), theme::text_muted()))
+                .child(icon(glyph, px(14.0), theme::text_muted()))
                 .child(div().min_w_0().truncate().child(title.clone()))
                 .children(chip.map(|chip| {
                     div()
-                        .ml(px(4.0))
+                        .ml(px(3.0))
+                        .min_w_0()
+                        .truncate()
                         .px(px(6.0))
+                        .h(px(17.0))
+                        .line_height(px(15.0))
                         .rounded_full()
-                        .bg(theme::surface_raised())
+                        .border_1()
+                        .border_color(theme::border_strong())
                         .text_size(px(10.5))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme::text_muted())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_subtle())
                         .child(chip)
                 }))
                 .when(root == Root::Nebula && *open, |head| {
-                    head.child(div().flex_1()).child(
-                        div()
-                            .id("ws-nebula-mode")
-                            .debug_selector(|| "ws-nebula-mode".into())
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(theme::accent())
-                            .on_click(cx.listener(|model, _, _, cx| {
-                                cx.stop_propagation();
-                                model.workspace_v4.nebula_folders =
-                                    !model.workspace_v4.nebula_folders;
-                                model.workspace_v4.rows_stale = true;
-                                cx.notify();
-                            }))
-                            .child(if nebula_folders { "Profile" } else { "Folders" }),
-                    )
+                    head.child(div().flex_1())
+                        .child(nebula_mode(state.nebula_folders, cx))
                 })
                 .into_any_element()
         }
@@ -874,12 +957,13 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
                     let path = path.clone();
                     move || format!("ws-section:{path}")
                 })
+                .text_size(px(12.0))
                 .text_color(theme::text_muted())
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.ws_toggle_folder(root, path.clone(), cx)
                 }))
                 .child(chevron(*open))
-                .child(div().min_w_0().truncate().child(title.clone()))
+                .child(div().flex_shrink_0().child(title.clone()))
                 .child(
                     div()
                         .flex_1()
@@ -920,7 +1004,7 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
                 .text_color(if *ignored {
                     theme::text_subtle()
                 } else {
-                    theme::text_muted()
+                    theme::text()
                 })
                 .when(*ignored, |row| row.italic())
                 .on_click(cx.listener(move |model, _, _, cx| {
@@ -933,13 +1017,22 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
                     } else {
                         Icon::Folder
                     },
-                    px(12.0),
-                    theme::text_subtle(),
+                    px(14.0),
+                    if *ignored {
+                        theme::text_subtle()
+                    } else {
+                        theme::text_muted()
+                    },
                 ))
                 .child(div().min_w_0().truncate().child(name.clone()))
                 .when(changed, |row| {
-                    row.child(div().flex_1())
-                        .child(div().size(px(5.0)).rounded_full().bg(theme::warning()))
+                    row.child(div().flex_1()).child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(theme::mix(theme::warning(), theme::surface(), 0.8)),
+                    )
                 })
                 .into_any_element()
         }
@@ -989,23 +1082,36 @@ fn file_tree_row(
         .find(|(path, _, _)| key.root == Root::Project && *path == key.path)
         .map(|(_, agent, _)| agent.clone());
     let stars = (key.root == Root::Project)
-        .then(|| state.notes.get(&key.path).map(|note| note.stars.len()))
+        .then(|| state.notes.get(&key.path))
         .flatten()
-        .filter(|count| *count > 0);
+        .filter(|note| !note.stars.is_empty())
+        .map(|note| {
+            use ikore_core::sky_ui::SkyStarState::{Quarantined, Stale};
+            let ask = note
+                .stars
+                .values()
+                .any(|star| matches!(star.state, Stale | Quarantined));
+            (note.stars.len(), ask)
+        });
     let tint = match change {
         Some(Change::Modified) => Some(theme::warning()),
         Some(Change::Added | Change::Untracked) => Some(theme::success()),
         _ => None,
     };
+    // By its profile, a decision has a number and a name; the file's own is on hover.
+    let decision = (key.root == Root::Nebula && !state.nebula_folders)
+        .then(|| super::tree::decision_words(name))
+        .flatten()
+        .map(|(number, words)| (number.to_owned(), words));
     let target = key.clone();
     let selector = key.id();
     base.id(("ws-file", at))
         .debug_selector(move || format!("ws-file:{selector}"))
         .relative()
         .text_color(match tint {
-            Some(tint) => tint,
+            Some(tint) => theme::mix(tint, theme::text(), 0.8),
             None if ignored || dim => theme::text_subtle(),
-            None => theme::text_muted(),
+            None => theme::text(),
         })
         .when(ignored, |row| row.italic())
         .when(dim, |row| row.opacity(0.6))
@@ -1037,19 +1143,43 @@ fn file_tree_row(
             }
         }))
         .child(div().w(px(12.0)).flex_shrink_0())
-        .child(icon(glyph, px(12.0), ink))
-        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .child(icon(glyph, px(14.0), ink))
+        .children(decision.as_ref().map(|(number, _)| {
+            div()
+                .flex_shrink_0()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.0))
+                .text_color(theme::text_subtle())
+                .child(number.clone())
+        }))
+        .child(
+            div().min_w_0().truncate().child(
+                decision
+                    .as_ref()
+                    .map_or_else(|| name.to_owned(), |(_, words)| words.clone()),
+            ),
+        )
+        .when(decision.is_some(), |row| {
+            row.tooltip(text_tooltip(name.to_owned()))
+        })
         .child(div().flex_1())
-        .children(read_by.map(|agent| icon(Icon::Eye, px(11.0), agent_ink(&agent))))
-        .children(held.map(|agent| icon(Icon::Lock, px(11.0), agent_ink(&agent))))
-        .children(stars.map(|count| {
+        .children(read_by.map(|agent| icon(Icon::Eye, px(12.0), state.agent_ink(&agent))))
+        .children(held.map(|agent| icon(Icon::Lock, px(11.0), state.agent_ink(&agent))))
+        .children(stars.map(|(count, ask)| {
+            let ink = if ask {
+                theme::amber()
+            } else {
+                theme::text_subtle()
+            };
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(2.0))
+                .font_family(theme::FONT_MONO)
                 .text_size(px(10.5))
-                .text_color(theme::text_subtle())
-                .child(icon(Icon::Star, px(9.0), theme::text_subtle()))
+                .text_color(ink)
+                .child(icon(Icon::Star, px(10.0), ink))
                 .child(count.to_string())
         }))
         .children(change.map(|change| {
@@ -1060,9 +1190,11 @@ fn file_tree_row(
                 Change::Untracked => "U",
             };
             div()
+                .flex_shrink_0()
                 .font_family(theme::FONT_MONO)
+                .font_weight(FontWeight::BOLD)
                 .text_size(px(10.5))
-                .text_color(tint.unwrap_or_else(theme::text_subtle))
+                .text_color(tint.unwrap_or_else(theme::danger))
                 .child(letter)
         }))
         .children(
@@ -1156,6 +1288,7 @@ pub(crate) fn mapping_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
 }
 
 fn center(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>) -> AnyElement {
+    // The reading is a little deeper than what stands around it.
     let column = div()
         .flex_1()
         .min_w_0()
@@ -1163,7 +1296,8 @@ fn center(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>)
         .min_h_0()
         .flex()
         .flex_col()
-        .relative();
+        .relative()
+        .bg(theme::bg());
     let Some(key) = model.workspace_v4.current.clone() else {
         if let Some(error) = model.workspace_v4.error.clone() {
             return column.child(unread(error, cx)).into_any_element();
@@ -1180,11 +1314,13 @@ fn center(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>)
                     .gap(px(6.0))
                     .text_color(theme::text_subtle())
                     .child(icon(Icon::FileText, px(28.0), theme::text_subtle()))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .child("Choose a file in the tree, or search for one above."),
-                    ),
+                    .child(div().text_size(px(13.0)).child(
+                        if model.workspace_v4.listed.is_some() {
+                            "Choose a file in the tree, or search for one above."
+                        } else {
+                            "Open a project to read its files here."
+                        },
+                    )),
             )
             .into_any_element();
     };
@@ -1238,7 +1374,8 @@ fn flying_chip(model: &AppModel, key: &FileKey) -> Option<AnyElement> {
         .iter()
         .position(|tab| &tab.key == key)
         .unwrap_or(0);
-    let to = 12.0 + tab as f32 * 140.0;
+    let scrolled = f32::from(model.workspace_v4.tab_strip.offset().x);
+    let to = 12.0 + tab as f32 * super::TAB_WIDTH + scrolled;
     let (glyph, ink) = file_icon(key);
     let serial = arrival.at.elapsed().as_millis() as usize / 100_000;
     let chip = div()
@@ -1388,12 +1525,8 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .map(|(at, tab)| {
             let key = tab.key.clone();
             let selected = state.current.as_ref() == Some(&tab.key);
-            let (glyph, ink) = if tab.key.is_changes() {
-                (Icon::GitCompare, theme::warning())
-            } else {
-                file_icon(&tab.key)
-            };
-            let held = state.holder(&tab.key).is_some();
+            let (glyph, ink) = file_icon(&tab.key);
+            let held = state.holder(&tab.key).map(|holder| holder.agent.clone());
             let dirty = state.editing.as_ref().is_some_and(|editing| {
                 editing.key == tab.key && editing.editor.read(cx).buffer.text() != editing.original
             });
@@ -1401,7 +1534,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             // What is left between the icon and the close button.
             let room = super::TAB_WIDTH
                 - 62.0
-                - if held { 16.0 } else { 0.0 }
+                - if held.is_some() { 16.0 } else { 0.0 }
                 - if dirty { 12.0 } else { 0.0 }
                 - if sound.is_some() { 18.0 } else { 0.0 };
             let id = SharedString::from(format!("ws-tab:{}", tab.key.id()));
@@ -1431,8 +1564,9 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 } else {
                     theme::text_muted()
                 })
+                // The open one is of a piece with what it shows.
                 .when(selected, |t| {
-                    t.bg(theme::surface_raised()).child(
+                    t.bg(theme::bg()).child(
                         div()
                             .absolute()
                             .left_0()
@@ -1454,7 +1588,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     cx.listener(move |model, _, _, cx| model.ws_close_tab(&key, cx))
                 })
                 .tooltip(text_tooltip(tab.key.path.clone()))
-                .child(icon(glyph, px(12.0), ink))
+                .child(icon(glyph, px(13.0), ink))
                 .child(
                     div()
                         .flex_1()
@@ -1464,9 +1598,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .child(tab_words(tab.key.name(), room, cx)),
                 )
                 .children(sound)
-                .when(held, |t| {
-                    t.child(icon(Icon::Lock, px(10.0), theme::success()))
-                })
+                .children(held.map(|agent| icon(Icon::Lock, px(11.0), state.agent_ink(&agent))))
                 .when(dirty, |t| {
                     t.child(div().size(px(6.0)).rounded_full().bg(theme::warning()))
                 })
@@ -1505,6 +1637,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .debug_selector(|| "ws-tabs".into())
         .flex_shrink_0()
         .h(px(36.0))
+        .bg(theme::surface())
         .flex()
         .overflow_x_scroll()
         .track_scroll(&state.tab_strip)
@@ -1621,6 +1754,16 @@ pub(crate) fn star_state(star: Option<&SurveyStar>) -> (&'static str, Rgba) {
     }
 }
 
+/// The colour of a Star itself. One that holds is the cyan of the Sky; the others take the
+/// colour of what they ask for.
+pub(crate) fn star_ink(star: Option<&SurveyStar>) -> Rgba {
+    use ikore_core::sky_ui::SkyStarState;
+    match star.map(|star| star.state) {
+        Some(SkyStarState::Verified) => theme::accent(),
+        _ => star_state(star).1,
+    }
+}
+
 /// The words for when a file last changed.
 pub(crate) fn changed_words(at: i64, now: i64) -> String {
     if at <= 0 {
@@ -1634,15 +1777,15 @@ pub(crate) fn changed_words(at: i64, now: i64) -> String {
     }
 }
 
-fn readout(id: &'static str, text: String) -> AnyElement {
+fn readout(id: &'static str, glyph: Option<Icon>, text: String) -> AnyElement {
     div()
         .id(id)
         .debug_selector(move || id.into())
         .flex()
         .items_center()
         .gap_1()
-        .font_family(theme::FONT_MONO)
         .text_color(theme::text_muted())
+        .children(glyph.map(|glyph| icon(glyph, px(12.0), theme::text_muted())))
         .child(text)
         .into_any_element()
 }
@@ -1656,6 +1799,7 @@ pub(crate) fn status_left(model: &AppModel) -> Vec<AnyElement> {
     let files = state.listing.entries.iter().filter(|e| !e.folder).count();
     let mut out = vec![readout(
         "status-ws-files",
+        Some(Icon::FolderOpen),
         format!("{files} {}", if files == 1 { "file" } else { "files" }),
     )];
     let writing = state
@@ -1670,12 +1814,14 @@ pub(crate) fn status_left(model: &AppModel) -> Vec<AnyElement> {
     if let Some(coverage) = state.coverage {
         out.push(readout(
             "status-ws-sky",
+            Some(Icon::Vault),
             format!("Sky: {:.0}% charted", coverage * 100.0),
         ));
     }
     if writing > 0 {
         out.push(readout(
             "status-ws-agents",
+            Some(Icon::Users),
             format!(
                 "{writing} {} in the files now",
                 if writing == 1 { "agent" } else { "agents" }
@@ -1691,13 +1837,14 @@ pub(crate) fn status_right(model: &AppModel, cx: &gpui::App) -> Vec<AnyElement> 
         return Vec::new();
     };
     if doc.text.is_empty() {
-        return vec![readout("status-ws-type", doc.kind.label().to_owned())];
+        return vec![readout("status-ws-type", None, doc.kind.label().to_owned())];
     }
     // While writing, where the caret is.
     let caret = model.workspace_v4.editing.as_ref().map(|editing| {
         let head = editing.editor.read(cx).buffer.selection().head;
         readout(
             "status-ws-caret",
+            None,
             format!("Ln {}, Col {}", head.line + 1, head.column + 1),
         )
     });
@@ -1709,9 +1856,9 @@ pub(crate) fn status_right(model: &AppModel, cx: &gpui::App) -> Vec<AnyElement> 
     caret
         .into_iter()
         .chain([
-            readout("status-ws-encoding", doc.encoding.label().into()),
-            readout("status-ws-endings", endings.into()),
-            readout("status-ws-type", doc.kind.label().to_owned()),
+            readout("status-ws-encoding", None, doc.encoding.label().into()),
+            readout("status-ws-endings", None, endings.into()),
+            readout("status-ws-type", None, doc.kind.label().to_owned()),
         ])
         .collect()
 }
