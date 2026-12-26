@@ -22,7 +22,7 @@ pub(crate) const RING: f32 = 36.0;
 /// not painted: half of `36 + 2 * 8` is more than half the diagonal of the ring.
 const MARGIN: f32 = 8.0;
 const SLIDE: Duration = Duration::from_millis(400);
-const DRAIN: Duration = Duration::from_millis(560);
+const DRAIN: Duration = Duration::from_millis(700);
 /// How much later the inner ring starts.
 const STAGGER: Duration = Duration::from_millis(70);
 
@@ -198,8 +198,14 @@ struct Slide {
     started: Option<Instant>,
     lasts: Duration,
     stagger: Duration,
-    hovered: bool,
-    focused: bool,
+}
+
+/// How a drawing comes to the first number it has: full, and then down to what is left.
+#[derive(Debug, Clone, Copy)]
+struct First {
+    after: Duration,
+    /// Nothing left also comes down. A window that turned has no number and does not.
+    zeros: bool,
 }
 
 thread_local! {
@@ -220,17 +226,27 @@ impl Slide {
     }
 
     /// The numbers to paint at `now`, and whether they are still moving.
-    fn step(&mut self, goal: &[f32], now: Instant, still: bool) -> bool {
-        if still || self.shown.is_empty() {
+    fn step(&mut self, goal: &[f32], now: Instant, still: bool, first: Option<First>) -> bool {
+        let fresh = self.goal.is_empty();
+        if still || (fresh && first.is_none()) || self.goal.len() != goal.len() && !fresh {
             self.shown = goal.to_vec();
             self.goal = goal.to_vec();
             self.started = None;
             return false;
         }
-        if self.goal.len() != goal.len() {
-            // Another number of rings: they come down from full, as the first time one looks.
+        if let (true, Some(first)) = (fresh, first) {
             self.goal = goal.to_vec();
-            self.drain(now);
+            let full = goal
+                .iter()
+                .map(|goal| {
+                    if *goal > 0.0 || first.zeros {
+                        100.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            self.go(full, DRAIN, STAGGER, now + first.after);
         } else if self.goal != goal {
             self.goal = goal.to_vec();
             self.go(self.shown.clone(), SLIDE, Duration::ZERO, now);
@@ -259,22 +275,12 @@ impl Slide {
         }
         moving
     }
-
-    /// Starts full and comes down to what is left: the movement itself says it is what remains.
-    fn drain(&mut self, now: Instant) {
-        let full = self
-            .goal
-            .iter()
-            .map(|goal| if *goal > 0.0 { 100.0 } else { *goal })
-            .collect();
-        self.go(full, DRAIN, STAGGER, now);
-    }
 }
 
 fn slide(
     id: Option<&GlobalElementId>,
     goal: &[f32],
-    call: Option<(bool, bool)>,
+    first: Option<First>,
     window: &mut Window,
 ) -> Vec<f32> {
     let Some(id) = id else {
@@ -284,14 +290,7 @@ fn slide(
     window.with_element_state::<Slide, _>(id, |state, window| {
         let mut state = state.unwrap_or_default();
         let still = crate::motion::reduced_motion();
-        if let Some((hovered, focused)) = call {
-            let called = (hovered && !state.hovered) || (focused && !state.focused);
-            (state.hovered, state.focused) = (hovered, focused);
-            if called && !still && state.started.is_none() && state.goal == goal {
-                state.drain(now);
-            }
-        }
-        if state.step(goal, now, still) {
+        if state.step(goal, now, still, first) {
             FRAMES_ASKED.set(FRAMES_ASKED.get() + 1);
             window.request_animation_frame();
         }
@@ -307,6 +306,7 @@ pub(crate) struct Ring {
     left: Vec<f32>,
     stale: bool,
     side: f32,
+    first: bool,
 }
 
 impl Ring {
@@ -322,7 +322,14 @@ impl Ring {
             left,
             stale,
             side: RING,
+            first: false,
         }
+    }
+
+    /// These are the first numbers of this ring since the app opened.
+    pub(crate) fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
     }
 
     /// Larger than in the app, for the captures that compare the faces.
@@ -454,8 +461,11 @@ impl Element for Ring {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let call = crate::live_icon::current_area().map(|area| (area.hovered, area.focused));
-        let shown = slide(id, &self.left, call, window);
+        let first = self.first.then_some(First {
+            after: Duration::ZERO,
+            zeros: false,
+        });
+        let shown = slide(id, &self.left, first, window);
         let backend = self.backend;
         let mut brush = Brush { bounds, window, cx };
         if shown.is_empty() {
@@ -484,6 +494,7 @@ pub(crate) struct Line {
     left: f32,
     tone: f32,
     height: f32,
+    first: Option<First>,
 }
 
 impl Line {
@@ -494,7 +505,14 @@ impl Line {
             left,
             tone: 1.0,
             height: 6.0,
+            first: None,
         }
+    }
+
+    /// When it appears, it starts full and, a moment `after`, comes down to what is left.
+    pub(crate) fn comes_down(mut self, after: Option<Duration>) -> Self {
+        self.first = after.map(|after| First { after, zeros: true });
+        self
     }
 
     /// The bar of a row that comes after the main ones.
@@ -628,7 +646,7 @@ impl Element for Line {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        let shown = slide(id, &[self.left], None, window)[0];
+        let shown = slide(id, &[self.left], self.first, window)[0];
         self.part(bounds, 100.0, 0.18, window);
         self.part(bounds, shown, self.tone, window);
     }
@@ -639,40 +657,48 @@ pub(super) mod tests {
     use super::*;
 
     #[test]
-    fn a_new_number_slides_and_a_look_comes_down_from_full() {
+    fn the_first_number_comes_down_from_full_and_a_new_one_slides() {
         let start = Instant::now();
         let ms = |ms| start + Duration::from_millis(ms);
+        let first = |zeros| {
+            Some(First {
+                after: Duration::from_millis(100),
+                zeros,
+            })
+        };
         let mut slide = Slide::default();
-        // The first time there is nothing to come from.
-        assert!(!slide.step(&[72.0, 41.0], ms(0), false));
-        assert_eq!(slide.shown, [72.0, 41.0]);
-        // The same numbers again ask for nothing.
-        assert!(!slide.step(&[72.0, 41.0], ms(10), false));
-
-        assert!(slide.step(&[72.0, 31.0], ms(100), false));
-        assert!(slide.step(&[72.0, 31.0], ms(300), false));
-        assert_eq!(slide.shown, [72.0, 36.0], "half way, after 200 of 400 ms");
-        assert!(!slide.step(&[72.0, 31.0], ms(500), false));
-        assert_eq!(slide.shown, [72.0, 31.0]);
-
-        slide.drain(ms(1_000));
-        assert!(slide.step(&[72.0, 31.0], ms(1_000), false));
+        assert!(slide.step(&[72.0, 41.0], ms(0), false, first(false)));
         assert_eq!(slide.shown, [100.0, 100.0]);
+        assert!(slide.step(&[72.0, 41.0], ms(90), false, None));
+        assert_eq!(slide.shown, [100.0, 100.0], "it waits for its turn");
         assert!(
-            slide.step(&[72.0, 31.0], ms(1_600), false),
+            slide.step(&[72.0, 41.0], ms(840), false, None),
             "the inner one is late"
         );
         assert_eq!(slide.shown[0], 72.0);
-        assert!(!slide.step(&[72.0, 31.0], ms(1_631), false));
+        assert!(!slide.step(&[72.0, 41.0], ms(871), false, None));
+        // The same numbers again ask for nothing, whoever asks for a first time.
+        assert!(!slide.step(&[72.0, 41.0], ms(900), false, first(false)));
+        assert_eq!(slide.shown, [72.0, 41.0]);
 
-        // Reduced motion: the number is just there.
-        assert!(!slide.step(&[10.0, 5.0], ms(2_000), true));
-        assert_eq!(slide.shown, [10.0, 5.0]);
-        // Nothing left stays empty when one looks.
-        slide.step(&[10.0, 0.0], ms(3_000), true);
-        slide.drain(ms(3_000));
-        slide.step(&[10.0, 0.0], ms(3_000), false);
-        assert_eq!(slide.shown, [100.0, 0.0]);
+        assert!(slide.step(&[72.0, 31.0], ms(1_000), false, None));
+        assert!(slide.step(&[72.0, 31.0], ms(1_200), false, None));
+        assert_eq!(slide.shown, [72.0, 36.0], "half way, after 200 of 400 ms");
+        assert!(!slide.step(&[72.0, 31.0], ms(1_400), false, None));
+        // Another number of rings is just there.
+        assert!(!slide.step(&[72.0], ms(1_500), false, None));
+        assert_eq!(slide.shown, [72.0]);
+
+        // Without a first time, and with reduced motion, so is the first number.
+        let mut plain = Slide::default();
+        assert!(!plain.step(&[10.0], ms(0), false, None));
+        assert!(!Slide::default().step(&[10.0], ms(0), true, first(true)));
+        // Nothing left: a limit that was reached comes down, a window that turned does not.
+        for (zeros, from) in [(true, 100.0), (false, 0.0)] {
+            let mut slide = Slide::default();
+            slide.step(&[10.0, 0.0], ms(0), false, first(zeros));
+            assert_eq!(slide.shown, [100.0, from]);
+        }
     }
 
     #[gpui::test]

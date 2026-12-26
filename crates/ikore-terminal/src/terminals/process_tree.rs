@@ -662,9 +662,21 @@ mod win {
                 used_shared_background_group: false,
                 fallback_background_tracked: false,
             };
+            job.limit(limit, background, true)?;
+            Ok(job)
+        }
+
+        fn limit(
+            &self,
+            limit: u32,
+            background: Option<BackgroundControl>,
+            ends_with_guard: bool,
+        ) -> io::Result<()> {
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags =
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            if ends_with_guard {
+                limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            }
             limits.BasicLimitInformation.ActiveProcessLimit = limit;
             if background.is_some_and(|bg| bg.below_normal_priority) {
                 limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
@@ -673,7 +685,7 @@ mod win {
             // SAFETY: exact initialized structure and size, with owned valid job.
             if unsafe {
                 SetInformationJobObject(
-                    raw(&job.handle),
+                    raw(&self.handle),
                     JobObjectExtendedLimitInformation,
                     (&raw const limits).cast(),
                     size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -682,7 +694,7 @@ mod win {
             {
                 return Err(last_error("SetInformationJobObject"));
             }
-            Ok(job)
+            Ok(())
         }
 
         pub fn spawn(command: &mut Command) -> Result<(Child, Self), ProcessTreeSpawnError> {
@@ -738,6 +750,20 @@ mod win {
             )
         }
 
+        /// A process that is asked to leave and not made to: it goes on when this guard or the
+        /// app goes away, for it may be writing something of its own. `terminate` still ends it.
+        pub fn spawn_to_finish(
+            command: &mut Command,
+        ) -> Result<(Child, Self), ProcessTreeSpawnError> {
+            Self::spawn_owned(
+                command,
+                ProcessSpawnOptions::default(),
+                None,
+                false,
+                |_, _, _| Ok(()),
+            )
+        }
+
         // Private synchronous seam: tests can inspect the actual suspended thread
         // and inject a pre-resume failure without adding authority to callers.
         fn spawn_controlled_with_options(
@@ -746,10 +772,20 @@ mod win {
             explicit_group: Option<&BackgroundJobGroup>,
             before_resume: impl FnOnce(&Child, &Self, &OwnedHandle) -> io::Result<()>,
         ) -> Result<(Child, Self), ProcessTreeSpawnError> {
+            Self::spawn_owned(command, options, explicit_group, true, before_resume)
+        }
+
+        fn spawn_owned(
+            command: &mut Command,
+            options: ProcessSpawnOptions,
+            explicit_group: Option<&BackgroundJobGroup>,
+            ends_with_guard: bool,
+            before_resume: impl FnOnce(&Child, &Self, &OwnedHandle) -> io::Result<()>,
+        ) -> Result<(Child, Self), ProcessTreeSpawnError> {
             // Create/configure the job first; failure cannot leave a child behind.
             let mut job = Self::create(options.active_process_limit, options.background)
                 .map_err(ProcessTreeSpawnError::Control)?;
-            command.kill_on_drop(true);
+            command.kill_on_drop(ends_with_guard);
             // Private host policy. Do not reconstruct argv, environment or stdio,
             // and do not preserve caller-provided breakaway/debug flags.
             command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
@@ -821,6 +857,10 @@ mod win {
                 let primary = sole_initial_thread(process)?;
                 before_resume(pending.child(), &job, &primary)
                     .map_err(|e| operation("before_resume", e))?;
+                if !ends_with_guard {
+                    // Until here a failure still takes the child with the job.
+                    job.limit(options.active_process_limit, options.background, false)?;
+                }
                 ensure_alive(process)?;
                 // SAFETY: sole thread of the still-live child was validated by
                 // handle. The job is already assigned and remains owned across
@@ -1148,6 +1188,13 @@ pub fn query_shared_background_cpu_rate_control() -> io::Result<Option<(u32, u32
 impl ProcessTreeJob {
     pub fn spawn(command: &mut Command) -> Result<(Child, Self), ProcessTreeSpawnError> {
         command.kill_on_drop(true);
+        Self::start(command)
+    }
+    pub fn spawn_to_finish(command: &mut Command) -> Result<(Child, Self), ProcessTreeSpawnError> {
+        command.kill_on_drop(false);
+        Self::start(command)
+    }
+    fn start(command: &mut Command) -> Result<(Child, Self), ProcessTreeSpawnError> {
         let child = command.spawn().map_err(ProcessTreeSpawnError::Spawn)?;
         let root_pid = child.id().unwrap_or(0);
         Ok((

@@ -103,6 +103,8 @@ pub(crate) struct Reading {
     pub(crate) models: Vec<Bar>,
     /// Why there is no number.
     pub(crate) silence: Option<String>,
+    /// The CLI is here and nobody is signed in to it.
+    pub(crate) signed_out: bool,
     pub(crate) source: Option<&'static str>,
     pub(crate) observed_at: Option<DateTime<Utc>>,
     pub(crate) stale: bool,
@@ -153,6 +155,7 @@ impl Reading {
             others: Vec::new(),
             models: Vec::new(),
             silence: None,
+            signed_out: false,
             source: None,
             observed_at: None,
             stale: false,
@@ -177,6 +180,18 @@ impl Reading {
                 );
                 return reading;
             }
+        }
+        if quota.state == QuotaState::Unavailable(UnavailableReason::NotSignedIn) {
+            let (name, how) = match quota.backend {
+                CliBackend::Claude => ("Claude Code", "Run `claude auth login` in a terminal"),
+                CliBackend::Codex => ("Codex", "Run `codex login` in a terminal"),
+                other => (other.label(), "Sign in through its CLI"),
+            };
+            reading.silence = Some(format!(
+                "{name} is signed out, so there is no usage to read. {how}, then read again here."
+            ));
+            reading.signed_out = true;
+            return reading;
         }
         let snapshot = match &quota.snapshot {
             Some(snapshot) if !snapshot.windows.is_empty() => snapshot,
@@ -259,6 +274,9 @@ impl Reading {
     }
 
     pub(crate) fn centre(&self) -> Centre {
+        if self.signed_out {
+            return Centre::Dot;
+        }
         let rings = self.rings();
         if rings.iter().any(|bar| bar.is_over()) {
             return Centre::Clock;
@@ -287,12 +305,12 @@ impl Reading {
     }
 }
 
-/// CLIs that are installed and signed in. Without a sign-in there is nothing to measure, and
-/// Settings › Connections is where that shows.
+/// CLIs that are installed. One that lost its sign-in keeps its place and says so: a ring that
+/// just went away looked like a failure of the app (`F28-C4-4F-41`).
 pub(crate) fn shows(quota: &BackendQuota) -> bool {
     !matches!(
         quota.state,
-        QuotaState::Unavailable(UnavailableReason::CliMissing | UnavailableReason::NotSignedIn)
+        QuotaState::Unavailable(UnavailableReason::CliMissing)
     )
 }
 

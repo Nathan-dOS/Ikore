@@ -288,6 +288,20 @@ fn settle(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
     }
 }
 
+/// Paints until the rings have come down to their first number. They go by the real clock.
+fn at_rest(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let before = frames_asked();
+        settle(model, visual);
+        if frames_asked() == before {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "it never rests");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn wait(model: &Entity<AppModel>, visual: &mut VisualTestContext, ms: u64) {
     visual
         .background_executor
@@ -315,10 +329,8 @@ fn ring(visual: &mut VisualTestContext, backend: &'static str) -> Point<Pixels> 
     visual.debug_bounds(selector).unwrap().center()
 }
 
-fn card(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> Option<(CliBackend, bool)> {
-    model.read_with(visual, |model, _| {
-        model.quota.card.map(|card| (card.backend, card.pinned))
-    })
+fn card(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> Option<CliBackend> {
+    model.read_with(visual, |model, _| model.quota.card)
 }
 
 /// Down and up: a button that has the focus is pressed when the key goes up.
@@ -335,99 +347,63 @@ fn away() -> Point<Pixels> {
     point(px(900.0), px(700.0))
 }
 
+/// What Nathan asked for after using it: the pointer alone opens nothing and moves nothing.
 #[gpui::test]
-fn hovering_opens_the_card_and_the_way_to_it_keeps_it_open(cx: &mut TestAppContext) {
+fn passing_over_the_rings_opens_nothing_and_moves_nothing(cx: &mut TestAppContext) {
+    let _guard = MotionTestGuard::new();
+    crate::motion::set_qa_motion_override(Some(false));
     let (model, visual) = open(cx, demo(41.0));
-    let claude = ring(visual, "claude");
-    hover(&model, visual, claude);
-    wait(&model, visual, 100);
-    assert_eq!(
-        card(&model, visual),
-        None,
-        "a pointer that passes opens nothing"
-    );
-    wait(&model, visual, 60);
-    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
-
-    // Between the ring and the card there is a gap: 200 ms are enough to cross it.
-    let sheet = visual.debug_bounds("quota-card").unwrap();
-    hover(&model, visual, point(claude.x, sheet.top() - px(2.0)));
-    wait(&model, visual, 150);
-    hover(&model, visual, sheet.center());
-    wait(&model, visual, 1_000);
-    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
-
-    hover(&model, visual, away());
-    wait(&model, visual, 150);
-    assert!(card(&model, visual).is_some());
-    wait(&model, visual, 60);
-    assert_eq!(card(&model, visual), None);
-
-    // From one ring to the next the card changes at once.
-    hover(&model, visual, claude);
-    wait(&model, visual, 160);
-    let codex = ring(visual, "codex");
-    hover(&model, visual, codex);
-    assert_eq!(card(&model, visual), Some((CliBackend::Codex, false)));
+    at_rest(&model, visual);
+    let before = frames_asked();
+    for _ in 0..2 {
+        for backend in ["codex", "claude", "antigravity"] {
+            let place = ring(visual, backend);
+            hover(&model, visual, place);
+            wait(&model, visual, 1_000);
+            assert_eq!(card(&model, visual), None, "{backend} opened by itself");
+        }
+        hover(&model, visual, away());
+    }
+    assert_eq!(frames_asked(), before, "a ring moved under the pointer");
 }
 
-/// A fast hand is on the ring in one message and on the card in the next, with nothing in between.
 #[gpui::test]
-fn a_jump_from_the_ring_to_the_card_or_to_another_ring_closes_nothing(cx: &mut TestAppContext) {
+fn a_click_opens_the_card_and_another_closes_it(cx: &mut TestAppContext) {
     let (model, visual) = open(cx, demo(41.0));
     let (claude, codex) = (ring(visual, "claude"), ring(visual, "codex"));
-    hover(&model, visual, claude);
-    wait(&model, visual, 160);
+    let shown = Some(CliBackend::Claude);
+    for _ in 0..2 {
+        click(&model, visual, claude);
+        assert_eq!(card(&model, visual), shown);
+        // Nothing the pointer does by itself closes or changes it.
+        hover(&model, visual, codex);
+        wait(&model, visual, 1_000);
+        hover(&model, visual, away());
+        wait(&model, visual, 1_000);
+        assert_eq!(card(&model, visual), shown);
+        click(&model, visual, claude);
+        assert_eq!(
+            card(&model, visual),
+            None,
+            "the second click opened it again"
+        );
+    }
+    // A click on another ring changes the card.
+    click(&model, visual, claude);
+    click(&model, visual, codex);
+    assert_eq!(card(&model, visual), Some(CliBackend::Codex));
+    // A click inside keeps it; one outside, or `Esc`, closes it.
     let sheet = visual.debug_bounds("quota-card").unwrap();
-    hover(&model, visual, sheet.center());
-    wait(&model, visual, 1_000);
-    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
-    hover(&model, visual, codex);
-    wait(&model, visual, 1_000);
-    assert_eq!(card(&model, visual), Some((CliBackend::Codex, false)));
-    hover(&model, visual, claude);
-    wait(&model, visual, 1_000);
-    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
-    // The same jump before any card is open does not cancel the one that is on its way.
-    hover(&model, visual, away());
-    wait(&model, visual, 1_000);
-    hover(&model, visual, codex);
-    hover(&model, visual, claude);
-    wait(&model, visual, 1_000);
-    assert_eq!(card(&model, visual), Some((CliBackend::Claude, false)));
-    // `Esc` with the pointer on the card: the next card still closes by itself.
-    let sheet = visual.debug_bounds("quota-card").unwrap();
-    hover(&model, visual, sheet.center());
+    click(&model, visual, sheet.center());
+    assert_eq!(card(&model, visual), Some(CliBackend::Codex));
+    click(&model, visual, away());
+    assert_eq!(card(&model, visual), None);
+    click(&model, visual, claude);
     visual.simulate_keystrokes("escape");
     settle(&model, visual);
     assert_eq!(card(&model, visual), None);
-    hover(&model, visual, codex);
-    wait(&model, visual, 160);
-    assert!(card(&model, visual).is_some());
-    hover(&model, visual, away());
-    wait(&model, visual, 210);
-    assert_eq!(card(&model, visual), None);
-}
 
-#[gpui::test]
-fn a_click_keeps_the_card_until_something_closes_it(cx: &mut TestAppContext) {
-    let (model, visual) = open(cx, demo(41.0));
-    let (claude, codex) = (ring(visual, "claude"), ring(visual, "codex"));
-    let kept = Some((CliBackend::Claude, true));
-    click(&model, visual, claude);
-    assert_eq!(card(&model, visual), kept);
-    hover(&model, visual, away());
-    wait(&model, visual, 1_000);
-    assert_eq!(card(&model, visual), kept);
-    // Passing over another ring changes nothing; clicking on it does.
-    hover(&model, visual, codex);
-    wait(&model, visual, 500);
-    assert_eq!(card(&model, visual), kept);
-    click(&model, visual, codex);
-    assert_eq!(card(&model, visual), Some((CliBackend::Codex, true)));
-    // The hand moves a little while it holds the button, and then stays: the next click closes.
-    click(&model, visual, codex);
-    assert_eq!(card(&model, visual), None);
+    // The hand moves a little while it holds the button: it is still a click.
     visual.simulate_mouse_down(claude, MouseButton::Left, Modifiers::default());
     visual.simulate_mouse_move(
         claude + point(px(1.0), px(0.0)),
@@ -436,45 +412,31 @@ fn a_click_keeps_the_card_until_something_closes_it(cx: &mut TestAppContext) {
     );
     visual.simulate_mouse_up(claude, MouseButton::Left, Modifiers::default());
     settle(&model, visual);
-    assert_eq!(card(&model, visual), kept);
-    visual.simulate_click(claude, Modifiers::default());
-    settle(&model, visual);
-    assert_eq!(
-        card(&model, visual),
-        None,
-        "the second click opened it again"
-    );
-    click(&model, visual, codex);
-    // Another click on the same ring, `Esc`, or a click outside close it.
-    click(&model, visual, codex);
-    assert_eq!(card(&model, visual), None);
-    click(&model, visual, claude);
-    visual.simulate_keystrokes("escape");
+    assert_eq!(card(&model, visual), shown);
+    // A press that leaves the ring is no click: it closes like any press outside, and the next
+    // click opens again.
+    visual.simulate_mouse_down(claude, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(away(), MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(away(), MouseButton::Left, Modifiers::default());
     settle(&model, visual);
     assert_eq!(card(&model, visual), None);
     click(&model, visual, claude);
-    click(&model, visual, away());
-    wait(&model, visual, 300);
-    assert_eq!(card(&model, visual), None);
+    assert_eq!(card(&model, visual), shown);
 }
 
 #[gpui::test]
 fn the_keyboard_opens_the_card_walks_in_it_and_comes_back(cx: &mut TestAppContext) {
-    let _guard = MotionTestGuard::new();
-    crate::motion::set_qa_motion_override(Some(false));
     let (model, visual) = open(cx, demo(41.0));
-    // A ring that gets the focus of the keyboard answers as it does to the pointer.
-    let before = frames_asked();
-    let reached = (0..80).any(|_| {
+    // The rings come before everything else in the window, so Enter tells when one is reached.
+    let reached = (0..8).any(|_| {
         visual.update(|window, _| window.focus_next());
         settle(&model, visual);
-        frames_asked() > before
+        assert_eq!(card(&model, visual), None, "the focus alone opens nothing");
+        press_enter(visual);
+        settle(&model, visual);
+        card(&model, visual).is_some()
     });
     assert!(reached, "no ring was reached with Tab");
-    assert_eq!(card(&model, visual), None, "the focus alone opens nothing");
-    press_enter(visual);
-    settle(&model, visual);
-    assert!(card(&model, visual).unwrap().1, "Enter keeps the card");
     let inside = visual.update(|window, cx| {
         let panel = model.read(cx).quota.panel.clone().unwrap();
         panel.contains_focused(window, cx)
@@ -488,14 +450,14 @@ fn the_keyboard_opens_the_card_walks_in_it_and_comes_back(cx: &mut TestAppContex
         panel.contains_focused(window, cx)
     });
     assert!(inside, "Tab leaves the card at once");
-    let before = card(&model, visual).unwrap().0;
+    let before = card(&model, visual);
     visual.simulate_keystrokes("escape");
     settle(&model, visual);
     assert_eq!(card(&model, visual), None);
     // The focus went back to the ring: Enter opens the same card.
     press_enter(visual);
     settle(&model, visual);
-    assert_eq!(card(&model, visual), Some((before, true)));
+    assert_eq!(card(&model, visual), before);
 }
 
 #[gpui::test]
@@ -590,42 +552,50 @@ fn any_number_of_rings_fits_beside_the_readout_at_every_width(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_cli_without_a_sign_in_has_no_ring(cx: &mut TestAppContext) {
+fn a_cli_that_lost_its_sign_in_keeps_its_ring_and_says_what_to_do(cx: &mut TestAppContext) {
     let quota = overview(vec![
-        Example::silent(CliBackend::Codex, UnavailableReason::NotSignedIn),
-        Example::silent(CliBackend::Claude, UnavailableReason::NoChannel),
+        Example::silent(CliBackend::Codex, UnavailableReason::NoChannel),
+        Example::silent(CliBackend::Claude, UnavailableReason::NotSignedIn),
         Example::silent(CliBackend::Antigravity, UnavailableReason::CliMissing),
     ]);
+    let reading = Reading::new(&quota.backends[1], &Account::Main, Utc::now());
+    assert_eq!(reading.centre(), Centre::Dot);
+    assert!(reading.silence.unwrap().contains("`claude auth login`"));
     let (_, visual) = open(cx, quota);
-    assert!(visual.debug_bounds("quota-ring:codex").is_none());
+    assert!(visual.debug_bounds("quota-ring:codex").is_some());
     assert!(visual.debug_bounds("quota-ring:claude").is_some());
     assert!(visual.debug_bounds("quota-ring:antigravity").is_none());
 }
 
+/// The rings come down once, with their first numbers; the bars of a card, each time it opens.
 #[gpui::test]
-fn rings_at_rest_and_with_reduced_motion_ask_for_no_frame(cx: &mut TestAppContext) {
+fn the_movement_is_of_the_first_numbers_and_of_a_card_that_opens(cx: &mut TestAppContext) {
     let _guard = MotionTestGuard::new();
     crate::motion::set_qa_motion_override(Some(false));
+    let start = frames_asked();
     let (model, visual) = open(cx, demo(41.0));
-    let before = frames_asked();
-    settle(&model, visual);
-    assert_eq!(frames_asked(), before, "rings at rest moved");
-
-    // Looking at one brings it down from full; a new number slides.
+    assert!(frames_asked() > start, "the first numbers just appeared");
+    at_rest(&model, visual);
     let claude = ring(visual, "claude");
-    hover(&model, visual, claude);
-    assert!(frames_asked() > before, "the ring did not answer");
+    for time in ["first", "second"] {
+        let before = frames_asked();
+        click(&model, visual, claude);
+        assert!(frames_asked() > before, "the {time} card did not move");
+        at_rest(&model, visual);
+        click(&model, visual, claude);
+    }
+    // The numbers went away and came back: the ring already had its first time.
+    let quota = model.update(visual, |model, _| model.quota.overview.take());
+    settle(&model, visual);
+    let before = frames_asked();
+    model.update(visual, |model, _| model.quota.overview = quota);
+    settle(&model, visual);
+    assert_eq!(frames_asked(), before, "a ring came down again");
 
     crate::motion::set_qa_motion_override(Some(true));
-    settle(&model, visual);
-    let before = frames_asked();
-    for backend in ["codex", "claude", "antigravity"] {
-        let place = ring(visual, backend);
-        hover(&model, visual, place);
-    }
-    model.update(visual, |model, cx| {
+    click(&model, visual, claude);
+    model.update(visual, |model, _| {
         model.quota.overview = Some(demo(20.0));
-        cx.notify();
     });
     settle(&model, visual);
     assert_eq!(frames_asked(), before, "reduced motion still moved");
@@ -648,7 +618,7 @@ fn every_situation_opens_its_card_at_the_narrowest_window(cx: &mut TestAppContex
             if let Some(account) = account {
                 model.quota.accounts.insert(backend, account.into());
             }
-            model.open_quota_card(backend, true, cx);
+            model.open_quota_card(backend, cx);
         });
         settle(&model, visual);
         let sheet = visual

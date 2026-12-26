@@ -8,6 +8,8 @@ use crate::app_model::{AppModel, AppView};
 
 /// Frames between one number and the next: each slide of 400 ms ends before another starts.
 const CHANGE: u64 = 60;
+/// Frames between one card and the next, each with its bars coming down.
+const CARD: u64 = 110;
 
 /// In memory only: nothing runs, and the real core is put aside.
 pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>) -> usize {
@@ -25,6 +27,11 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
     if frame.is_multiple_of(CHANGE) {
         let left = 41.0 - (frame / CHANGE % 6) as f64 * 7.0;
         model.quota.overview = Some(crate::quota_ring::gallery::demo(left));
+    }
+    if frame.is_multiple_of(CARD) {
+        use ikore_core::terminals::CliBackend::{Antigravity, Claude, Codex};
+        let next = [Claude, Antigravity, Codex][(frame / CARD % 3) as usize];
+        model.open_quota_card(next, cx);
     }
     3
 }

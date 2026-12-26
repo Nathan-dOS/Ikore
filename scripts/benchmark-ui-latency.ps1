@@ -91,8 +91,8 @@ namespace IkoreUiBenchmark
         private static volatile bool walking;
 
         /// Moves the pointer of that window, and only of that window, over the rail and the quota
-        /// rings (`rail-live`): down and up the rail, over the rings, and between two of them with
-        /// the card open. The mouse of the machine is not touched.
+        /// rings (`rail-live`): down and up the rail, over the rings, and between two of them. The
+        /// scenario itself opens the cards. The mouse of the machine is not touched.
         public static void StartWalk(uint processId)
         {
             walking = true;

@@ -228,6 +228,11 @@ pub(crate) fn situations() -> Vec<(&'static str, Example, Option<&'static str>)>
             Example::silent(Codex, UnavailableReason::NoChannel),
             None,
         ),
+        (
+            "Signed out",
+            Example::silent(Claude, UnavailableReason::NotSignedIn),
+            None,
+        ),
         ("Extra account", claude(41.0), Some("work")),
         (
             "A model below 30%",
@@ -273,11 +278,13 @@ pub(crate) fn sheet() -> AnyElement {
                     format!("gallery-{index}"),
                     &reading,
                     RING,
+                    false,
                 ))
                 .child(super::card::face(
                     format!("gallery-large-{index}"),
                     &reading,
                     RING * 2.4,
+                    false,
                 ))
                 .child(
                     div()
@@ -297,7 +304,7 @@ pub(crate) fn sheet() -> AnyElement {
                                 .text_size(px(12.0))
                                 .line_height(px(17.0))
                                 .text_color(theme::text_muted())
-                                .child(said),
+                                .child(crate::coded_text::CodedText::quoted(&said)),
                         ),
                 )
                 .into_any_element()

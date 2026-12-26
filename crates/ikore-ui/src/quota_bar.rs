@@ -32,10 +32,12 @@ pub(crate) struct QuotaUi {
     /// The project `accounts` belongs to.
     accounts_of: Option<String>,
     accounts_task: Option<Task<()>>,
-    pub(crate) card: Option<crate::quota_ring::OpenCard>,
-    pub(crate) over_ring: Option<CliBackend>,
-    pub(crate) over_card: bool,
-    pub(crate) card_timer: Option<Task<()>>,
+    /// The card that is open: a click on a ring opens it, and another closes it.
+    pub(crate) card: Option<CliBackend>,
+    /// The press that is on its way to be a click found the card of its own ring open.
+    pub(crate) pressed_open: bool,
+    /// The rings that already came down to their first number.
+    pub(crate) greeted: std::cell::RefCell<HashSet<CliBackend>>,
     pub(crate) window_active: bool,
     /// The app is open to be measured: it reads no account, or each measure would start the
     /// CLIs of whoever runs it.
@@ -65,19 +67,11 @@ impl QuotaUi {
             .map_or(Account::Main, |name| Account::Extra(name.clone()))
     }
 
-    /// The card goes, and with it the pointer that was over it: nobody will say that it left.
-    pub(crate) fn drop_card(&mut self) {
-        self.card = None;
-        self.card_timer = None;
-        self.over_card = false;
-    }
-
     pub(crate) fn dispose(&mut self) {
         self.task.take();
         self.poller.take();
         self.settings_task.take();
         self.accounts_task.take();
-        self.card_timer.take();
     }
 }
 
@@ -361,7 +355,7 @@ pub(crate) fn windows_block(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .children(crate::quota_ring::parts(&id, &reading, now))
+        .children(crate::quota_ring::parts(&id, &reading, now, false))
         .when(!meta.is_empty(), |block| {
             block.child(
                 div()
@@ -402,6 +396,7 @@ pub(crate) fn card_rows(
                 &format!("agent-quota:{role}"),
                 &reading,
                 now,
+                false,
             ))
             // The state and its age are of the main account.
             .when(main, |rows| {

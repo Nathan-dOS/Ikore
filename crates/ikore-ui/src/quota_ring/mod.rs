@@ -13,7 +13,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use card::{OpenCard, card, rings};
+pub(crate) use card::{card, rings};
 pub(crate) use draw::load_asset;
 pub(crate) use face::LOW_PERCENT;
 pub(crate) use reading::{Account, Bar, Reading};
