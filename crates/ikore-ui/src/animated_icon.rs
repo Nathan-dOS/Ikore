@@ -33,44 +33,44 @@ use crate::theme;
 /// run. They are information and not decoration, so they keep their frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AnimClip {
-    StatusSaved,
-    StatusLoading,
-    StatusIdle,
-    StatusAttention,
-    StatusError,
+    Saved,
+    Loading,
+    Idle,
+    Attention,
+    Error,
 }
 
 impl AnimClip {
     #[cfg(test)]
     pub(crate) const ALL: [Self; 5] = [
-        Self::StatusSaved,
-        Self::StatusLoading,
-        Self::StatusIdle,
-        Self::StatusAttention,
-        Self::StatusError,
+        Self::Saved,
+        Self::Loading,
+        Self::Idle,
+        Self::Attention,
+        Self::Error,
     ];
 
     pub(crate) const fn slug(self) -> &'static str {
         match self {
-            Self::StatusSaved => "status-saved",
-            Self::StatusLoading => "status-loading",
-            Self::StatusIdle => "status-idle",
-            Self::StatusAttention => "status-attention",
-            Self::StatusError => "status-error",
+            Self::Saved => "status-saved",
+            Self::Loading => "status-loading",
+            Self::Idle => "status-idle",
+            Self::Attention => "status-attention",
+            Self::Error => "status-error",
         }
     }
 
     pub(crate) const fn frame_count(self) -> usize {
         match self {
-            Self::StatusAttention => 14,
+            Self::Attention => 14,
             _ => 16,
         }
     }
 
-    /// Keyframe displayed while idle/settled. `StatusSaved` rests on its completed final frame.
+    /// Keyframe displayed while idle/settled. `Saved` rests on its completed final frame.
     pub(crate) const fn rest_frame(self) -> usize {
         match self {
-            Self::StatusSaved => 15,
+            Self::Saved => 15,
             _ => 0,
         }
     }
@@ -82,16 +82,16 @@ impl AnimClip {
 
     pub(crate) const fn default_duration(self) -> Duration {
         match self {
-            Self::StatusLoading => Duration::from_millis(1_200),
-            Self::StatusAttention => Duration::from_millis(520),
-            Self::StatusIdle => Duration::from_millis(680),
+            Self::Loading => Duration::from_millis(1_200),
+            Self::Attention => Duration::from_millis(520),
+            Self::Idle => Duration::from_millis(680),
             _ => Duration::from_millis(560),
         }
     }
 
     pub(crate) const fn click_effect(self) -> ClickEffect {
         match self {
-            Self::StatusAttention => ClickEffect::RingConfirm,
+            Self::Attention => ClickEffect::RingConfirm,
             _ => ClickEffect::TactilePop,
         }
     }
@@ -533,7 +533,8 @@ thread_local! {
     static EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
-/// How many frames the icons have asked for. An icon at rest asks for none.
+/// How many frames the icons have asked for, apart from the states that spin while work goes on.
+/// An icon at rest asks for none.
 pub(crate) fn frames_asked() -> u64 {
     FRAMES_ASKED.get()
 }
@@ -913,7 +914,10 @@ impl Element for AnimatedIcon {
                 }
                 let _ = started_now;
                 if needs_frame {
-                    FRAMES_ASKED.set(FRAMES_ASKED.get() + 1);
+                    // A state that spins says that work goes on; it is not an icon at rest.
+                    if self.mode != PlayMode::Loop {
+                        FRAMES_ASKED.set(FRAMES_ASKED.get() + 1);
+                    }
                     window.request_animation_frame();
                 }
 
@@ -968,15 +972,15 @@ pub(crate) fn status_glyph(
 ) -> AnyElement {
     let (clip, mode, pad) = match kind {
         StatusGlyph::Saved { key } => (
-            AnimClip::StatusSaved,
+            AnimClip::Saved,
             PlayMode::RevealOnKey { key: key | 1 },
             px(4.0),
         ),
-        StatusGlyph::Success => (AnimClip::StatusSaved, PlayMode::HoverOneshot, px(4.0)),
-        StatusGlyph::Loading => (AnimClip::StatusLoading, PlayMode::Loop, px(0.0)),
-        StatusGlyph::Idle => (AnimClip::StatusIdle, PlayMode::HoverOneshot, px(4.0)),
-        StatusGlyph::Attention => (AnimClip::StatusAttention, PlayMode::HoverOneshot, px(4.0)),
-        StatusGlyph::Error => (AnimClip::StatusError, PlayMode::HoverOneshot, px(4.0)),
+        StatusGlyph::Success => (AnimClip::Saved, PlayMode::HoverOneshot, px(4.0)),
+        StatusGlyph::Loading => (AnimClip::Loading, PlayMode::Loop, px(0.0)),
+        StatusGlyph::Idle => (AnimClip::Idle, PlayMode::HoverOneshot, px(4.0)),
+        StatusGlyph::Attention => (AnimClip::Attention, PlayMode::HoverOneshot, px(4.0)),
+        StatusGlyph::Error => (AnimClip::Error, PlayMode::HoverOneshot, px(4.0)),
     };
     AnimatedIcon::clip(id, clip, mode, size, color)
         .hover_pad(pad)
@@ -1175,11 +1179,11 @@ mod tests {
     #[test]
     fn frame_paths_clamp_and_states_rest_where_they_did() {
         assert_eq!(
-            AnimClip::StatusAttention.frame_path(999),
+            AnimClip::Attention.frame_path(999),
             SharedString::from("anim/status-attention/f13.svg")
         );
-        assert_eq!(AnimClip::StatusSaved.rest_frame(), 15);
-        assert_eq!(AnimClip::StatusIdle.rest_frame(), 0);
+        assert_eq!(AnimClip::Saved.rest_frame(), 15);
+        assert_eq!(AnimClip::Idle.rest_frame(), 0);
     }
 
     #[test]
