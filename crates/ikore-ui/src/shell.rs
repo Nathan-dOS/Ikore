@@ -262,8 +262,8 @@ impl AppModel {
             self.toggle_notification_history(window, cx);
             return true;
         }
-        if self.quota.popover_open {
-            self.toggle_quota_popover(window, cx);
+        if self.quota.card.is_some() {
+            self.close_quota_card(window, cx);
             return true;
         }
         if self.needs_you.open {
@@ -385,6 +385,7 @@ impl Render for AppModel {
         self.observe_canvas_focus(window, cx);
         self.observe_performance_frame(window, cx);
         self.note_window_activation(window.is_window_active(), cx);
+        self.follow_quota_accounts(false, cx);
         self.flush_projects_sidebar_debounce(cx);
 
         let now = Instant::now();
@@ -872,7 +873,7 @@ impl Render for AppModel {
                 crate::companion_flight::overlay(self, window)
                     .map(|flight| gpui::deferred(flight).with_priority(13)),
             )
-            .children(crate::quota_bar::popover(self, window, cx))
+            .children(crate::quota_ring::card(self, window, cx))
             .children(crate::needs_you::card::overlay(self, window, cx))
             .when_some(self.choice_menu.clone(), |d, menu| {
                 d.child(gpui::deferred(menu).with_priority(20))
@@ -894,6 +895,7 @@ impl Render for AppModel {
             .children(self.safety_surface(cx))
             .children(crate::visual_qa::component_gallery(self, cx))
             .children(crate::visual_qa::icon_gallery(self, window))
+            .children(crate::visual_qa::ring_gallery(self))
     }
 }
 
@@ -1629,7 +1631,15 @@ fn header(
         .gap_3()
         .px_3()
         .bg(theme::canvas())
-        .child(div().flex_1().min_w_0())
+        // The rings keep their place and the right side its buttons; when room is short, the text in
+        // the middle gives way.
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .children(crate::quota_ring::rings(model, cx)),
+        )
         .child(
             div()
                 .flex_initial()
@@ -1643,7 +1653,6 @@ fn header(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
                 .flex()
                 .items_center()
                 .justify_end()
@@ -1668,7 +1677,6 @@ fn header(
                         );
                     },
                 ))
-                .children(crate::quota_bar::header_pill(model, cx))
                 .child(header_health(model, cx))
                 .child(crate::widgets::icon_button(
                     "notifications",

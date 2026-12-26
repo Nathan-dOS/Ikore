@@ -282,7 +282,7 @@ pub(crate) struct PreflightItem {
 pub(crate) fn evaluate_preflight(
     file: &PipelineFileV1,
     allowed_models: &[(String, String)],
-    quota_percent_used: Option<u8>,
+    quota_percent_used: Option<f64>,
     active_cli_units: u32,
     cli_cap: u32,
     branch_readonly: bool,
@@ -316,14 +316,15 @@ pub(crate) fn evaluate_preflight(
             }
         }
     }
-    if let Some(pct) = quota_percent_used
-        && pct >= 85
+    if let Some(used) = quota_percent_used
+        && used >= 85.0
     {
         items.push(PreflightItem {
             code: "quota_near_limit",
             severity: PreflightSeverity::Warning,
             message: format!(
-                "The account closest to its limit is at {pct}%. A run may wait for the quota to come back."
+                "The account closest to its limit has {} left. A run may wait for the quota to come back.",
+                ikore_core::quota::left_text(100.0 - used)
             ),
         });
     }

@@ -9,10 +9,15 @@ use crate::theme;
 const STEPS: usize = 10;
 const CELL: f32 = 78.0;
 const ROWS: usize = 14;
+/// The icons of the rail come first in [`LiveIcon::ALL`].
+const RAIL: usize = 13;
 
-pub(crate) fn sheet(height: f32) -> AnyElement {
+/// `around` shows the icons around the rail instead of the ones on it.
+pub(crate) fn sheet(height: f32, around: bool) -> AnyElement {
     let row = ((height - 48.0) / ROWS as f32).min(60.0);
     let side = (row * 0.62).floor();
+    let (rail, others) = LiveIcon::ALL.split_at(RAIL);
+    let icons = if around { others } else { rail };
     let column = |icons: &[LiveIcon]| {
         div().flex().flex_col().children(icons.iter().map(|icon| {
             let icon = *icon;
@@ -57,6 +62,6 @@ pub(crate) fn sheet(height: f32) -> AnyElement {
         .p(px(24.0))
         .flex()
         .gap(px(40.0))
-        .children(LiveIcon::ALL.chunks(ROWS).map(column))
+        .child(column(icons))
         .into_any_element()
 }

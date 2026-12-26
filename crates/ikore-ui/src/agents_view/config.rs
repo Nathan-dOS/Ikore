@@ -108,6 +108,8 @@ pub(super) struct StageConfiguration<'a> {
     pub(super) custom_executable_input: Option<gpui::Entity<crate::text_input::NativeTextInput>>,
     pub(super) custom_args_input: Option<gpui::Entity<crate::text_input::NativeTextInput>>,
     pub(super) quota: Option<ikore_core::quota::BackendQuota>,
+    /// Whose quota the project spends with that CLI.
+    pub(super) quota_account: crate::quota_ring::Account,
     /// The transport's segmented control (CLI or API).
     pub(super) transport: AnyElement,
     pub(super) thinking_available: bool,
@@ -129,6 +131,7 @@ pub(super) fn stage_configuration(
         custom_executable_input,
         custom_args_input,
         quota,
+        quota_account,
         transport,
         thinking_available,
         running,
@@ -298,10 +301,15 @@ pub(super) fn stage_configuration(
                     .child(identity),
             )
         })
-        // The same plan-usage bar as the header popover (ADR-028), for this card's CLI.
+        // The same plan-usage bars as the card of the rings (ADR-028), for this agent's CLI.
         .when_some(
             quota.as_ref().and_then(|quota| {
-                crate::quota_bar::card_rows(quota, role.as_str(), chrono::Utc::now())
+                crate::quota_bar::card_rows(
+                    quota,
+                    &quota_account,
+                    role.as_str(),
+                    chrono::Utc::now(),
+                )
             }),
             |card, rows| card.child(rows),
         )

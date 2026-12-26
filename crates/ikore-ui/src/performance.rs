@@ -49,6 +49,8 @@ enum BenchmarkScenario {
     /// Notes with twelve projects and about 170 notes (`4D6`): the wall, the filters, a note that
     /// grows into its page, "Review new", the search, a capture, the voice and the panel.
     NotesScale,
+    /// The rail and the quota rings under a pointer that never rests (`4F`).
+    RailLive,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -69,6 +71,7 @@ impl BenchmarkScenario {
             "observatory-scale" => Some(Self::ObservatoryScale),
             "workspace-scale" => Some(Self::WorkspaceScale),
             "notes-scale" => Some(Self::NotesScale),
+            "rail-live" => Some(Self::RailLive),
             _ => None,
         }
     }
@@ -90,6 +93,7 @@ impl BenchmarkScenario {
             Self::ObservatoryScale => "observatory-scale",
             Self::WorkspaceScale => "workspace-scale",
             Self::NotesScale => "notes-scale",
+            Self::RailLive => "rail-live",
         }
     }
 
@@ -111,6 +115,7 @@ impl BenchmarkScenario {
                 | Self::ObservatoryScale
                 | Self::WorkspaceScale
                 | Self::NotesScale
+                | Self::RailLive
         )
     }
 }
@@ -210,6 +215,9 @@ impl FrameLatencyProbe {
                 "viewportHeight": f32::from(window.viewport_size().height),
                 "samples": self.frame_intervals_ms.len(),
                 "warmupSamples": self.warmup_samples,
+                // Frames asked by the icons and by the rings since the start: none in the idle app.
+                "iconFramesAsked": crate::animated_icon::frames_asked(),
+                "ringFramesAsked": crate::quota_ring::frames_asked(),
                 "p95Ms": p95_ms,
                 "p99Ms": p99_ms,
                 "p50Ms": percentile(&self.frame_intervals_ms, 0.5),
@@ -270,6 +278,11 @@ impl FrameLatencyProbe {
     /// The workload drives Notes (`4D6`).
     pub(crate) fn drives_notes(&self) -> bool {
         self.scenario == BenchmarkScenario::NotesScale
+    }
+
+    /// The workload drives the rail and the rings (`4F`).
+    pub(crate) fn drives_rail(&self) -> bool {
+        self.scenario == BenchmarkScenario::RailLive
     }
 
     /// The workload drives the Forge (`4D5b`).

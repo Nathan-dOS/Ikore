@@ -1398,7 +1398,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_notes);
-            let updates = if notes {
+            let rail = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_rail);
+            let updates = if rail {
+                crate::performance_rail::apply(self, frame, cx)
+            } else if notes {
                 crate::performance_notes::apply(self, frame, cx)
             } else if workspace {
                 crate::performance_workspace::apply(self, frame, cx)
@@ -2602,7 +2608,7 @@ impl AppModel {
             || self.settings_modal.open
             || self.active_dropdown.is_some()
             || self.notifications.history_open
-            || self.quota.popover_open
+            || self.quota.card.is_some()
             || self.agents.read(cx).active_model_picker.is_some()
             || (self.active_view() == AppView::Chat
                 && !self.chat_draft_input.read(cx).value().trim().is_empty())

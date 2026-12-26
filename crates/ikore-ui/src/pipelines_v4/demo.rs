@@ -1653,38 +1653,21 @@ impl AppModel {
     }
 }
 
-/// One account that used up its window and comes back with the run that waits for it.
+/// Three accounts. Claude used up its 5 hours and comes back with the run that waits for it.
 fn quota() -> ikore_core::quota::QuotaOverview {
-    use ikore_core::quota::{
-        BackendQuota, QuotaOverview, QuotaSnapshot, QuotaSource, QuotaState, QuotaWindow,
-    };
-    let now = Utc::now();
-    let window = QuotaWindow {
-        scope: None,
-        used_percent: 100.0,
-        window_minutes: Some(300),
-        resets_at: Some(now + Duration::minutes(42)),
-    };
-    QuotaOverview {
-        backends: vec![BackendQuota {
-            backend: CliBackend::Claude,
-            state: QuotaState::Exhausted,
-            snapshot: Some(QuotaSnapshot {
-                backend: CliBackend::Claude,
-                plan: None,
-                windows: vec![window],
-                source: QuotaSource::ClaudeStreamEvent,
-                observed_at: now,
-            }),
-            projections: vec![None],
-            sources: Vec::new(),
-            disclosure: None,
-            model_limits: Vec::new(),
-            endpoint_switch: None,
-        }],
-        checked_at: now,
-        credential_collectors_off: None,
+    let mut overview = crate::quota_ring::gallery::demo(0.0);
+    let back = Utc::now() + Duration::minutes(42);
+    for quota in &mut overview.backends {
+        if let (CliBackend::Claude, Some(snapshot)) = (quota.backend, &mut quota.snapshot) {
+            for window in &mut snapshot.windows {
+                if window.is_exhausted() {
+                    window.resets_at = Some(back);
+                }
+            }
+            quota.projections.fill(None);
+        }
     }
+    overview
 }
 
 /// Agents that only exist on the inspected branch, by pipeline: the demonstration of `N49`.

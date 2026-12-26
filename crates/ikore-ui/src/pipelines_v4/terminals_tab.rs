@@ -165,8 +165,11 @@ pub(crate) fn machine_capacity(model: &AppModel, cx: &Context<AppModel>) -> Vec<
         ));
     }
     if let Some((name, percent, back)) = model.tightest_quota(cx) {
-        // An account at its limit waits, it did not fail: amber, never red (`N165`).
-        let ink = if percent >= 85.0 {
+        // An account at its limit waits, it did not fail: amber, never red (`N165`), and from the
+        // same point as its ring. The words say what is left; the bar fills with the use, like the
+        // CLIs and the memory beside it (`F28-C4-4F-11`).
+        let left = 100.0 - percent;
+        let ink = if left < crate::quota_ring::LOW_PERCENT {
             theme::warning()
         } else {
             theme::running()
@@ -174,7 +177,7 @@ pub(crate) fn machine_capacity(model: &AppModel, cx: &Context<AppModel>) -> Vec<
         measures.push(capacity(
             "capacity-quota",
             format!("{name} quota"),
-            format!("{percent:.0}%"),
+            format!("{} left", ikore_core::quota::left_text(left)),
             Some(percent as f32 / 100.0),
             ink,
             back.map(|time| format!("back at {time}"))

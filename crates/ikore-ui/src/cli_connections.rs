@@ -175,7 +175,13 @@ fn connection_card(
                 card = card.child(quota_bar::disclosure_banner(disclosure, cx));
             }
             if cli.state == CliAvailabilityState::Available {
-                card = card.child(quota_bar::windows_block(quota, "settings", Utc::now()));
+                card = card.child(quota_bar::windows_block(
+                    quota,
+                    // The page is of the main sign-in of each CLI, whatever project is open.
+                    &crate::quota_ring::Account::Main,
+                    "settings",
+                    Utc::now(),
+                ));
             }
             card = card.child(sources(quota));
             if let Some(switch) = endpoint_switch(quota, overview, cx) {

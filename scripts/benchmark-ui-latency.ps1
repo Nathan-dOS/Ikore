@@ -2,7 +2,7 @@
 param(
     [string]$BinaryPath = '',
     [string]$OutputPath = '',
-    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff', 'companion-scale', 'pulsations-scale', 'home-scale', 'forge-scale', 'logs-scale', 'observatory-scale', 'workspace-scale', 'notes-scale')]
+    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff', 'companion-scale', 'pulsations-scale', 'home-scale', 'forge-scale', 'logs-scale', 'observatory-scale', 'workspace-scale', 'notes-scale', 'rail-live')]
     [string]$Scenario = 'idle',
     [ValidatePattern('^\d{3,4}x\d{3,4}$')]
     [string]$WindowSize = '1440x900',
@@ -79,6 +79,56 @@ namespace IkoreUiBenchmark
             return result;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        private static volatile bool walking;
+
+        /// Moves the pointer of that window, and only of that window, over the rail and the quota
+        /// rings (`rail-live`): down and up the rail, over the rings, and between two of them with
+        /// the card open. The mouse of the machine is not touched.
+        public static void StartWalk(uint processId)
+        {
+            walking = true;
+            var thread = new System.Threading.Thread(delegate()
+            {
+                SetThreadDpiAwarenessContext(new IntPtr(-4));
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                IntPtr window = IntPtr.Zero;
+                while (walking && clock.ElapsedMilliseconds < 120000)
+                {
+                    if (window == IntPtr.Zero) { window = FindVisibleForProcess(processId); }
+                    Rect area;
+                    if (window != IntPtr.Zero && GetClientRect(window, out area))
+                    {
+                        double scale = GetDpiForWindow(window) / 96.0;
+                        double height = area.Bottom / scale;
+                        double at = (clock.ElapsedMilliseconds % 3400) / 1000.0;
+                        double x = 37, y = 22;
+                        if (at < 0.8) { y = 60 + at / 0.8 * (height - 100); }
+                        else if (at < 1.6) { y = 60 + (1.6 - at) / 0.8 * (height - 100); }
+                        else if (at < 2.0) { x = 37 + (at - 1.6) / 0.4 * 88; }
+                        else if (at < 2.6) { x = 81; }
+                        else { x = 37 + 88 * ((int)((at - 2.6) / 0.2) % 2); }
+                        const uint WmMouseMove = 0x0200;
+                        int packed = ((int)(y * scale) << 16) | ((int)(x * scale) & 0xFFFF);
+                        PostMessage(window, WmMouseMove, IntPtr.Zero, new IntPtr(packed));
+                    }
+                    System.Threading.Thread.Sleep(8);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        public static void StopWalk() { walking = false; }
+
         public static bool RequestClose(IntPtr window)
         {
             const uint WmClose = 0x0010;
@@ -135,6 +185,9 @@ try {
     $env:HVC_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
     # Uma janela oculta/minimizada deixa de receber animation frames no backend Win32.
     $process = Start-Process -FilePath $resolvedBinary -PassThru -WindowStyle Normal
+    if ($Scenario -eq 'rail-live') {
+        [IkoreUiBenchmark.NativeWindow]::StartWalk([uint32]$process.Id)
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $lastSampleAt = [DateTime]::UtcNow
     $process.Refresh()
@@ -237,6 +290,7 @@ try {
     }
 }
 finally {
+    [IkoreUiBenchmark.NativeWindow]::StopWalk()
     if ($null -ne $process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force
         $process.WaitForExit()

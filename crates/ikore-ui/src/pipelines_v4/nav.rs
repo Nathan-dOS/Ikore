@@ -867,9 +867,17 @@ impl AppModel {
     /// The account closest to its limit: name, percent used and when it is back.
     pub(crate) fn tightest_quota(&self, _cx: &gpui::App) -> Option<(String, f64, Option<String>)> {
         let overview = self.quota.overview.as_ref()?;
-        let (quota, window) = crate::quota_bar::worst_window(overview, chrono::Utc::now())?;
+        let (quota, window) =
+            crate::quota_bar::worst_window(&self.quota, overview, chrono::Utc::now())?;
+        // Antigravity has two quotas, and only the one of its own models is on its ring.
+        let name = match &window.scope {
+            Some(group) if !group.to_ascii_lowercase().starts_with("gemini") => {
+                format!("{} · {group}", quota.backend.label())
+            }
+            _ => quota.backend.label().to_owned(),
+        };
         Some((
-            quota.backend.label().to_owned(),
+            name,
             window.used_percent,
             window
                 .resets_at

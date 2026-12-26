@@ -432,9 +432,7 @@ impl AppModel {
             .and_then(|id| state.tile(id))
             .filter(|tile| !tile.fixed)
             .and_then(|tile| tile.file.clone());
-        let quota = self
-            .tightest_quota(cx)
-            .map(|(_, used, _)| used.round().clamp(0.0, 100.0) as u8);
+        let quota = self.tightest_quota(cx).map(|(_, used, _)| used);
         self.pipelines_v4.preflight_items = file
             .map(|file| {
                 evaluate_preflight(

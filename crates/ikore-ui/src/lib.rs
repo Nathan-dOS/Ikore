@@ -93,6 +93,7 @@ mod performance_notes;
 mod performance_observatory;
 mod performance_pipelines_v4;
 mod performance_pulsations;
+mod performance_rail;
 mod performance_review;
 mod performance_shell;
 mod performance_workspace;
@@ -111,6 +112,7 @@ mod pulsations_v4;
 mod pulsations_v4_tests;
 mod pulsations_view;
 mod quota_bar;
+mod quota_ring;
 #[cfg(test)]
 mod rail_tests;
 mod resolution;
