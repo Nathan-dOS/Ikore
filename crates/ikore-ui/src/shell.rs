@@ -1903,9 +1903,7 @@ fn header_health(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             crate::animated_icon::AnimatedIcon::from_spec(
                 "header-health-glyph",
                 if needs_resync {
-                    crate::animated_icon::IconHoverSpec::Clip(
-                        crate::animated_icon::AnimClip::StatusError,
-                    )
+                    crate::animated_icon::IconHoverSpec::Clip(crate::animated_icon::AnimClip::Error)
                 } else {
                     crate::animated_icon::IconHoverSpec::Live(crate::live_icon::LiveIcon::Health)
                 },
