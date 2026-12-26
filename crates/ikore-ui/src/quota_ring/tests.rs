@@ -142,7 +142,7 @@ fn an_extra_account_never_wears_the_number_of_the_main_one() {
 /// Every place that says a number of the open project asks whose it is.
 #[gpui::test]
 fn no_place_shows_the_number_of_the_main_account_to_a_project_of_another(cx: &mut TestAppContext) {
-    let (model, visual) = open(cx, demo(41.0));
+    let (model, visual) = open(cx, demo(72.0));
     let tightest = |visual: &mut VisualTestContext| {
         model.read_with(visual, |model, cx| {
             model.tightest_quota(cx).map(|(name, used, _)| (name, used))
