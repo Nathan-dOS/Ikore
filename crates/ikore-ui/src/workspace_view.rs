@@ -7,8 +7,10 @@ use gpui::{AnyElement, Context, Div, IntoElement, div, prelude::*, px};
 use ikore_editor::MarkdownBlock;
 
 use crate::app_model::AppModel;
+use crate::icons::Icon;
 use crate::theme;
 use crate::workspace::{BrownfieldOnboardingModel, BrownfieldOnboardingState};
+use crate::workspace_v4::view_bars::action;
 
 pub(crate) fn brownfield_onboarding_card(
     onboarding: BrownfieldOnboardingModel,
@@ -33,28 +35,31 @@ pub(crate) fn brownfield_onboarding_card(
         ),
     };
     let inventory_summary = onboarding.inventory.as_ref().map(|inventory| {
+        let counted = [
+            (inventory.source_files as usize, "source", "sources"),
+            (inventory.manifests.len(), "manifest", "manifests"),
+            (inventory.entry_points.len(), "entry point", "entry points"),
+        ];
+        let mut parts: Vec<String> = counted
+            .into_iter()
+            .filter(|(count, ..)| *count > 0)
+            .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
+            .collect();
         let languages = inventory
             .languages
             .iter()
             .map(|item| format!("{} ({})", item.language, item.file_count))
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
-            "{} sources · {} manifests · {} entry points · languages: {}{}",
-            inventory.source_files,
-            inventory.manifests.len(),
-            inventory.entry_points.len(),
-            if languages.is_empty() {
-                "unidentified"
-            } else {
-                &languages
-            },
-            if inventory.coverage.truncated {
-                " · partial coverage"
-            } else {
-                ""
-            }
-        )
+        parts.push(if languages.is_empty() {
+            "no known language".into()
+        } else {
+            languages
+        });
+        if inventory.coverage.truncated {
+            parts.push("partial coverage".into());
+        }
+        parts.join(" · ")
     });
     let consent_pending = onboarding.state == BrownfieldOnboardingState::Pending;
     let active_source = active_path.filter(|path| is_brownfield_source_path(path));
@@ -63,20 +68,34 @@ pub(crate) fn brownfield_onboarding_card(
         .is_some_and(|path| onboarding.ignored_paths.binary_search(path).is_ok());
 
     div()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface_raised())
+        // The question is a card over the reading; its answer is a part of the panel.
+        .when(consent_pending, |card| {
+            card.p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface_raised())
+        })
+        .when(!consent_pending, |part| {
+            part.text_size(px(12.5)).line_height(px(18.0))
+        })
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(if consent_pending { 8.0 } else { 6.0 }))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .font_weight(if consent_pending {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .child(title),
+                )
                 .when(!consent_pending, |row| {
                     row.child(crate::widgets::info_tip(
                         "brownfield-onboarding",
@@ -94,13 +113,13 @@ pub(crate) fn brownfield_onboarding_card(
             )
         })
         .when_some(inventory_summary, |card, summary| {
-            card.child(div().text_sm().child(summary))
+            card.child(div().text_color(theme::text_muted()).child(summary))
         })
         .when_some(
             (onboarding.state == BrownfieldOnboardingState::Enabled)
                 .then_some(active_source)
                 .flatten(),
-            |card, path| {
+            |card, _| {
                 card.child(
                     div()
                         .flex()
@@ -109,9 +128,12 @@ pub(crate) fn brownfield_onboarding_card(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
                                 .text_color(theme::text_muted())
-                                .child(format!("Selected source: {path}")),
+                                .child(if active_is_ignored {
+                                    "This file is out of the map"
+                                } else {
+                                    "This file is in the map"
+                                }),
                         )
                         .child(brownfield_ignore_button(
                             active_is_ignored,
@@ -138,7 +160,9 @@ pub(crate) fn brownfield_onboarding_card(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                // The words of the first one stand on the edge of what is over them.
+                .ml(px(-8.0))
+                .gap(px(2.0))
                 .when(
                     onboarding.state == BrownfieldOnboardingState::Disabled,
                     |actions| {
@@ -220,22 +244,20 @@ fn brownfield_ignore_button(
     disabled: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    crate::widgets::button_frame(
-        div().id("brownfield-ignore-source"),
-        crate::widgets::ButtonVariant::Secondary,
-        !disabled,
-    )
-    .when(!disabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            model.set_active_brownfield_ignored(!ignored, cx);
-        }))
-    })
-    .child(if ignored {
+    let words = if ignored {
         "Map it again"
     } else {
-        "Ignore in map"
-    })
-    .into_any_element()
+        "Leave it out"
+    };
+    action("brownfield-ignore-source", None, words, false)
+        .tab_index(0)
+        .when(disabled, |button| button.opacity(0.5))
+        .when(!disabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                model.set_active_brownfield_ignored(!ignored, cx);
+            }))
+        })
+        .into_any_element()
 }
 
 fn brownfield_action_button(
@@ -245,23 +267,16 @@ fn brownfield_action_button(
     disabled: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    crate::widgets::button_frame(
-        div().id(id),
-        if consent {
-            crate::widgets::ButtonVariant::Primary
-        } else {
-            crate::widgets::ButtonVariant::Secondary
-        },
-        !disabled,
-    )
-    .when(!disabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            model.set_confirm_brownfield_revoke(false, cx);
-            model.set_brownfield_mapping_enabled(consent, cx);
-        }))
-    })
-    .child(label)
-    .into_any_element()
+    action(id, Some(Icon::RotateCw), label, false)
+        .tab_index(0)
+        .when(disabled, |button| button.opacity(0.5))
+        .when(!disabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                model.set_confirm_brownfield_revoke(false, cx);
+                model.set_brownfield_mapping_enabled(consent, cx);
+            }))
+        })
+        .into_any_element()
 }
 
 fn brownfield_revoke_button(
@@ -269,32 +284,29 @@ fn brownfield_revoke_button(
     disabled: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    crate::widgets::button_frame(
-        div().id("brownfield-revoke").tab_index(0),
-        crate::widgets::ButtonVariant::Danger,
-        !disabled,
-    )
-    .when(!disabled && confirming, |button| {
-        button
-            .bg(theme::danger())
-            .border_color(theme::danger())
-            .text_color(theme::canvas())
-    })
-    .when(!disabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            if confirming {
-                model.set_brownfield_mapping_enabled(false, cx);
-            } else {
-                model.set_confirm_brownfield_revoke(true, cx);
-            }
-        }))
-    })
-    .child(if confirming {
-        "Confirm revocation"
+    let words = if confirming {
+        "Confirm: revoke it"
     } else {
         "Revoke consent"
-    })
-    .into_any_element()
+    };
+    action("brownfield-revoke", None, words, false)
+        .tab_index(0)
+        .when(confirming, |button| {
+            button
+                .bg(theme::danger_soft())
+                .text_color(theme::pill_ink(theme::danger()))
+        })
+        .when(disabled, |button| button.opacity(0.5))
+        .when(!disabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                if confirming {
+                    model.set_brownfield_mapping_enabled(false, cx);
+                } else {
+                    model.set_confirm_brownfield_revoke(true, cx);
+                }
+            }))
+        })
+        .into_any_element()
 }
 
 pub(crate) fn render_markdown_block(block: MarkdownBlock) -> AnyElement {

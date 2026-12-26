@@ -232,11 +232,12 @@ fn notebook(model: &AppModel) -> Vec<Div> {
                     )),
                 }
             });
-    if live.is_empty() {
-        // Nothing to tell apart: no title over nothing.
-        return vec![numbers];
-    }
-    vec![numbers, tags, projects]
+    // No title over nothing.
+    let tagged = live.iter().any(|note| !note.tags.is_empty());
+    let mut out = vec![numbers];
+    out.extend(tagged.then_some(tags));
+    out.extend((!live.is_empty()).then_some(projects));
+    out
 }
 
 // ------------------------------------------------------------------ the chosen note

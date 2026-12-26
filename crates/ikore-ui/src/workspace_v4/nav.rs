@@ -2074,7 +2074,16 @@ impl AppModel {
         let line = if lines {
             row + 3
         } else {
-            // A page is rows of blocks: the heading over the first one in sight.
+            // A page is rows of blocks: the heading over the first one in sight, once more than
+            // the end of it is.
+            let page = self.workspace_v4.page_list.as_ref();
+            let ends = page.is_some_and(|(_, items, list)| {
+                let at = row + items.saturating_sub(doc.blocks.len());
+                list.bounds_for_item(at).is_some_and(|block| {
+                    f32::from(block.bottom() - list.viewport_bounds().top()) < 36.0
+                })
+            });
+            let row = (row + usize::from(ends)).min(doc.blocks.len().checked_sub(1)?);
             doc.blocks.get(row)?.line()
         };
         symbol_at(&doc.symbols, line)
