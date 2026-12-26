@@ -233,7 +233,7 @@ pub(crate) fn catalog_items(model: &AppModel, cx: &gpui::App) -> Vec<PaletteItem
     let mut items = Vec::with_capacity(48);
 
     // 1. Commands
-    let next_theme = model.theme_mode.toggle();
+    let next_theme = theme::mode().toggle();
     items.push(PaletteItem {
         id: "cmd:toggle-theme".into(),
         group: PaletteGroup::Commands,

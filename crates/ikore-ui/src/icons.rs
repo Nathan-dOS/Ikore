@@ -236,11 +236,17 @@ pub(crate) enum Icon {
     Undo,
     /// The headings of a page.
     Outline,
+    /// The profile Industrial.
+    Nut,
+    /// The profile Compact.
+    Guides,
+    /// The profile High Contrast.
+    Contrast,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 114] = [
+    pub(crate) const ALL: [Self; 117] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -355,6 +361,9 @@ impl Icon {
         Self::Hash,
         Self::Undo,
         Self::Outline,
+        Self::Nut,
+        Self::Guides,
+        Self::Contrast,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -474,6 +483,9 @@ impl Icon {
             Self::Hash => "icons/hash.svg",
             Self::Undo => "icons/undo-2.svg",
             Self::Outline => "icons/list-tree.svg",
+            Self::Nut => "icons/nut.svg",
+            Self::Guides => "icons/guides.svg",
+            Self::Contrast => "icons/contrast.svg",
         }
     }
 }

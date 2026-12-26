@@ -220,7 +220,7 @@ impl FrameLatencyProbe {
                 "metric": "gpui_animation_frame_callback_interval_ms",
                 "scope": "Interval between GPUI render callbacks; compositor presentation is not observed directly",
                 "scenario": self.scenario.label(),
-                "fonts": crate::appearance::typography::active().id,
+                "profile": crate::appearance::profiles::active().profile.id(),
                 "streamingFixture": self.scenario.streams(),
                 "fixtureFrames": self.fixture_frames,
                 "updatedConversations": self.fixture_updates,

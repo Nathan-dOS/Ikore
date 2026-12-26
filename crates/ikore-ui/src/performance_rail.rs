@@ -14,7 +14,7 @@ const CARD: u64 = 110;
 /// In memory only: nothing runs, and the real core is put aside.
 pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>) -> usize {
     if frame == 0 {
-        let core = model.detach_core();
+        let core = model.detach_core(cx);
         if let Some(probe) = &mut model.performance_probe {
             probe.keep_core(core);
         }

@@ -1,9 +1,7 @@
-use std::sync::atomic::{AtomicU8, Ordering};
-
-use gpui::{BoxShadow, FontWeight, Rgba, point, px, rgb, rgba};
+use gpui::{BoxShadow, FontWeight, Rgba, rgb, rgba};
 use ikore_core::llm::AgentRole;
 
-use crate::appearance::typography;
+use crate::appearance::profiles::{self, Palette, agent_place};
 
 /// Active colour theme for the v4 interface (`4.6.3`, `N246`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,8 +49,6 @@ impl ThemeMode {
         }
     }
 }
-
-static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 
 /// The Sky of the Observatory: always night, in both themes (`N199`). Nothing here follows the
 /// theme of the app.
@@ -124,7 +120,7 @@ pub(crate) mod night {
 #[cfg(test)]
 pub(crate) struct ThemeTestGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
-    previous: ThemeMode,
+    previous: profiles::Look,
 }
 
 #[cfg(test)]
@@ -132,7 +128,7 @@ impl ThemeTestGuard {
     pub(crate) fn new() -> Self {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let previous = mode();
+        let previous = profiles::active();
         Self {
             _lock: lock,
             previous,
@@ -143,52 +139,39 @@ impl ThemeTestGuard {
 #[cfg(test)]
 impl Drop for ThemeTestGuard {
     fn drop(&mut self) {
-        set_mode(self.previous);
+        profiles::set_active(self.previous);
     }
 }
 
-/// Returns the active UI theme (`Dark` by default).
+/// The mode of the look in use (`Dark` by default).
 pub fn mode() -> ThemeMode {
-    match ACTIVE_THEME.load(Ordering::Relaxed) {
-        1 => ThemeMode::Light,
-        _ => ThemeMode::Dark,
-    }
+    profiles::active().mode
 }
 
-/// Switches the active UI theme immediately across the shell (`4.6.3`).
+/// Changes the mode of the look in use, and nothing else. It is for tests and the visual QA: a
+/// person changes it through `appearance::service`, which saves the choice first.
+#[cfg(test)]
 pub fn set_mode(mode: ThemeMode) {
-    ACTIVE_THEME.store(
-        match mode {
-            ThemeMode::Dark => 0,
-            ThemeMode::Light => 1,
-        },
-        Ordering::Relaxed,
-    );
+    profiles::set_active(profiles::active().in_mode(mode));
 }
 
 #[inline]
-fn pick(dark_hex: u32, light_hex: u32) -> u32 {
-    match mode() {
-        ThemeMode::Dark => dark_hex,
-        ThemeMode::Light => light_hex,
-    }
+fn colors() -> &'static Palette {
+    profiles::active().palette()
 }
 
-/// Raw values shared with the native caption (`title_bar.rs`) for the active theme.
-pub const CANVAS_RGB: u32 = 0x07090d;
-pub const TEXT_MUTED_RGB: u32 = 0x9aa5b4;
-pub const BORDER_RGB: u32 = 0x1f2731;
+// Raw values shared with the native caption (`title_bar.rs`).
 
 pub fn canvas_rgb() -> u32 {
-    pick(CANVAS_RGB, 0xe8ebf0)
+    colors().canvas
 }
 
 pub fn text_muted_rgb() -> u32 {
-    pick(TEXT_MUTED_RGB, 0x566170)
+    colors().muted
 }
 
 pub fn border_rgb() -> u32 {
-    pick(BORDER_RGB, 0xe1e5ea)
+    colors().divider
 }
 
 #[allow(dead_code)]
@@ -216,22 +199,22 @@ pub fn canvas() -> Rgba {
 /// Interior stage backdrop inside screens (`--bg`, `4.6.3`).
 #[allow(dead_code)]
 pub fn bg() -> Rgba {
-    rgb(pick(0x0a0d12, 0xf4f5f7))
+    rgb(colors().bg)
 }
 
 /// Primary framed container surface (`--surface`).
 pub fn surface() -> Rgba {
-    rgb(pick(0x0d1117, 0xffffff))
+    rgb(colors().surface)
 }
 
 /// Elevated surface for cards, inputs and secondary controls (`--raised`).
 pub fn surface_raised() -> Rgba {
-    rgb(pick(0x151b23, 0xf6f7f9))
+    rgb(colors().raised)
 }
 
 /// Hover fill for rows and secondary controls (`--hover`).
 pub fn surface_hover() -> Rgba {
-    rgb(pick(0x1c232d, 0xeceff3))
+    rgb(colors().hover)
 }
 
 /// Hairline between regions inside the centre container (`--border`).
@@ -241,11 +224,11 @@ pub fn border() -> Rgba {
 
 /// Outline of inputs and secondary buttons (`--border-strong`).
 pub fn border_strong() -> Rgba {
-    rgb(pick(0x2c3643, 0xcfd6de))
+    rgb(colors().outline)
 }
 
 pub fn text() -> Rgba {
-    rgb(pick(0xe6ebf1, 0x18202a))
+    rgb(colors().text)
 }
 
 pub fn text_muted() -> Rgba {
@@ -255,142 +238,121 @@ pub fn text_muted() -> Rgba {
 /// A status colour as the ink of small words over its own soft fill. On a light screen it is
 /// darkened until it reads (about 4.5:1); on a dark one it does already.
 pub fn pill_ink(ink: Rgba) -> Rgba {
-    if is_dark() {
-        ink
-    } else {
-        mix(ink, text(), 0.7)
-    }
+    profiles::active().words(ink)
 }
 
 /// Eyebrows and tertiary labels (`--subtle`).
 pub fn text_subtle() -> Rgba {
-    rgb(pick(0x5f6b7b, 0x8b95a3))
+    rgb(colors().subtle)
 }
 
 pub fn accent() -> Rgba {
-    rgb(pick(0x22d3ee, 0x0891b2))
+    rgb(colors().accent)
 }
 
 /// Primary-button hover.
 pub fn accent_hover() -> Rgba {
-    rgb(pick(0x67e8f9, 0x0e7490))
+    rgb(colors().accent_hover)
 }
 
 pub fn accent_soft() -> Rgba {
-    rgb(pick(0x0a2630, 0xdff4f9))
+    rgb(colors().accent_soft)
 }
 
 /// High-contrast text painted on top of solid `accent()` controls.
 pub fn on_accent() -> Rgba {
-    rgb(pick(0x04141a, 0xffffff))
+    rgb(colors().on_accent)
 }
 
 /// Attention / waiting-on-developer highlight (`--needs`, `4.6.3`).
 pub fn needs() -> Rgba {
-    rgb(pick(0xff9f5a, 0xd9661a))
+    rgb(colors().needs.mark)
 }
 
 /// Soft fill for waiting-on-developer chips and badges (`--needs-soft`, `4.6.3`).
 pub fn needs_soft() -> Rgba {
-    rgb(pick(0x3a2414, 0xfdeadb))
+    rgb(colors().needs_soft)
 }
 
 /// In-flight work (a running stage, a held runtime slot).
 pub fn running() -> Rgba {
-    rgb(pick(0x73b7ff, 0x2f7fd8))
+    rgb(colors().running)
 }
 
 pub fn running_soft() -> Rgba {
-    rgb(pick(0x10233a, 0xe3eefb))
+    rgb(colors().running_soft)
 }
 
 pub fn purple() -> Rgba {
-    rgb(pick(0xa78bfa, 0x7c5ce0))
+    rgb(colors().purple.mark)
 }
 
 pub fn purple_soft() -> Rgba {
-    rgb(pick(0x1e1630, 0xeee8fc))
+    rgb(colors().purple_soft)
 }
 
 pub fn success() -> Rgba {
-    rgb(pick(0x4ade80, 0x1f9d55))
+    rgb(colors().success)
 }
 
 pub fn success_soft() -> Rgba {
-    rgb(pick(0x0e2a19, 0xe1f5e9))
+    rgb(colors().success_soft)
 }
 
 pub fn danger() -> Rgba {
-    rgb(pick(0xff7b72, 0xd73a31))
+    rgb(colors().danger)
 }
 
 pub fn warning() -> Rgba {
-    rgb(pick(0xf2c66d, 0xa87800))
+    rgb(colors().warning.mark)
 }
 
 pub fn warning_soft() -> Rgba {
-    rgb(pick(0x40351f, 0xfbf0d4))
+    rgb(colors().warning_soft)
 }
 
 pub fn danger_soft() -> Rgba {
-    rgb(pick(0x421f24, 0xfbe5e3))
+    rgb(colors().danger_soft)
 }
 
 /// Amber highlight (`--amber`, `4.6.3`).
 #[allow(dead_code)]
 pub fn amber() -> Rgba {
-    rgb(pick(0xffb35c, 0xc9791a))
+    rgb(colors().amber.mark)
 }
 
 /// Neutral cancelled / quiet status tone (`--gray`, `4.6.3`, `N165`).
 pub fn gray() -> Rgba {
-    rgb(pick(0x7d8794, 0x8a939f))
+    rgb(colors().gray)
 }
 
 /// Subtle canvas edge stroke (`--edge`).
 #[allow(dead_code)]
 pub fn edge() -> Rgba {
-    rgb(pick(0x5a6678, 0xa3adb9))
+    rgb(colors().edge)
 }
 
 /// Canvas dot grid (`--grid`).
 #[allow(dead_code)]
 pub fn grid() -> Rgba {
-    rgb(pick(0x1a212b, 0xe4e8ed))
+    rgb(colors().grid)
 }
 
 /// Rail active marker and hover grey derived from the active palette (`R143`, `N305`):
 /// `color-mix(in srgb, var(--text) 10%, var(--canvas))`.
 pub fn rail_marker_bg() -> Rgba {
-    mix(text(), canvas(), 0.10)
+    rgb(colors().marker)
 }
 
-/// Card and popover elevation shadow (`0 8px 28px rgba(0,0,0,.45)` in dark, `4.6.3`).
+/// Card and popover elevation shadow (`0 8px 28px rgba(0,0,0,.45)` in dark, `4.6.3`). A flat
+/// profile has none.
 pub fn card_shadow() -> Vec<BoxShadow> {
-    let color = match mode() {
-        ThemeMode::Dark => rgba(0x0000_0073),
-        ThemeMode::Light => rgba(0x141e_2d24),
-    };
-    vec![BoxShadow {
-        color: color.into(),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(28.0),
-        spread_radius: px(0.0),
-    }]
+    profiles::active().card_shadow()
 }
 
 /// Floating window and command palette shadow (`0 18px 48px rgba(0,0,0,.5)` in dark, `4.6.3`).
 pub fn floating_shadow() -> Vec<BoxShadow> {
-    let color = match mode() {
-        ThemeMode::Dark => rgba(0x0000_0080),
-        ThemeMode::Light => rgba(0x141e_2d38),
-    };
-    vec![BoxShadow {
-        color: color.into(),
-        offset: point(px(0.0), px(18.0)),
-        blur_radius: px(48.0),
-        spread_radius: px(0.0),
-    }]
+    profiles::active().floating_shadow()
 }
 
 pub const HOVER_OPACITY: f32 = 0.85;
@@ -443,22 +405,22 @@ pub const RADIUS_PILL: f32 = 14.0;
 
 /// Titles, text, controls and details.
 pub(crate) fn ui_font() -> &'static str {
-    typography::active().interface
+    profiles::active().profile.typography.interface
 }
 
 /// Code, paths, symbols and hashes.
 pub(crate) fn code_font() -> &'static str {
-    typography::active().code
+    profiles::active().profile.typography.code
 }
 
 /// What a command prints, in cells of one width. The same typeface as code.
 pub(crate) fn terminal_font() -> &'static str {
-    typography::active().code
+    profiles::active().profile.typography.code
 }
 
 /// The weight of a name that stands out.
 pub(crate) fn strong() -> FontWeight {
-    typography::active().strong
+    profiles::active().profile.typography.strong
 }
 
 #[allow(dead_code)]
@@ -471,38 +433,11 @@ pub const FONT_SIZE_BASE: f32 = 13.0;
 pub const FONT_SIZE_PAGE: f32 = 17.0;
 
 pub fn agent_color(role: AgentRole) -> Rgba {
-    match role {
-        AgentRole::IntakeRouter => rgb(pick(0x6ea8fe, 0x2f7fd8)),
-        AgentRole::TaskSpecifier => rgb(pick(0xb78cff, 0x7c5ce0)),
-        AgentRole::ContractAgent => rgb(pick(0xf2c66d, 0xa87800)),
-        AgentRole::BackendAgent => rgb(pick(0x54d6a2, 0x1f9d55)),
-        // Red is for failures alone (`N165`), so tests are orange.
-        AgentRole::TestAgent => rgb(pick(0xf5a97f, 0xd9661a)),
-        AgentRole::Integrator => rgb(pick(0x67d9e8, 0x0891b2)),
-        AgentRole::LearningAgent => rgb(pick(0xf08bd5, 0xb83280)),
-        AgentRole::FeatureAgent => rgb(pick(0x6bded8, 0x0d9488)),
-        AgentRole::Visualizer => rgb(pick(0xc4b5fd, 0x6d28d9)),
-        AgentRole::NotesScribe => rgb(pick(0xe0b98a, 0x9a6b2f)),
-        // Retired role fallback so historical runs remain legible.
-        _ => rgb(pick(0x8bd5ca, 0x0f766e)),
-    }
+    rgb(colors().agents[agent_place(role)].0)
 }
 
 pub fn agent_soft_color(role: AgentRole) -> Rgba {
-    match role {
-        AgentRole::IntakeRouter => rgb(pick(0x192d49, 0xe3eefb)),
-        AgentRole::TaskSpecifier => rgb(pick(0x2d2145, 0xeee8fc)),
-        AgentRole::ContractAgent => rgb(pick(0x40351f, 0xfbf0d4)),
-        AgentRole::BackendAgent => rgb(pick(0x183c33, 0xe1f5e9)),
-        AgentRole::TestAgent => rgb(pick(0x40291c, 0xfdeadb)),
-        AgentRole::Integrator => rgb(pick(0x173740, 0xdff4f9)),
-        AgentRole::LearningAgent => rgb(pick(0x3d2038, 0xfce7f3)),
-        AgentRole::FeatureAgent => rgb(pick(0x163d3c, 0xccfbf1)),
-        AgentRole::Visualizer => rgb(pick(0x2a2540, 0xede9fe)),
-        AgentRole::NotesScribe => rgb(pick(0x3a2f20, 0xf6ecdc)),
-        // Retired role fallback so historical runs remain legible.
-        _ => rgb(pick(0x1c3a36, 0xe6f4f1)),
-    }
+    rgb(colors().agents[agent_place(role)].2)
 }
 
 #[cfg(test)]

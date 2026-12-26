@@ -14,7 +14,7 @@
 .EXAMPLE
     .\scripts\open-visual-demo.ps1 -Scenario 4b-edit-approve
 .EXAMPLE
-    .\scripts\open-visual-demo.ps1 -Scenario demo-4d4 -Fonts compact
+    .\scripts\open-visual-demo.ps1 -Scenario demo-4d4 -Look compact
 #>
 [CmdletBinding()]
 param(
@@ -24,9 +24,10 @@ param(
     [ValidatePattern('^\d+x\d+$')]
     [string]$WindowSize = '1440x900',
     [switch]$ReducedMotion,
-    # The typefaces of a profile, before the profiles can be chosen in Settings (4G).
+    # A profile, before the profiles can be chosen in Settings (4G).
+    [Alias('Fonts')]
     [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
-    [string]$Fonts = '',
+    [string]$Look = '',
     [string]$Workspace = '',
     [string]$BinaryPath = ''
 )
@@ -48,8 +49,9 @@ $env:HVC_DATA_DIR = $dataDir
 $env:IKORE_VISUAL_QA_THEME = $Theme
 $env:IKORE_VISUAL_QA_REDUCED_MOTION = if ($ReducedMotion) { '1' } else { '0' }
 $env:IKORE_VISUAL_QA_WINDOW_SIZE = $WindowSize
-$env:IKORE_VISUAL_QA_FONTS = $Fonts
-Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS -ErrorAction SilentlyContinue
+$env:IKORE_VISUAL_QA_PROFILE = $Look
+Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS, `
+    Env:IKORE_VISUAL_QA_OFFER_PROFILES, Env:IKORE_VISUAL_QA_FAIL_SAVES -ErrorAction SilentlyContinue
 if ([string]::IsNullOrWhiteSpace($Workspace)) {
     $env:IKORE_VISUAL_QA_SCENARIO = $Scenario
 } else {
