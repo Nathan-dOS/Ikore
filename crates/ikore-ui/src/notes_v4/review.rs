@@ -164,7 +164,7 @@ fn card(
     let (opacity, left, top) = moved(review, at);
     let ready = note.status == NoteStatus::Ready;
     let title = if ready {
-        note.display_title()
+        super::title_of(note)
     } else {
         super::card::raw_words(note)
     };

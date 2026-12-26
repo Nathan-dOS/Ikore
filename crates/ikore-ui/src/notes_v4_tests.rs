@@ -43,6 +43,31 @@ fn settle(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
     }
 }
 
+/// A removed secret is told in a word that fits; the words kept do not change.
+#[gpui::test]
+fn a_removed_secret_is_told_in_a_word(cx: &mut TestAppContext) {
+    let told = super::readable;
+    assert_eq!(
+        told("TOKEN=<REDACTED_SECRET:KNOWN_API_TOKEN_1> and <REDACTED_SECRET:JWT_2>."),
+        "TOKEN=[removed] and [removed]."
+    );
+    assert_eq!(told("cut <REDACTED_SECRET:KNO\u{2026}"), "cut [removed]");
+    assert_eq!(told("nothing \u{e9} here"), "nothing \u{e9} here");
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |m, cx| m.open_notes_shot(Shot::Capture, cx));
+    settle(&model, visual);
+    model.read_with(visual, |m, _| {
+        let kept = m
+            .notes
+            .snapshot
+            .notes
+            .iter()
+            .find(|note| note.raw_input.contains("<REDACTED_SECRET"))
+            .expect("the capture");
+        assert!(super::title_of(kept).contains("[removed]"));
+    });
+}
+
 /// A failed reading says so, with a way to try again, instead of reading for ever.
 #[gpui::test]
 fn notes_that_cannot_be_read_say_so(cx: &mut TestAppContext) {

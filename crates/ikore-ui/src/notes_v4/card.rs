@@ -88,7 +88,7 @@ pub(crate) fn transcribing() -> AnyElement {
 
 /// The words of a note that has no title yet: the start of the capture.
 pub(crate) fn raw_words(note: &CompanionNote) -> String {
-    let line = note.raw_input.replace('\n', " ");
+    let line = super::readable(&note.raw_input).replace('\n', " ");
     if line.chars().count() <= 90 {
         line
     } else {
@@ -337,7 +337,7 @@ pub(crate) fn card(
                 .font_weight(FontWeight::SEMIBOLD)
                 .overflow_hidden()
                 .line_clamp(2)
-                .child(note.display_title())
+                .child(super::title_of(&note))
                 .into_any_element(),
         );
         if let Some(summary) = note.summary.clone() {

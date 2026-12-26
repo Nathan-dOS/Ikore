@@ -83,6 +83,15 @@ measured in turns, three runs each. They are the same:
 `shell-single-page` was run with 120 samples, as in the earlier records; with 720 its fixture is not
 reported as ready, with good times (P99 9.83 and 10.50 ms).
 
+## Second look, state by state (2026-12-26)
+
+After the merge of PR #115 every state of the v4 prototypes was set beside the final build, the ones
+without a capture of their own by hand (a stale Star, the menu of branches). Two things were left and
+are fixed: the way out of an HTML page to the browser is the solid button it is in the prototype, and
+the mark of a removed secret, one long word that ran out of the card of a new note, is read as
+`[removed]`; what is kept does not change. One new test; the 99 tests of the two screens passed, and
+the CI runs them all.
+
 ## Known limits
 
 - **One request left the machine.** A note was captured on a real folder with the real core, with no CLI in `PATH` and no key in the environment. The app reads keys from the Windows credential store even with isolated data, and the Notes Scribe tried its API route: one request, refused with 401 in 457 ms, no tokens and no answer. Captures and adjustments were then used only on the demonstration. An isolated run that cannot reach a provider needs a switch of its own.
