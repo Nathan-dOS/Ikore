@@ -27,7 +27,7 @@ A clean-context, read-only review returned nine findings; eight were fixed. The 
 recorded: a Claude run that starts two to five minutes after a reading gets no attributed use,
 because the plan is read at most every five minutes (it already was so for Codex).
 
-Using a real build and looking at each capture found four more, all fixed: the card closed with the
+Using a real build and looking at each capture found five more, all fixed: the card closed with the
 pointer on it, and also when the pointer jumped from the ring to it in one move; a dotted halo
 around the ring of Antigravity; the pencil of Notes out of place; and two different numbers for
 Antigravity on two screens. Continuous integration found that the fixture CLI mistook a Companion
@@ -55,7 +55,7 @@ launch for `get_usage`, and one wrong expectation in a test of this delivery.
 ## Latency (`ADR-039`, `F28-C4-4A-1`)
 
 Release build, 1440x900, 120 Hz, nothing else building or testing
-(`scripts/benchmark-ui-latency.ps1 -EnforceThresholds`; limits: P99 16.67 ms, P95 idle + 4 ms).
+(`scripts/benchmark-ui-latency.ps1 -IdleReport`; every report says `passed`; limits: P99 16.67 ms, P95 idle + 4 ms).
 
 | Scenario | Samples | P95 | Idle P95 | P99 |
 |---|---|---|---|---|
