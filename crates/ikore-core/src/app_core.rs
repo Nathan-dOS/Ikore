@@ -377,6 +377,10 @@ impl AppCore {
         }
         persistence.recover_interrupted_jobs()?;
         persistence.repair_state_version_drift()?;
+        // Nothing else writes yet. A failure waits for the next opening.
+        if let Err(error) = persistence.compact_after_redaction_repair() {
+            eprintln!("compaction after the redaction repair postponed: {error}");
+        }
         let chat_sink: Arc<dyn ChatEventSink> = events.clone();
         let chat = Arc::new(ChatService::with_http_client_and_runtime(
             persistence.database_path(),

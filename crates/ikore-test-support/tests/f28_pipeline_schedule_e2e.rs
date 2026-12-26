@@ -40,9 +40,9 @@ impl Drop for PathRestore {
 }
 
 struct Fixtures {
-    _directory: tempfile::TempDir,
     _restore: PathRestore,
     _lock: std::sync::MutexGuard<'static, ()>,
+    _directory: tempfile::TempDir,
 }
 
 impl Fixtures {
@@ -106,14 +106,14 @@ fn sao_paulo(day: u32, hours: u32, minutes: u32) -> DateTime<Utc> {
 }
 
 struct Harness {
-    _data: tempfile::TempDir,
-    workspace: tempfile::TempDir,
     clock: ManualClock,
     service: PersistenceService,
     project: String,
     runtime: Option<tokio::runtime::Runtime>,
     worker: Option<tokio::task::JoinHandle<()>>,
     stop: CancellationToken,
+    _data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 impl Harness {

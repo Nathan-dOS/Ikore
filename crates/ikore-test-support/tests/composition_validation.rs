@@ -40,9 +40,9 @@ fn profile(argv: &[&str], timeout_seconds: u32, max_log_bytes: u32) -> Validatio
 }
 
 struct Fixture {
+    candidate: ikore_core::orchestration::composition::validation::Candidate,
     _root: tempfile::TempDir,
     _data: tempfile::TempDir,
-    candidate: ikore_core::orchestration::composition::validation::Candidate,
 }
 
 fn fixture() -> Fixture {

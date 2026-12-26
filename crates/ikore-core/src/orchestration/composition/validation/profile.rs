@@ -119,6 +119,12 @@ pub fn resolve_profile(
     })
 }
 
+/// Limit for finding and hashing the installed Cargo, rustc and rustdoc. The
+/// app gives it 10 s. The unit tests run real tools on shared CI runners, where
+/// the first read of those files can stall for longer, so they wait 60 s.
+const TOOLCHAIN_INSPECTION_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 60 } else { 10 });
+
 /// Resolve the qualified Cargo profile against already installed real tools.
 /// Proxies are never launched, including for a missing project toolchain pin.
 /// Missing tools are retained as an unavailable snapshot, so the runner can
@@ -160,10 +166,13 @@ pub async fn resolve_cargo_profile(
             snapshot.cargo_unavailable_reason = Some("Cargo toolchain resolution was cancelled.".into());
             return Ok(snapshot);
         }
-        result = tokio::time::timeout(std::time::Duration::from_secs(10), resolution) => match result {
+        result = tokio::time::timeout(TOOLCHAIN_INSPECTION_LIMIT, resolution) => match result {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("The installed Cargo toolchain could not be inspected.".into()),
-            Err(_) => Err("Inspecting the installed Cargo toolchain exceeded 10 seconds.".into()),
+            Err(_) => Err(format!(
+                "Inspecting the installed Cargo toolchain exceeded {} seconds.",
+                TOOLCHAIN_INSPECTION_LIMIT.as_secs()
+            )),
         },
     };
     match installed {

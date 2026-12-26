@@ -45,6 +45,23 @@ pub fn snapshot_prefix() -> &'static str {
     SNAPSHOT_PREFIXES[0]
 }
 
+/// Whether `name` is a recovery snapshot the app wrote beside its database:
+/// `{prefix}.{kind}.{uuid}.db`, taken before a migration or after a project was removed.
+pub fn is_snapshot_name(name: &str) -> bool {
+    let Some((head, id)) = name
+        .strip_suffix(".db")
+        .and_then(|stem| stem.rsplit_once('.'))
+    else {
+        return false;
+    };
+    let Some((prefix, kind)) = head.split_once('.') else {
+        return false;
+    };
+    SNAPSHOT_PREFIXES.contains(&prefix)
+        && (kind.starts_with("pre-v") || kind == "after-deletion")
+        && uuid::Uuid::parse_str(id).is_ok()
+}
+
 /// Returns the folder to use: `current` when it exists or once `legacy` has been
 /// renamed to it, and `current` when neither exists. When the rename fails (for
 /// example, because an instance built before the rename still holds files open in

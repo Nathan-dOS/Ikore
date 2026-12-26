@@ -182,6 +182,17 @@ causes on 2026-12-02, open for a product decision:
   `cli_executor` test failed after its retries, but 5 were `FLAKY`, and 4 of
   those hit the 10 s version check or `cli_timeout` on the first try. If it
   returns, check the Defender load before touching the limit.
+  `Elapsed(())` can also come from the test's own wait for a run to finish,
+  which is not a product limit. It was 5 s and ran out on CI on 2026-12-23
+  (`official_adapters_capture_and_resume_the_exact_native_session`), so
+  `STATUS_WAIT` in `cli_executor.rs` is now 30 s.
+- **First read of the Cargo tools on CI.** Before a qualified Cargo check, the
+  app hashes `cargo`, `rustc` and `rustdoc` under a 10 s limit. That takes about
+  1 s in a debug build, but on 2026-12-23 the first read stalled on CI and
+  `qualified_cargo_executes_a_real_offline_workspace_and_rejects_missing_preparation`
+  failed with `Inspecting the installed Cargo toolchain exceeded 10 seconds.`
+  The app keeps 10 s; the `ikore-core` unit tests now wait 60 s
+  (`TOOLCHAIN_INSPECTION_LIMIT` in `validation/profile.rs`).
 - **Not yet investigated.** `ikore-terminal`
   `quota::meter_tests::run_boundaries_attribute_the_change_and_flag_overlaps`
   was `FLAKY` once in the same idle run (assertion at `meter_tests.rs:556`). Its
@@ -194,10 +205,26 @@ killed, or a `TempDir` whose removal fails because of a Windows file lock,
 leaves its `.tmp*` directory behind. On 2026-12-02 there were 2,036 of them,
 5.6 GiB in total; on 2026-12-21, about 94,000 (250 GB).
 
-`scripts/test-tier.ps1` and `scripts/gate-stage7.ps1` therefore point `TEMP` and
-`TMP` to `%TEMP%\ikore-tests\<run>`, report what was left and delete that folder
-at the end, also after a failure. Set `IKORE_KEEP_TEST_TEMP=1` to keep it for a
-diagnosis. A direct `cargo nextest` run still writes to `%TEMP%`; those
+The lock is almost always an open SQLite database, and a full run on 2026-12-22
+had 943 such tests (4.4 GiB). Two things keep it open:
+
+- **Field order in a fixture.** Rust drops struct fields in declaration order, so
+  declare `TempDir` fields after everything that reads or writes inside them.
+- **The host's Sky registry.** Opening a project stores a `SkyApp`, with a clone
+  of the service, in a process-wide map (`sky_host::app`). That is right for the
+  app and keeps the database open until the test process exits.
+
+So every run gets its own folder, `%TEMP%\ikore-tests\<run>`, removed after the
+test processes have ended:
+
+- A direct `cargo nextest run` (any profile) does it through the setup script in
+  `.config/nextest.toml`. `scripts/nextest-temp.ps1` starts a hidden process that
+  waits for nextest to exit and then removes the folder.
+- `scripts/test-tier.ps1` and `scripts/gate-stage7.ps1` do it themselves and also
+  report what was left.
+
+Set `IKORE_KEEP_TEST_TEMP=1` to keep the folder for a diagnosis. `cargo test`
+(and the `cargo test-*` aliases) still writes to `%TEMP%` directly; those
 directories are safe to delete when no test is running.
 
 ## Sky agent mechanisms

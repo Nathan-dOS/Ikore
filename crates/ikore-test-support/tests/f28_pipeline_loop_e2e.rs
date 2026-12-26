@@ -44,9 +44,9 @@ impl Drop for PathRestore {
 }
 
 struct Fixtures {
-    directory: tempfile::TempDir,
     _restore: PathRestore,
     _lock: std::sync::MutexGuard<'static, ()>,
+    directory: tempfile::TempDir,
 }
 
 impl Fixtures {
@@ -93,13 +93,13 @@ impl Fixtures {
 }
 
 struct Harness {
-    _data: tempfile::TempDir,
-    workspace: tempfile::TempDir,
     service: PersistenceService,
     project: String,
     runtime: Option<tokio::runtime::Runtime>,
     worker: Option<tokio::task::JoinHandle<()>>,
     stop: CancellationToken,
+    _data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 impl Harness {

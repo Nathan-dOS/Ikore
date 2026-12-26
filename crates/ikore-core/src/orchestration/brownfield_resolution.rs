@@ -127,6 +127,67 @@ pub(crate) fn manifest_packages(
     Ok(read_manifests_up_to(root, max)?.packages)
 }
 
+/// What each file of the project names, as `(source, destination)`: the module it imports,
+/// re-exports or declares, and the one its Rust code writes in a full path, such as
+/// `host::direct::ping()`. A facade stands for itself, not for what it re-exports (`N269`,
+/// `F28-Q130`), so the calls the resolution followed to a definition are not read here.
+///
+/// A type written by a full path is not found: the extraction keeps only its last name.
+pub(crate) fn named_file_edges(
+    db: &Connection,
+    project_id: &str,
+    root: &Path,
+    max_manifests: usize,
+) -> Result<BTreeSet<(String, String)>, PersistenceServiceError> {
+    let index = ProjectIndex {
+        sources: ProjectIndex::load_sources(db, project_id)?,
+        symbols: Vec::new(),
+        symbols_by_source_name: HashMap::new(),
+        bindings: HashMap::new(),
+        exported_bindings: HashMap::new(),
+        manifests: read_manifests_up_to(root, max_manifests)?,
+    };
+    let mut edges = BTreeSet::new();
+    let mut references: BTreeMap<String, Vec<(String, ReferenceDescriptor)>> = BTreeMap::new();
+    let mut statement = db.prepare(
+        "SELECT source_path,observed_text,normalized_reference_json,CASE WHEN relation IN ('import','reexport') AND resolution='resolved' THEN destination_path END FROM brownfield_edges WHERE project_id=?1 AND (relation IN ('import','reexport') OR (relation IN ('call','implements') AND instr(observed_text,'::')>0))",
+    )?;
+    let mut rows = statement.query([project_id])?;
+    while let Some(row) = rows.next()? {
+        let (source, text): (String, String) = (row.get(0)?, row.get(1)?);
+        let descriptor = row
+            .get::<_, Option<String>>(2)?
+            .and_then(|json| serde_json::from_str::<ReferenceDescriptor>(&json).ok());
+        let target = match &descriptor {
+            Some(ReferenceDescriptor::Module { specifier, .. })
+                if index.declares_module(&source, &text) =>
+            {
+                index.written_target(&source, &format!("self::{specifier}"))
+            }
+            _ => row.get(3)?,
+        };
+        edges.extend(target.map(|target| (source.clone(), target)));
+        if let Some(descriptor) = descriptor {
+            references
+                .entry(source)
+                .or_default()
+                .push((text, descriptor));
+        }
+    }
+    for (source, references) in references {
+        let references = references
+            .iter()
+            .map(|(text, descriptor)| (text.as_str(), descriptor))
+            .collect::<Vec<_>>();
+        for module in index.written_modules(&source, &references) {
+            if let Some(target) = index.written_target(&source, &module) {
+                edges.insert((source.clone(), target));
+            }
+        }
+    }
+    Ok(edges)
+}
+
 #[derive(Debug, Clone)]
 struct TsAlias {
     pattern: String,
@@ -150,11 +211,10 @@ struct ProjectIndex {
 }
 
 impl ProjectIndex {
-    fn load(
+    fn load_sources(
         db: &Connection,
         project_id: &str,
-        manifests: ManifestModel,
-    ) -> Result<Self, PersistenceServiceError> {
+    ) -> Result<HashMap<String, SourceRow>, PersistenceServiceError> {
         let source_rows = db
             .prepare(
                 "SELECT cache.relative_path,cache.content_sha256,cache.language,cache.query_version FROM brownfield_source_cache cache LEFT JOIN brownfield_frontier frontier ON frontier.project_id=cache.project_id AND frontier.relative_path=cache.relative_path WHERE cache.project_id=?1 AND COALESCE(frontier.status,'mapped')<>'ignored' ORDER BY cache.relative_path",
@@ -168,10 +228,18 @@ impl ProjectIndex {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let sources = source_rows
+        Ok(source_rows
             .into_iter()
             .map(|source| (source.path.clone(), source))
-            .collect::<HashMap<_, _>>();
+            .collect())
+    }
+
+    fn load(
+        db: &Connection,
+        project_id: &str,
+        manifests: ManifestModel,
+    ) -> Result<Self, PersistenceServiceError> {
+        let sources = Self::load_sources(db, project_id)?;
         let symbols = db
             .prepare(
                 "SELECT symbol.source_path,symbol.symbol_key,symbol.name,symbol.qualified_name,symbol.kind,symbol.visibility,symbol.source_revision_sha256,symbol.signature FROM brownfield_symbols symbol LEFT JOIN brownfield_frontier frontier ON frontier.project_id=symbol.project_id AND frontier.relative_path=symbol.source_path WHERE symbol.project_id=?1 AND COALESCE(frontier.status,'mapped')<>'ignored' ORDER BY symbol.source_path,symbol.qualified_name,symbol.symbol_key",
@@ -396,6 +464,101 @@ impl ProjectIndex {
                 method: "unsupported_language",
                 reason: "Linguagem fora do lote RS1.".into(),
             }
+        }
+    }
+
+    /// Whether a reference is a Rust `mod x;`. It names the file's own child module, even when a
+    /// package of the workspace is also called `x`.
+    fn declares_module(&self, source: &str, text: &str) -> bool {
+        self.sources
+            .get(source)
+            .is_some_and(|row| row.language == "rust")
+            && text.split_whitespace().any(|word| word == "mod")
+    }
+
+    /// The modules a Rust file writes out in full in its calls and trait implementations, each
+    /// once, from every `(observed text, descriptor)` of the file.
+    fn written_modules(
+        &self,
+        source: &str,
+        references: &[(&str, &ReferenceDescriptor)],
+    ) -> BTreeSet<String> {
+        if self
+            .sources
+            .get(source)
+            .is_none_or(|row| row.language != "rust")
+        {
+            return BTreeSet::new();
+        }
+        let mut hidden: HashMap<&str, bool> = HashMap::new();
+        references
+            .iter()
+            .filter_map(|(text, descriptor)| {
+                let path = match descriptor {
+                    // `db.save()` and `db::save()` have the same tokens: only the text tells a
+                    // variable from a crate.
+                    ReferenceDescriptor::Symbol { path } => {
+                        let text = text.trim_start().trim_start_matches("::");
+                        path.first()
+                            .and_then(|first| text.strip_prefix(first.as_str()))
+                            .filter(|rest| rest.trim_start().starts_with("::"))?;
+                        path
+                    }
+                    ReferenceDescriptor::Implementation { trait_path, .. } => trait_path,
+                    ReferenceDescriptor::Module { .. } | ReferenceDescriptor::Type { .. } => {
+                        return None;
+                    }
+                };
+                let (_, module) = path.split_last()?;
+                let first = module.first()?.as_str();
+                let named = matches!(first, "crate" | "self" | "super")
+                    || self.manifests.rust_packages.contains_key(first)
+                        && !*hidden
+                            .entry(first)
+                            .or_insert_with(|| self.hides_package(source, first, references));
+                named.then(|| module.join("::"))
+            })
+            .collect()
+    }
+
+    /// Whether an import or a `mod` of the file gives `name` another meaning than the package. A
+    /// glob does not list its names, so the module that would bring `name` is looked up.
+    fn hides_package(
+        &self,
+        source: &str,
+        name: &str,
+        references: &[(&str, &ReferenceDescriptor)],
+    ) -> bool {
+        references.iter().any(|(text, descriptor)| {
+            let ReferenceDescriptor::Module {
+                specifier,
+                bindings,
+            } = descriptor
+            else {
+                return false;
+            };
+            if self.declares_module(source, text) {
+                return specifier == name;
+            }
+            bindings.iter().any(|binding| match binding.kind {
+                ReferenceBindingKind::Glob => matches!(
+                    self.resolve_module(source, &format!("{specifier}::{name}")),
+                    ResolutionOutcome::Resolved { target, .. }
+                        if module_stem(&target.path).as_deref() == Some(name)
+                ),
+                // A nested group leaves its braces on the first and last names.
+                _ => binding.local.trim_matches(['{', '}']) == name,
+            })
+        })
+    }
+
+    /// The file a written module path names, when it is another file of the project.
+    fn written_target(&self, source: &str, module: &str) -> Option<String> {
+        match self.resolve_module(source, module) {
+            ResolutionOutcome::Resolved { target, .. } if target.path != source => {
+                Some(target.path)
+            }
+            _ => None,
         }
     }
 
@@ -1675,8 +1838,28 @@ pub(crate) fn observed_graph(
             && let Ok(facts) = TreeSitterExtractor.extract_source(source, &cancel)
         {
             measured = facts.status == StructuralParseStatus::Mapped;
-            for reference in facts.references {
-                let Some(ReferenceDescriptor::Module { specifier, .. }) = reference.descriptor
+            let references = facts
+                .references
+                .iter()
+                .filter_map(|reference| {
+                    Some((
+                        reference.observed_text.as_str(),
+                        reference.descriptor.as_ref()?,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            for module in index.written_modules(path, &references) {
+                if examined >= MAX_RESOLUTION_EDGES || elapsed() {
+                    partial = true;
+                    break;
+                }
+                examined += 1;
+                if let Some(target) = index.written_target(path, &module) {
+                    edges.insert((path.to_owned(), target));
+                }
+            }
+            for reference in &facts.references {
+                let Some(ReferenceDescriptor::Module { specifier, .. }) = &reference.descriptor
                 else {
                     continue;
                 };
@@ -1685,6 +1868,11 @@ pub(crate) fn observed_graph(
                     break;
                 }
                 examined += 1;
+                let specifier = if index.declares_module(path, &reference.observed_text) {
+                    format!("self::{specifier}")
+                } else {
+                    specifier.clone()
+                };
                 match index.resolve_module(path, &specifier) {
                     ResolutionOutcome::Resolved { target, .. } if target.path != path => {
                         edges.insert((path.to_owned(), target.path));

@@ -5,6 +5,9 @@ use super::{
 use crate::orchestration::JobClass;
 use crate::orchestration::panic_guard::catching_panics;
 
+/// Events the redaction repair looks at in one round of the background lane.
+const REDACTION_REPAIR_BATCH: usize = 200;
+
 #[cfg(test)]
 #[path = "supervisor_panic_tests.rs"]
 mod panic_tests;
@@ -224,6 +227,19 @@ impl PersistenceService {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(error) => eprintln!("attestation sealing postponed: {error}"),
+        }
+        // Rows written before their texts were redacted (timeline events, permission refusals,
+        // CLI subagent runs, agent summaries) are repaired here, a batch at a time, once.
+        let service = self.clone();
+        match tokio::task::spawn_blocking(move || {
+            service.step_redaction_repair(REDACTION_REPAIR_BATCH)
+        })
+        .await
+        .map_err(|e| coordination::invalid(e.to_string()))?
+        {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => eprintln!("redaction repair postponed: {error}"),
         }
         // ADR-037 M4: a finished pulsation's digest, once its seal settled,
         // so the digest records the seal's outcome.

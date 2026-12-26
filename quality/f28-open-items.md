@@ -1,0 +1,46 @@
+# Feature 28: to revisit when the implementation ends
+
+Caveats left open on purpose, to be looked at once Feature 28 is implemented. Each one says what
+was seen and how it is known. Remove an item when it is handled.
+
+## Found on 2026-12-24, during the redaction of the audit tables (PR #106)
+
+### 1. A subagent task is cut before it is redacted
+
+- **Where**: `refine_subagent_signal` in
+  `crates/ikore-terminal/src/terminals/adapters/claude.rs` keeps the first 160 characters of the
+  task. The cut text goes to the terminal notice and to `cli_subagent_events`, and both are
+  redacted after the cut.
+- **Risk**: a quoted value with spaces that loses its closing quote in the cut is hidden only up
+  to its first space, so the rest stays readable. A known token cut below its minimum length is
+  not recognized.
+- **How it is known**: from the code and the patterns of the redactor. No test reproduces it.
+- **Note for the fix**: redact the whole text and cut afterwards. `ikore-terminal` reaches the
+  redaction through its host (`host.redact_secrets`), not through `ikore-text-policy`.
+
+### 2. A race in a test of the stage failure checkpoint
+
+- **Where**: `an_exhausted_retry_budget_parks_on_a_decision_and_resumes_where_it_stopped` in
+  `crates/ikore-test-support/tests/stage_failure_checkpoint.rs`.
+- **What happens**: after the retry it expects the job to be `pending`, while the job worker runs
+  on the same database and can claim it first, leaving it `running`.
+- **How it is known**: it failed once and passed on the retry in the Linux job of the CI of
+  PR #106 (run 51662747587), which fails on flaky tests. Not reproduced locally.
+
+### 3. A `git push` test failed on `main`
+
+- **Where**:
+  `git_tool::tests::push_succeeds_with_upstream_blocks_protected_and_diverged_and_classifies_auth`,
+  assertion at `crates/ikore-core/src/git_tool/tests.rs:1249`: a rejected push did not carry the
+  `PUSH_REJECTED` violation.
+- **How it is known**: it failed in its three tries in the second Windows test shard of the CI of
+  `main` at `d485abd` (merge of #104), run 51616715486. It passed in the CI of PR #106. The cause
+  was not investigated.
+
+### 4. The machine turn between the two checkouts was not respected
+
+- **What happens**: the two checkouts used to build this feature share a lock so that only one
+  runs heavy builds at a time. On 2026-12-24 the Layer 4 checkout ran Clippy while the other one
+  held the lock. It is a matter of the work process, not of the product.
+- **Why it matters**: heavy builds in parallel can make the process control and timing tests fail
+  ([docs/testing.md](../docs/testing.md#flaky-tests)).

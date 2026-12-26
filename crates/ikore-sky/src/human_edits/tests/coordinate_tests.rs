@@ -25,7 +25,6 @@ const ORIGINAL_CODE: &str =
     "pub fn new_total(subtotal: i32, shipping: i32) -> i32 {\n    subtotal + shipping\n}\n";
 
 struct Fixture {
-    checkout: tempfile::TempDir,
     note: PathBuf,
     source: PathBuf,
     star_id: StarId,
@@ -34,6 +33,7 @@ struct Fixture {
     valid_callout: String,
     store: HumanEditStore,
     embedder: DummyEmbedder,
+    checkout: tempfile::TempDir,
 }
 
 impl Fixture {

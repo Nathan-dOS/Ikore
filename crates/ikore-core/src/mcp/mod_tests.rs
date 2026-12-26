@@ -35,14 +35,14 @@ impl CredentialStore for MemoryCredentials {
 type Catalog = Arc<Mutex<Vec<Value>>>;
 
 struct Harness {
-    _data: tempfile::TempDir,
-    _workspace: tempfile::TempDir,
     gateway: McpGateway,
     db_path: PathBuf,
     project: String,
     credentials: Arc<MemoryCredentials>,
     catalog: Catalog,
     launches: Arc<Mutex<Vec<McpLaunch>>>,
+    _data: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
 }
 
 /// A server on pipes: it lists `catalog` and answers a call with its arguments.

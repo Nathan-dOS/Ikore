@@ -36,11 +36,11 @@ const ORDER_PYTHON: &str =
     include_str!("../../../ikore-sky/tests/fixtures/code/src/billing/order.py");
 
 struct Repo {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     service: PersistenceService,
     project: String,
     app: Arc<SkyApp>,
+    _dir: tempfile::TempDir,
 }
 
 fn star(id: &str, kind: &str, text: &str, symbol: &str, fp: &str) -> String {

@@ -318,12 +318,12 @@ impl ikore_core::terminals::TerminalEventSink for SilentEvents {
 }
 
 pub(crate) struct ForgeTrialHarness {
-    data: tempfile::TempDir,
     service: PersistenceService,
     project: String,
     runtime: Option<tokio::runtime::Runtime>,
     worker: Option<tokio::task::JoinHandle<()>>,
     stop: CancellationToken,
+    data: tempfile::TempDir,
 }
 
 impl ForgeTrialHarness {

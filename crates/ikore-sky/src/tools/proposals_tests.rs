@@ -15,10 +15,10 @@ const DECISIONS_NOTE: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0D";
 const TEST_STAR: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0C";
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     checkout: PathBuf,
     index: PathBuf,
     host: SkyToolHost,
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {

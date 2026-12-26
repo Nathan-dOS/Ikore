@@ -18,9 +18,9 @@ impl TerminalEventSink for NoEvents {
 }
 
 struct Fixture {
-    _data: tempfile::TempDir,
     service: TerminalService,
     project: String,
+    _data: tempfile::TempDir,
 }
 
 impl Fixture {

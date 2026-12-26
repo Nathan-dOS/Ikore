@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Fixture {
-    _data: tempfile::TempDir,
-    _workspace: tempfile::TempDir,
     pub(super) persistence: PersistenceService,
     pub(super) events: Arc<AppEventBus>,
     pub(super) project: String,
+    _data: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
 }
 
 impl Fixture {
