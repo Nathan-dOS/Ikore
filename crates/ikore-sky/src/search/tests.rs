@@ -71,9 +71,9 @@ pub(crate) const REFUND_CODE: &str = "def refund_amount(amount, fee):\n    retur
 const ORDER_NOTE_ID: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
 
 struct Project {
-    root: tempfile::TempDir,
     handle: SkyIndexHandle,
     generation: GenerationIdentity,
+    root: tempfile::TempDir,
 }
 
 impl Project {

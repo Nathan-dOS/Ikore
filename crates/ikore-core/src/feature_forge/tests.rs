@@ -38,10 +38,10 @@ use std::sync::Arc;
 mod assumptions_tests;
 
 struct Fixture {
-    _data: tempfile::TempDir,
-    workspace: tempfile::TempDir,
     service: PersistenceService,
     project: String,
+    _data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 impl Fixture {
     fn new() -> Self {

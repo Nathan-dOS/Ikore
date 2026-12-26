@@ -224,8 +224,6 @@ pub fn variants() -> Vec<(&'static str, SearchAblations)> {
 
 /// The Sky search over a corpus fully held by the index, behind an injectable embedding provider.
 pub struct SkySearch {
-    pub(super) _root: TempDir,
-    pub(super) _data: TempDir,
     pub(super) handle: SkyIndexHandle,
     pub(super) generation: GenerationIdentity,
     pub(super) source: SearchSource,
@@ -238,6 +236,8 @@ pub struct SkySearch {
     pub(super) index_ms: f64,
     pub(super) db_bytes: u64,
     pub(super) model_digest: String,
+    pub(super) _root: TempDir,
+    pub(super) _data: TempDir,
 }
 
 /// Formats one delivered Star hit with its resolved Coordinates and without `fp` or code (`C6`, `5-Q2`).

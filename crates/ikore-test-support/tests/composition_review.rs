@@ -379,9 +379,9 @@ fn revision_rounds_beyond_the_threshold_need_an_explicit_decision() {
 
 /// Puts a `cli_fixture` copy on PATH under `name` while the guard lives.
 struct FixtureOnPath {
-    directory: tempfile::TempDir,
     original: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
+    directory: tempfile::TempDir,
 }
 
 impl FixtureOnPath {

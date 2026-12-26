@@ -5,12 +5,12 @@ use std::fs;
 use std::path::PathBuf;
 
 struct Fixture {
-    data: tempfile::TempDir,
-    workspace: tempfile::TempDir,
     root: PathBuf,
     persistence: PersistenceService,
     service: CompanionDrawingsService,
     project: String,
+    data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 impl Fixture {

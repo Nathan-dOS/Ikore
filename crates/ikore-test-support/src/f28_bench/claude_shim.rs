@@ -446,10 +446,10 @@ pub fn summarize(records: &str) -> Summary {
 
 /// The copy of this binary in front of `PATH` for one cell.
 pub struct ClaudeShim {
-    dir: tempfile::TempDir,
     original_path: Option<std::ffi::OsString>,
     pub telemetry: PathBuf,
     pub quota_flag: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl ClaudeShim {

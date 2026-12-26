@@ -6,10 +6,10 @@ use ikore_core::{
 };
 use std::{fs, path::PathBuf};
 struct Repo {
-    _d: tempfile::TempDir,
     path: PathBuf,
     p: String,
     s: PersistenceService,
+    _d: tempfile::TempDir,
 }
 fn repo() -> Repo {
     let d = tempfile::tempdir().expect("temp");

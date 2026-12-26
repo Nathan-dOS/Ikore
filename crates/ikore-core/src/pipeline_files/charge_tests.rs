@@ -29,12 +29,12 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 struct Repo {
-    _dir: tempfile::TempDir,
     data: PathBuf,
     root: PathBuf,
     service: PersistenceService,
     project: String,
     app: Arc<SkyApp>,
+    _dir: tempfile::TempDir,
 }
 
 /// `src/shipping` with a Constellation and three symbols, `src/tax` with one symbol and none,

@@ -17,13 +17,18 @@ pub mod recording;
 pub mod resources;
 pub mod summary;
 pub mod timeline;
+mod timeline_redaction;
 
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod audit_redaction_tests;
+#[cfg(test)]
 mod permissions_tests;
 #[cfg(test)]
 mod quota_tests;
+#[cfg(test)]
+mod timeline_redaction_tests;
 #[cfg(test)]
 mod timeline_tests;
 

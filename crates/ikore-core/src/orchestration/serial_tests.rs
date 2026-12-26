@@ -17,13 +17,13 @@ mod review_watcher;
 mod review_queue;
 
 pub(crate) struct Fixture {
-    _data: tempfile::TempDir,
-    pub(crate) workspace: tempfile::TempDir,
     pub(crate) service: PersistenceService,
     pub(crate) pulse: Pulsation,
     pub(crate) job: Job,
     pub(crate) run: String,
     pub(crate) handoff: StageHandoffV1,
+    _data: tempfile::TempDir,
+    pub(crate) workspace: tempfile::TempDir,
 }
 
 impl Fixture {

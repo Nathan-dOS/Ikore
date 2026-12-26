@@ -109,10 +109,10 @@ impl LlmGateway for Gateway {
 }
 
 struct Fixture {
-    _data: tempfile::TempDir,
-    workspace: tempfile::TempDir,
     persistence: PersistenceService,
     project: String,
+    _data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 /// A repository pipeline of the project that starts when a note is ready.

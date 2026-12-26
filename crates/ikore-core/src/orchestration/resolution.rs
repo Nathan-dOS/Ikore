@@ -307,10 +307,10 @@ mod tests {
     use crate::persistence_service::EnsureProjectForWorkspaceRequest;
 
     struct Fixture {
-        _data: tempfile::TempDir,
-        _workspace: tempfile::TempDir,
         service: PersistenceService,
         project: String,
+        _data: tempfile::TempDir,
+        _workspace: tempfile::TempDir,
     }
     impl Fixture {
         fn new() -> Self {
