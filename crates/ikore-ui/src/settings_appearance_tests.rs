@@ -561,3 +561,193 @@ fn the_editor_fits_every_window(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// The keyboard, from the search down to Apply and back into the list: a control that changes or
+/// goes away never leaves it behind the modal.
+#[gpui::test]
+fn the_whole_choice_is_made_without_a_pointer(cx: &mut TestAppContext) {
+    let (model, store, visual) = editor(cx, &[]);
+    let inside = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| model.read(cx).settings_focus_contains(window, cx))
+    };
+    let tab_to = |visual: &mut VisualTestContext,
+                  what: &str,
+                  done: &dyn Fn(&AppModel, &gpui::Window) -> bool| {
+        for _ in 0..60 {
+            visual.simulate_keystrokes("tab");
+            visual.run_until_parked();
+            if visual.update(|window, cx| done(model.read(cx), window)) {
+                return;
+            }
+        }
+        panic!("Tab never reached {what}");
+    };
+    // Something in the search: its Escape comes before the one that closes.
+    model.update(visual, |model, cx| {
+        let search = model.settings_modal.search.clone();
+        search.update(cx, |input, cx| input.set_value("theme", cx));
+    });
+    visual.run_until_parked();
+    tab_to(visual, "Light", &|model, window| {
+        model.appearance_editor.mode_in_focus(window) == Some(ThemeMode::Light)
+    });
+    press(visual, "enter");
+    assert_eq!(draft(&model, visual).mode, ThemeMode::Light);
+    assert!(inside(visual), "the pressed mode keeps the keyboard");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    model.read_with(visual, |model, _| {
+        assert!(model.settings_modal.open);
+        assert!(model.settings_modal.results().is_none());
+    });
+
+    tab_to(visual, "the list", &|model, window| {
+        model.appearance_editor.tile_in_focus(window).is_some()
+    });
+    visual.simulate_keystrokes("right");
+    visual.run_until_parked();
+    press(visual, "enter");
+    assert_eq!(draft(&model, visual), look(1, ThemeMode::Light));
+    // The rest are ordinary buttons, one after the other: press each until Apply saves.
+    for _ in 0..60 {
+        visual.simulate_keystrokes("tab");
+        visual.run_until_parked();
+        assert!(inside(visual));
+        let before = store.writes();
+        let kept = draft(&model, visual);
+        press(visual, "enter");
+        model.read_with(visual, |model, _| assert!(model.settings_modal.open));
+        if store.writes() > before {
+            assert_eq!(profiles::active(), kept);
+            return;
+        }
+        if draft(&model, visual) != look(1, ThemeMode::Light) {
+            // Restore defaults and Cancel do what they say; the choice is made again.
+            model.update(visual, |model, cx| {
+                model.choose_draft(look(1, ThemeMode::Light), cx)
+            });
+            visual.run_until_parked();
+        }
+    }
+    panic!("Tab never reached Apply");
+}
+
+/// The buttons of a note go away when they are pressed.
+#[gpui::test]
+fn answering_a_note_leaves_the_keyboard_in_the_list(cx: &mut TestAppContext) {
+    let (model, _, visual) = editor(cx, &[]);
+    for answer in ["appearance-keep", "appearance-reload"] {
+        click(visual, TILES[1]);
+        visual.update(|_, cx| {
+            let look = profiles::active();
+            service::show_for_qa(look.in_mode(look.mode.toggle()), cx);
+        });
+        visual.run_until_parked();
+        click(visual, answer);
+        visual.update(|window, cx| {
+            let editor = &model.read(cx).appearance_editor;
+            assert!(editor.tile_in_focus(window).is_some(), "{answer}");
+        });
+        model.update(visual, |model, cx| {
+            model.choose_draft(profiles::active(), cx)
+        });
+        visual.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_question_before_replacing_can_be_taken_back(cx: &mut TestAppContext) {
+    let newer = r#"{"schemaVersion":9}"#;
+    let (_, store, visual) = editor(cx, &[(KEY, newer)]);
+    // The default already stands in: nothing changed, and Apply asks.
+    click(visual, "appearance-apply");
+    click(visual, "appearance-cancel");
+    click(visual, "appearance-apply");
+    assert_eq!(store.writes(), 0, "it asks again");
+    assert_eq!(store.raw(KEY).as_deref(), Some(newer));
+}
+
+/// The write fails and so does the reading after it: nobody knows what is on disk, so the app
+/// says that, and finds out when it can.
+#[gpui::test]
+fn a_save_nobody_can_confirm_is_read_again(cx: &mut TestAppContext) {
+    let (model, store, visual) = editor(cx, &[]);
+    click(visual, TILES[2]);
+    *store.faults.lock().unwrap() = vec![Fault::After];
+    *store.unreadable.lock().unwrap() = true;
+    click(visual, "appearance-apply");
+    assert_eq!(profiles::active(), default());
+    let writes = store.writes();
+    click(visual, "appearance-apply");
+    assert_eq!(store.writes(), writes, "nothing is written over it");
+    *store.unreadable.lock().unwrap() = false;
+    click(visual, "appearance-read-again");
+    assert_eq!(profiles::active(), look(2, ThemeMode::Dark));
+    assert_eq!(draft(&model, visual), look(2, ThemeMode::Dark));
+    assert!(!shows(&model, visual, "appearance-note"));
+    visual.update(|window, cx| {
+        assert!(model.read(cx).settings_focus_contains(window, cx));
+    });
+}
+
+/// T13 with two editors open over the same look.
+#[gpui::test]
+fn of_two_open_editors_one_wins_and_the_other_is_told(cx: &mut TestAppContext) {
+    let store = Watched::with(&[]);
+    open(cx, &store, true);
+    let mut editors = Vec::new();
+    for _ in 0..2 {
+        let window = cx.add_window(|_, cx| crate::layout_tests::fixture(cx));
+        let model = window.root(cx).unwrap();
+        model.update(cx, |model, cx| {
+            model.open_settings(Some(SettingsPage::General), cx)
+        });
+        editors.push(model);
+    }
+    cx.run_until_parked();
+    for (place, model) in editors.iter().enumerate() {
+        model.update(cx, |model, cx| {
+            model.choose_draft(look(place + 1, ThemeMode::Dark), cx);
+            // Both press before the disk answers.
+            model.apply_appearance(cx);
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(store.writes(), 1);
+    assert_eq!(profiles::active(), look(1, ThemeMode::Dark));
+    let second = &editors[1];
+    second.read_with(cx, |model, _| {
+        assert_eq!(model.appearance_editor.draft(), look(2, ThemeMode::Dark));
+    });
+    second.update(cx, |model, cx| model.apply_appearance(cx));
+    cx.run_until_parked();
+    assert_eq!(store.writes(), 1, "it waits for a word");
+}
+
+/// Closing with agents at work asks over everything, the palette included.
+#[gpui::test]
+fn the_question_before_closing_is_over_the_palette(cx: &mut TestAppContext) {
+    let harness = ikore_test_support::CoreTestHarness::new();
+    let core = harness.core();
+    let handle = core.runtime_handle().clone();
+    handle.block_on(core.shutdown());
+    let _entered = handle.enter();
+    let (model, visual) = cx.add_window_view(|_, cx| {
+        let mut model = crate::layout_tests::fixture(cx);
+        model.core = Some(core);
+        model
+    });
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    visual.update(|window, cx| {
+        model.update(cx, |model, cx| {
+            model.open_settings(Some(SettingsPage::General), cx);
+            model.open_command_palette(window, cx);
+            model.ask_before_closing(window);
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+    assert!(model.read_with(visual, |model, _| model.asks_before_closing()));
+    click(visual, "safety:Back");
+    assert!(!model.read_with(visual, |model, _| model.asks_before_closing()));
+}

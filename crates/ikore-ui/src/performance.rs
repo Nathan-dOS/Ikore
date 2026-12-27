@@ -156,6 +156,8 @@ pub(crate) struct FrameLatencyProbe {
     choices_ms: Vec<f64>,
     /// The change of the app that brought the choice being measured.
     pub(crate) choice_generation: Option<u64>,
+    /// The one there was before it.
+    pub(crate) choice_from: u64,
 }
 
 impl FrameLatencyProbe {
@@ -193,6 +195,7 @@ impl FrameLatencyProbe {
             choice_since: None,
             choices_ms: Vec::new(),
             choice_generation: None,
+            choice_from: 0,
         })
     }
 

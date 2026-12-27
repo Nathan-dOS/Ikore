@@ -14,7 +14,10 @@ param(
     [int]$TimeoutSeconds = 30,
     [switch]$EnforceThresholds,
     # The idle report of this session. Left out, a scenario measures idle first.
-    [string]$IdleReport = ''
+    [string]$IdleReport = '',
+    # The profile the scenario is drawn with (4G). Left out, the look of the app.
+    [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
+    [string]$Look = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,7 +35,7 @@ if ($Scenario -ne 'idle' -and [string]::IsNullOrWhiteSpace($IdleReport)) {
     $IdleReport = [System.IO.Path]::ChangeExtension($resolvedOutput, $null).TrimEnd('.') + '-idle.json'
     & $PSCommandPath -BinaryPath $resolvedBinary -OutputPath $IdleReport -Scenario idle `
         -WindowSize $WindowSize -Samples $Samples -WarmupSamples $WarmupSamples `
-        -TimeoutSeconds $TimeoutSeconds | Out-Null
+        -TimeoutSeconds $TimeoutSeconds -Look $Look | Out-Null
 }
 $idleP95 = $null
 if (-not [string]::IsNullOrWhiteSpace($IdleReport)) {
@@ -154,6 +157,8 @@ $previousWarmup = if ($env:IKORE_BENCHMARK_UI_WARMUP) { $env:IKORE_BENCHMARK_UI_
 $previousScenario = if ($env:IKORE_BENCHMARK_UI_SCENARIO) { $env:IKORE_BENCHMARK_UI_SCENARIO } else { $env:HVC_BENCHMARK_UI_SCENARIO }
 $previousWindowSize = if ($env:IKORE_BENCHMARK_UI_WINDOW_SIZE) { $env:IKORE_BENCHMARK_UI_WINDOW_SIZE } else { $env:HVC_BENCHMARK_UI_WINDOW_SIZE }
 $previousOffer = $env:IKORE_VISUAL_QA_OFFER_PROFILES
+$previousFailSaves = $env:IKORE_VISUAL_QA_FAIL_SAVES
+$previousLook = $env:IKORE_VISUAL_QA_PROFILE
 $process = $null
 $processMetrics = [System.Collections.Generic.List[object]]::new()
 
@@ -183,6 +188,9 @@ try {
     $env:IKORE_BENCHMARK_UI_SCENARIO = $Scenario
     $env:HVC_BENCHMARK_UI_SCENARIO = $Scenario
     # The profiles are offered only where they are measured, until 12H.
+    # A demonstration opened from this shell may have left the first save failing.
+    $env:IKORE_VISUAL_QA_FAIL_SAVES = ''
+    $env:IKORE_VISUAL_QA_PROFILE = $Look
     $env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($Scenario -like 'appearance-*') { '1' } else { '' }
     $env:IKORE_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
     $env:HVC_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
@@ -315,6 +323,8 @@ finally {
         @{ Name = 'IKORE_BENCHMARK_UI_SCENARIO'; Value = $previousScenario },
         @{ Name = 'HVC_BENCHMARK_UI_SCENARIO'; Value = $previousScenario },
         @{ Name = 'IKORE_VISUAL_QA_OFFER_PROFILES'; Value = $previousOffer },
+        @{ Name = 'IKORE_VISUAL_QA_FAIL_SAVES'; Value = $previousFailSaves },
+        @{ Name = 'IKORE_VISUAL_QA_PROFILE'; Value = $previousLook },
         @{ Name = 'IKORE_BENCHMARK_UI_WINDOW_SIZE'; Value = $previousWindowSize },
         @{ Name = 'HVC_BENCHMARK_UI_WINDOW_SIZE'; Value = $previousWindowSize }
     )) {

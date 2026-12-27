@@ -2,7 +2,8 @@
 //! what is on screen is what the next opening shows. Every window follows the same answer, and
 //! an editor only holds a draft.
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use gpui::{App, BorrowAppContext as _, Global};
 use ikore_core::AppCore;
@@ -137,7 +138,8 @@ impl Service {
             Some(Refusal::Same)
         } else if self.store.is_none() {
             Some(Refusal::NoStore)
-        } else if !available(look, cx) {
+        } else if !available(look, cx) || (self.offered && look.is_v4()) {
+            // The v4 stands in for a default without its typefaces, and is not a choice.
             Some(Refusal::Typefaces)
         } else if matches!(self.kept, Kept::Unusable(_)) && !replace {
             Some(Refusal::Replaces)
@@ -254,13 +256,18 @@ pub(crate) fn apply(
         });
         service.attempts
     });
-    let write = cx.background_executor().spawn(async move {
-        let written = keep(&*store, key, &text);
-        let _ = tell.send(());
-        written
-    });
+    // On its own, so it ends even when the app goes away first (`finish_saving`).
+    let (answer, answered) = oneshot::channel();
+    let writing = Writing::begin();
+    cx.background_executor()
+        .spawn(async move {
+            let _ = answer.send(keep(&*store, key, &text));
+            drop(writing);
+            let _ = tell.send(());
+        })
+        .detach();
     cx.spawn(async move |cx| {
-        let written = write.await;
+        let written = answered.await.unwrap_or(Written::No);
         let _ = cx.update(|cx| finish(attempt, written, cx));
     })
     .detach();
@@ -270,15 +277,64 @@ pub(crate) fn apply(
 /// Whether `text` is on disk. A write can fail after it reached the disk, so what is there
 /// decides. SQLite waits five seconds at most for another writer, and nothing else is started
 /// meanwhile.
-fn keep(store: &dyn Store, key: &str, text: &str) -> bool {
-    store.write(key, text).is_ok() || matches!(store.read(key), Ok(Some(found)) if found == text)
+fn keep(store: &dyn Store, key: &str, text: &str) -> Written {
+    if store.write(key, text).is_ok() {
+        return Written::Yes;
+    }
+    match store.read(key) {
+        Ok(Some(found)) if found == text => Written::Yes,
+        Ok(_) => Written::No,
+        Err(_) => Written::Unknown,
+    }
 }
 
-fn finish(attempt: u64, written: bool, cx: &mut App) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    Yes,
+    No,
+    /// It failed, and what is on disk cannot be read either.
+    Unknown,
+}
+
+/// The saves on their way in this process.
+static WRITING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct Writing;
+
+impl Writing {
+    fn begin() -> Self {
+        *WRITING.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Self
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        *WRITING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        WRITING.1.notify_all();
+    }
+}
+
+/// Waits for a save that was on its way when the app closed, up to `limit`: GPUI itself waits for
+/// a tenth of a second, and SQLite may wait for another writer. Answers whether all of them ended.
+pub(crate) fn finish_saving(limit: Duration) -> bool {
+    let count = WRITING.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (count, _) = WRITING
+        .1
+        .wait_timeout_while(count, limit, |count| *count > 0)
+        .unwrap_or_else(|e| e.into_inner());
+    *count == 0
+}
+
+fn finish(attempt: u64, written: Written, cx: &mut App) {
     let look = cx.update_global(|service: &mut Service, _| {
         let saving = service.saving.take_if(|saving| saving.attempt == attempt)?;
-        service.outcome = Some((attempt, written));
-        written.then(|| {
+        service.outcome = Some((attempt, written == Written::Yes));
+        if written == Written::Unknown && service.offered {
+            // It is read again before anything else is written.
+            service.kept = Kept::Unread;
+        }
+        (written == Written::Yes).then(|| {
             service.kept = Kept::Saved;
             saving.look
         })

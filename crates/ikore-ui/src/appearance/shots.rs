@@ -145,8 +145,8 @@ impl AppModel {
             }
             Shot::Conflict => {
                 self.choose_draft(other(1), cx);
-                let mode = crate::theme::mode();
-                service::show_for_qa(Look::standard(mode.toggle()), cx);
+                let look = super::profiles::active();
+                service::show_for_qa(look.in_mode(look.mode.toggle()), cx);
             }
             Shot::Replace => {
                 self.choose_draft(other(2), cx);

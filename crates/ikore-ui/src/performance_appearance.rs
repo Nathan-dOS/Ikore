@@ -64,13 +64,19 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
     let updated = crate::performance_companion::apply(model, frame, cx);
     let service = cx.global::<Service>();
     let (generation, saving) = (service.generation(), service.saving().is_some());
+    let refused = matches!(service.outcome(), Some((_, false)));
     if let Some(probe) = &mut model.performance_probe {
         // The frame that finds a new look draws it; the one after knows it is on screen.
         if probe.choice_generation == Some(generation) {
             probe.choice_shown();
         }
         if probe.choice_pending() && !saving {
-            probe.choice_generation = Some(generation);
+            if refused || generation == probe.choice_from {
+                // It was not saved: the report fails for want of choices, and says so.
+                probe.choice_dropped();
+            } else {
+                probe.choice_generation = Some(generation);
+            }
         }
         if frame.is_multiple_of(PAUSE) && !probe.choice_pending() {
             let step = frame / PAUSE;
@@ -81,6 +87,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
             };
             let mode = MODES[(step % 2) as usize];
             probe.choice_generation = None;
+            probe.choice_from = generation;
             probe.choice_made();
             if service::apply(look(place, mode), generation, false, cx).is_err() {
                 probe.choice_dropped();

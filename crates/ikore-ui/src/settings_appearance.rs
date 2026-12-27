@@ -28,6 +28,15 @@ const FOCUS_RING: f32 = 2.0;
 /// Below this height the sample would not fit whole.
 const LOW_WINDOW: f32 = 750.0;
 
+/// A control that takes the keyboard when the one that had it goes away.
+#[derive(Clone, Copy)]
+enum Next {
+    /// The theme command brought the person to the editor.
+    Mode,
+    /// A note was answered, and its buttons left with it.
+    Tile,
+}
+
 pub(crate) struct AppearanceEditor {
     draft: Look,
     /// The look the draft began from, and the change of the app that brought it.
@@ -46,10 +55,10 @@ pub(crate) struct AppearanceEditor {
     failed: bool,
     /// Apply was pressed over a saved choice that cannot be used; the next press replaces it.
     replacing: bool,
-    /// The theme command brought the person here: the mode takes the focus at the next frame.
-    focus_mode: bool,
+    /// Where the keyboard goes at the next frame.
+    focus_next: Option<Next>,
     tiles: [FocusHandle; PROFILES.len()],
-    mode: FocusHandle,
+    modes: [FocusHandle; 2],
 }
 
 impl AppearanceEditor {
@@ -67,9 +76,9 @@ impl AppearanceEditor {
             waiting: None,
             failed: false,
             replacing: false,
-            focus_mode: false,
+            focus_next: None,
             tiles: std::array::from_fn(|_| cx.focus_handle()),
-            mode: cx.focus_handle().tab_stop(true),
+            modes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
 
@@ -80,6 +89,19 @@ impl AppearanceEditor {
 
     fn changed(&self) -> bool {
         self.draft != self.base
+    }
+
+    /// The tile of the draft. The v4, which stands in when a typeface is missing, has none: Tab
+    /// then stops at the first.
+    fn draft_place(&self) -> usize {
+        self.draft.place().saturating_sub(1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mode_in_focus(&self, window: &Window) -> Option<ThemeMode> {
+        [ThemeMode::Dark, ThemeMode::Light]
+            .into_iter()
+            .find(|mode| self.modes[*mode as usize].is_focused(window))
     }
 
     /// The tile of the list that has the keyboard.
@@ -117,7 +139,7 @@ impl AppModel {
             .start_over(profiles::active(), generation);
         self.appearance_editor.details = false;
         self.appearance_editor.waiting = None;
-        self.appearance_editor.focus_mode = false;
+        self.appearance_editor.focus_next = None;
     }
 
     /// Whether the theme command changes the draft instead of the app.
@@ -142,6 +164,9 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> (bool, String) {
         if self.edits_appearance(cx) {
+            if self.appearance_editor.waiting.is_some() {
+                return (false, STILL_SAVING.into());
+            }
             self.bring_mode_to_the_editor(mode, cx);
             return (true, format!("Previewing {}", mode.label()));
         }
@@ -155,7 +180,7 @@ impl AppModel {
             }
             Err(refusal) => {
                 let why = if refusal == Refusal::Saving {
-                    "The appearance is still being saved."
+                    STILL_SAVING
                 } else {
                     SAVE_FAILED
                 };
@@ -169,7 +194,7 @@ impl AppModel {
     fn bring_mode_to_the_editor(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         self.set_settings_page(SettingsPage::General, cx);
         self.choose_draft(self.appearance_editor.draft.in_mode(mode), cx);
-        self.appearance_editor.focus_mode = true;
+        self.appearance_editor.focus_next = Some(Next::Mode);
     }
 
     pub(crate) fn choose_draft(&mut self, look: Look, cx: &mut Context<Self>) {
@@ -229,6 +254,7 @@ impl AppModel {
     pub(crate) fn appearance_changed(&mut self, cx: &mut Context<Self>) {
         let service = cx.global::<Service>();
         let (look, generation, ended) = (service.look(), service.generation(), service.outcome());
+        let kept = service.kept();
         let editor = &mut self.appearance_editor;
         let mine = ended.filter(|(attempt, _)| editor.waiting == Some(*attempt));
         if let Some((_, written)) = mine {
@@ -242,7 +268,8 @@ impl AppModel {
         }
         // A draft with nothing in it follows the app, and so does one the app caught up with.
         if editor.waiting.is_none() && (!editor.changed() || editor.draft == look) {
-            let failed = editor.failed;
+            // Only a repair can fail with nothing changed: the saved choice is still unusable.
+            let failed = editor.failed && kept != Kept::Saved;
             editor.start_over(look, generation);
             editor.failed = failed;
         }
@@ -259,8 +286,11 @@ impl AppModel {
     /// The height of the window, and the focus of the mode after the theme command.
     pub(crate) fn settle_appearance(&mut self, window: &mut Window) {
         self.appearance_editor.low = window.viewport_size().height < px(LOW_WINDOW);
-        if std::mem::take(&mut self.appearance_editor.focus_mode) {
-            self.appearance_editor.mode.focus(window);
+        let editor = &mut self.appearance_editor;
+        match editor.focus_next.take() {
+            Some(Next::Mode) => editor.modes[editor.draft.mode as usize].focus(window),
+            Some(Next::Tile) => editor.tiles[editor.draft_place()].focus(window),
+            None => {}
         }
     }
 
@@ -310,6 +340,7 @@ impl AppModel {
     }
 }
 
+const STILL_SAVING: &str = "The appearance is still being saved.";
 const UNAVAILABLE: &str = "Your saved appearance is unavailable.";
 
 fn heading(title: &'static str) -> Div {
@@ -338,7 +369,7 @@ pub(crate) fn section(
         [(ThemeMode::Dark, Icon::Moon), (ThemeMode::Light, Icon::Sun)].map(|(mode, icon)| {
             let chosen = draft.mode == mode;
             segment(mode_id(mode), mode.label(), icon, chosen)
-                .when(chosen, |segment| segment.track_focus(&editor.mode))
+                .track_focus(&editor.modes[mode as usize])
                 .on_click(cx.listener(move |model, _, _, cx| {
                     let look = model.appearance_editor.draft.in_mode(mode);
                     model.choose_draft(look, cx);
@@ -488,7 +519,11 @@ fn tile(model: &AppModel, place: usize, cx: &mut Context<AppModel>) -> AnyElemen
         .id(id)
         .debug_selector(move || selector.clone())
         // Tab stops once in the list, at the chosen one, and the arrows walk it.
-        .track_focus(&editor.tiles[place].clone().tab_stop(chosen))
+        .track_focus(
+            &editor.tiles[place]
+                .clone()
+                .tab_stop(place == editor.draft_place()),
+        )
         .flex_1()
         .min_w_0()
         .h(px(if editor.low { 39.0 } else { 48.0 }))
@@ -709,16 +744,26 @@ fn foot(model: &AppModel, cx: &mut Context<AppModel>) -> Foot {
         None
     } else if stale {
         let reload = button("appearance-reload", "Reload current", cx, |model, cx| {
-            model.drop_appearance_draft(cx)
+            model.drop_appearance_draft(cx);
+            model.appearance_editor.focus_next = Some(Next::Tile);
         });
         let keep = button("appearance-keep", "Keep selection", cx, |model, cx| {
-            model.keep_appearance_draft(cx)
+            model.keep_appearance_draft(cx);
+            model.appearance_editor.focus_next = Some(Next::Tile);
         });
         Some((
             "Appearance changed in another window.",
             false,
             vec![reload, keep],
         ))
+    } else if kept == Kept::Unread {
+        let again = button("appearance-read-again", "Read again", cx, |model, cx| {
+            service::read_again(cx);
+            if cx.global::<Service>().kept() != Kept::Unread {
+                model.appearance_editor.focus_next = Some(Next::Tile);
+            }
+        });
+        Some((UNAVAILABLE, true, vec![again]))
     } else if editor.failed {
         Some((SAVE_FAILED, true, Vec::new()))
     } else if editor.replacing {
@@ -727,11 +772,6 @@ fn foot(model: &AppModel, cx: &mut Context<AppModel>) -> Foot {
             false,
             Vec::new(),
         ))
-    } else if kept == Kept::Unread {
-        let again = button("appearance-read-again", "Read again", cx, |_, cx| {
-            service::read_again(cx)
-        });
-        Some((UNAVAILABLE, true, vec![again]))
     } else if unusable {
         Some((UNAVAILABLE, false, Vec::new()))
     } else {
@@ -775,7 +815,8 @@ pub(crate) fn footer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
     } = foot(model, cx);
     let service = cx.global::<Service>();
     let (look, saving) = (service.look(), service.saving().is_some());
-    let undo = !saving && (model.appearance_editor.changed() || model.appearance_editor.failed);
+    let editor = &model.appearance_editor;
+    let undo = !saving && (editor.changed() || editor.failed || editor.replacing);
     let icon = if state == "Active" {
         Icon::CheckCircle
     } else {

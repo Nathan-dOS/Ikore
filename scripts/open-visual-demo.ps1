@@ -55,14 +55,14 @@ if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
 $offersProfiles = $Scenario -eq 'demo-4g' -or ($Scenario -like '4g-*' -and $Scenario -ne '4g-fonts')
 $lastFile = Join-Path $repositoryRoot 'target\visual-demo\last-profiles.txt'
 if ($Again) {
-    if (-not $offersProfiles) { throw '-Again is for -Scenario demo-4g.' }
+    if ($Scenario -ne 'demo-4g') { throw '-Again is for -Scenario demo-4g.' }
     if (-not (Test-Path -LiteralPath $lastFile)) { throw 'Open -Scenario demo-4g once first.' }
     $dataDir = (Get-Content -LiteralPath $lastFile -Raw).Trim()
     if (-not (Test-Path -LiteralPath $dataDir -PathType Container)) { throw "The folder $dataDir is gone." }
 } else {
     $dataDir = Join-Path $repositoryRoot ('target\visual-demo\' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
-    if ($offersProfiles) { Set-Content -LiteralPath $lastFile -Value $dataDir -Encoding utf8 }
+    if ($Scenario -eq 'demo-4g') { Set-Content -LiteralPath $lastFile -Value $dataDir -Encoding utf8 }
 }
 
 $env:IKORE_DATA_DIR = $dataDir

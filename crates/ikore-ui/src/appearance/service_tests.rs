@@ -46,7 +46,7 @@ pub(crate) struct Watched {
     memory: Mutex<HashMap<String, String>>,
     writes: AtomicUsize,
     pub(crate) faults: Mutex<Vec<Fault>>,
-    unreadable: Mutex<bool>,
+    pub(crate) unreadable: Mutex<bool>,
 }
 
 impl Watched {
@@ -317,6 +317,56 @@ fn without_a_store_or_a_typeface_nothing_is_said_to_be_saved(cx: &mut TestAppCon
     let compact = look(COMPACT, ThemeMode::Dark);
     assert_eq!(apply(cx, compact, false), Err(Refusal::Typefaces));
     assert!(apply(cx, industrial, false).is_ok());
+}
+
+/// GPUI gives a tenth of a second to what is left when the app closes; the disk may need more.
+#[test]
+fn the_app_waits_for_a_slow_disk_before_it_ends() {
+    use std::time::{Duration, Instant};
+    struct Slow(Arc<Watched>);
+    impl Store for Slow {
+        fn read(&self, key: &str) -> Result<Option<String>, String> {
+            self.0.read(key)
+        }
+        fn write(&self, key: &str, value: &str) -> Result<(), String> {
+            std::thread::sleep(Duration::from_millis(400));
+            self.0.write(key, value)
+        }
+    }
+    let store = Watched::with(&[]);
+    let slow = Arc::new(Slow(store.clone()));
+    let chosen = look(INDUSTRIAL, ThemeMode::Dark);
+    // The real executor, whose tasks go on after the app is gone.
+    gpui::Application::headless().run(move |cx| {
+        cx.set_global(Fonts {
+            missing: Vec::new(),
+        });
+        service::start(Some(slow), true, cx);
+        service::apply(chosen, 0, false, cx).unwrap();
+        cx.quit();
+    });
+    let before = Instant::now();
+    assert!(service::finish_saving(Duration::from_secs(10)));
+    assert!(before.elapsed() < Duration::from_secs(10));
+    assert_eq!(store.raw(KEY), Some(write(chosen)));
+}
+
+/// The v4 stands in when even the default has no typefaces. It is not a choice to be saved.
+#[gpui::test]
+fn the_look_that_stands_in_is_never_written_down(cx: &mut TestAppContext) {
+    let kept = write(look(COMPACT, ThemeMode::Dark));
+    let store = Watched::with(&[(KEY, &kept)]);
+    cx.update(|cx| {
+        cx.set_global(Fonts {
+            missing: vec!["Iosevka", "Space Grotesk"],
+        });
+        service::start(Some(store.clone()), true, cx);
+        let light = service::choose_mode(ThemeMode::Light, cx);
+        assert_eq!(light, Err(Refusal::Typefaces));
+        let v4 = profiles::active().in_mode(ThemeMode::Light);
+        assert_eq!(service::apply(v4, 0, true, cx), Err(Refusal::Typefaces));
+    });
+    assert_eq!((store.writes(), store.raw(KEY)), (0, Some(kept)));
 }
 
 /// T13: two windows begin from the same look. One wins, and the other hears of it.
