@@ -13,6 +13,7 @@
 //! fall back cleanly to `Execution`. When collapsed, the panel hides completely (`N211`) and the
 //! top breadcrumb line reveals the `"Show panel"` button.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, SharedString,
     Subscription, Task, Window, div, prelude::*, px,
@@ -264,8 +265,7 @@ pub(crate) fn tab_strip(
         .h(px(38.0))
         .pl(px(8.0))
         .pr(px(6.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .items_center()
         .child(text_tab(WorkPanelTab::Execution, active, cx))
@@ -298,8 +298,7 @@ pub(crate) fn tab_strip(
                 div()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .border_b_1()
-                    .border_color(theme::border())
+                    .divider(Side::Bottom)
                     .flex()
                     .flex_wrap()
                     .gap(px(5.0))
@@ -381,6 +380,7 @@ pub(crate) fn icon_tab(
         .flex_shrink_0()
         .size(px(26.0))
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .flex()
         .items_center()
         .justify_center()
@@ -425,8 +425,10 @@ fn agent_tab_button(
             .h(px(24.0))
             .px(px(7.0))
             .rounded(px(theme::RADIUS_BTN))
+            .control_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .flex()
             .items_center()
@@ -636,6 +638,7 @@ fn file_row(row: TreeRow, active: Option<&str>, cx: &mut Context<AppModel>) -> A
         .pr_1()
         .py(px(3.0))
         .rounded_md()
+        .card_corners()
         .flex()
         .items_center()
         .text_sm()
@@ -769,6 +772,7 @@ fn result_row(index: usize, matched: &SearchMatch, cx: &mut Context<AppModel>) -
         .px_2()
         .py_1()
         .rounded_md()
+        .card_corners()
         .flex()
         .flex_col()
         .gap(px(2.0))

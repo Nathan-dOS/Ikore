@@ -821,7 +821,7 @@ fn outcome(model: &AppModel) -> Option<AnyElement> {
         div()
             .debug_selector(|| "settings-host-outcome".into())
             .text_sm()
-            .text_color(color)
+            .text_color(theme::words(color))
             .child(text)
             .into_any_element(),
     )

@@ -9,6 +9,7 @@
 //!
 //! Items are grouped into Commands, Screens, Projects, Pipelines, Executions, and Agents.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
     MouseButton, SharedString, Window, div, prelude::*, px,
@@ -565,11 +566,18 @@ impl AppModel {
                         .px_2()
                         .py(px(7.0))
                         .rounded(px(9.0))
+                        .row_corners()
                         .flex()
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .when(is_selected, |row| row.bg(theme::surface_hover()))
+                        .when(is_selected, |row| {
+                            row.bg(if crate::appearance::profiles::active().is_v4() {
+                                theme::surface_hover()
+                            } else {
+                                theme::accent_soft()
+                            })
+                        })
                         .when(!is_selected, |row| {
                             row.hover(|s| {
                                 s.bg(theme::mix(
@@ -610,7 +618,15 @@ impl AppModel {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(
+                                            if is_selected
+                                                && !crate::appearance::profiles::active().is_v4()
+                                            {
+                                                theme::strong()
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            },
+                                        )
                                         .text_color(theme::text())
                                         .truncate()
                                         .child(item.title),
@@ -697,8 +713,7 @@ impl AppModel {
                                 .h(px(46.0))
                                 .pl(px(16.0))
                                 .pr_3()
-                                .border_b_1()
-                                .border_color(theme::border())
+                                .divider(Side::Bottom)
                                 .flex()
                                 .items_center()
                                 .child(icon(Icon::Search, px(15.0), theme::text_muted()))

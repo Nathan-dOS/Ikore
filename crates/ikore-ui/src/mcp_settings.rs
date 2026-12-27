@@ -2,6 +2,7 @@
 //! tools each lists and which of them the Companion may call in this project.
 //! Pipeline agents and free-form slots keep their fixed profile: no MCP.
 
+use crate::appearance::geometry::Surface;
 use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
 use ikore_core::mcp::{McpServerView, SaveMcpServerRequest};
 
@@ -428,7 +429,7 @@ fn badge(text: impl Into<SharedString>, color: gpui::Rgba) -> AnyElement {
         .border_1()
         .border_color(color)
         .text_xs()
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(text.into())
         .into_any_element()
 }
@@ -524,8 +525,10 @@ fn server_card(
         .debug_selector(move || selector.clone())
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -600,7 +603,12 @@ fn server_card(
                     .child(format!("Variables: {}", server.env_names.join(", "))),
             )
         })
-        .child(div().text_xs().text_color(state.0).child(state.1))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::words(state.0))
+                .child(state.1),
+        )
         .children(tools)
         .into_any_element()
 }
@@ -640,6 +648,7 @@ fn form_body(form: &McpForm, busy: bool, cx: &mut Context<AppModel>) -> AnyEleme
         .debug_selector(|| "mcp-form".into())
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::accent())
         .flex()

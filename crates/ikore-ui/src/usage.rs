@@ -1,3 +1,4 @@
+use crate::appearance::geometry::{Side, Surface};
 use crate::{AppModel, select_menu::Choice, settings::SettingsPage, theme};
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::usage::{UsagePeriod, UsageQuery, UsageSummary, UsageTotals, UsageTransport};
@@ -366,6 +367,7 @@ fn card(
         .px(px(13.0))
         .py(px(11.0))
         .rounded(px(9.0))
+        .row_corners()
         .bg(theme::surface_raised())
         .child(div().text_xs().text_color(theme::text_muted()).child(label))
         .child(
@@ -465,9 +467,11 @@ fn usage_chart(summary: &UsageSummary, period: UsagePeriod) -> AnyElement {
     div()
         .p_4()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex_shrink_0()
         .child(title_info(
             if period == UsagePeriod::AllTime {
@@ -651,10 +655,10 @@ fn vendor_table(summary: &UsageSummary) -> AnyElement {
             div()
                 .min_w(px(580.0))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().card_corners()
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .flex_shrink_0()
                 .child(title_info(
                     "Usage by vendor",
@@ -681,8 +685,7 @@ fn vendor_table(summary: &UsageSummary) -> AnyElement {
                     div()
                         .mt_3()
                         .pt_3()
-                        .border_t_1()
-                        .border_color(theme::border())
+                        .divider(Side::Top)
                         .flex()
                         .gap_3()
                         .items_center()
@@ -720,9 +723,11 @@ fn model_rows(models: &[ikore_core::usage::ModelUsage], id: SharedString) -> Any
                 .min_w(px(580.0))
                 .p_4()
                 .rounded_lg()
+                .card_corners()
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .flex_shrink_0()
                 .child(
                     div()
@@ -756,8 +761,7 @@ fn model_rows(models: &[ikore_core::usage::ModelUsage], id: SharedString) -> Any
                     div()
                 .mt_3()
                 .pt_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .flex()
@@ -811,10 +815,10 @@ fn executor_rows(executors: &[ikore_core::usage::ExecutorUsage], id: SharedStrin
             div()
                 .min_w(px(580.0))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().card_corners()
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .flex_shrink_0()
                 .child(title_info(
                     "Usage by specialty (composed stages)",
@@ -837,8 +841,7 @@ fn executor_rows(executors: &[ikore_core::usage::ExecutorUsage], id: SharedStrin
                     div()
                         .mt_3()
                         .pt_3()
-                        .border_t_1()
-                        .border_color(theme::border())
+                        .divider(Side::Top)
                         .child(
                             div()
                                 .flex()
@@ -883,10 +886,10 @@ fn agent_target_rows(targets: &[ikore_core::usage::AgentTargetUsage]) -> AnyElem
             div()
                 .min_w(px(640.0))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().card_corners()
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .child(title_info(
                     "Usage by agent target",
                     "usage-agent-target",
@@ -897,7 +900,7 @@ fn agent_target_rows(targets: &[ikore_core::usage::AgentTargetUsage]) -> AnyElem
                         .strip_prefix("canonical:")
                         .or_else(|| entry.target_key.strip_prefix("free_form:"))
                         .unwrap_or(&entry.target_key);
-                    div().mt_3().pt_3().border_t_1().border_color(theme::border())
+                    div().mt_3().pt_3().divider(Side::Top)
                         .child(div().flex().gap_3().items_center()
                             .child(div().flex_1().min_w_0().text_sm().child(label.to_string()))
                             .child(cell(entry.attempts.to_string(), 80.0))
@@ -922,9 +925,11 @@ fn pulsation_table(
         .debug_selector(|| "usage-pulsation-table".into())
         .p_4()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex_shrink_0()
         .child(title_info(
             "Tokens per pulsation",
@@ -945,8 +950,7 @@ fn pulsation_table(
             div()
                 .mt_3()
                 .pt_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .id(SharedString::from(format!("usage-pulsation-{id}")))

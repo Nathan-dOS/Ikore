@@ -10,6 +10,7 @@ use gpui::{
     linear_gradient, prelude::*, px,
 };
 
+use crate::appearance::geometry::{Side, Surface, sheet_radius};
 use crate::theme;
 
 /// Where the line of nodes runs, from the left edge of the sheet.
@@ -17,16 +18,18 @@ const LINE_X: f32 = 21.0;
 /// Where the words start, beside the line.
 pub(crate) const TEXT_X: f32 = 38.0;
 pub(crate) const ROW_HEIGHT: f32 = 34.0;
-const RADIUS: f32 = 14.0;
 
 /// The ground, the edge and the shadow of a sheet.
-pub(crate) fn look<E: Styled>(element: E) -> E {
+pub(crate) fn look<E: Styled + ParentElement + InteractiveElement + FluentBuilder>(
+    element: E,
+) -> E {
     let ground = theme::surface_raised();
     let lit = theme::mix(theme::text(), ground, 0.035);
     element
-        .rounded(px(RADIUS))
+        .rounded(px(sheet_radius()))
         .border_1()
         .border_color(crate::appearance::profiles::active().sheet_edge())
+        .control_edge(None)
         .bg(linear_gradient(
             180.0,
             linear_color_stop(lit, 0.0),
@@ -60,8 +63,7 @@ pub(crate) fn head(title: impl Into<SharedString>) -> Div {
         .flex()
         .items_center()
         .gap(px(4.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .flex_1()
@@ -187,7 +189,14 @@ pub(crate) fn row(
                 .left(px(6.0))
                 .right(px(6.0))
                 .rounded(px(9.0))
-                .when(lit, |ground| ground.bg(theme::surface_hover())),
+                .row_corners()
+                .when(lit, |ground| {
+                    ground.bg(if crate::appearance::profiles::active().is_v4() {
+                        theme::surface_hover()
+                    } else {
+                        theme::accent_soft()
+                    })
+                }),
         )
         .hover(|row| {
             row.bg(theme::mix(
@@ -202,20 +211,16 @@ pub(crate) fn row(
 /// Something to act on inside a sheet: no box, a hairline above, and the line that marks what
 /// is open, in the colour of what it waits for.
 pub(crate) fn entry(tone: Rgba, content: Div) -> Div {
-    content
-        .relative()
-        .border_t_1()
-        .border_color(theme::border())
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(10.0))
-                .bottom(px(10.0))
-                .w(px(2.5))
-                .rounded_r(px(2.0))
-                .bg(tone),
-        )
+    content.relative().divider(Side::Top).child(
+        div()
+            .absolute()
+            .left_0()
+            .top(px(10.0))
+            .bottom(px(10.0))
+            .w(px(2.5))
+            .rounded_r(px(2.0))
+            .bg(tone),
+    )
 }
 
 /// The last line of a sheet: the keys that work in it.
@@ -224,8 +229,7 @@ pub(crate) fn keys(pairs: &[(&'static str, &'static str)]) -> Div {
         .flex_shrink_0()
         .h(px(32.0))
         .px(px(16.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .items_center()
         .gap(px(14.0))

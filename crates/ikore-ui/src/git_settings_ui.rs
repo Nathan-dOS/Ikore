@@ -3,6 +3,7 @@
 //!
 //! All user-facing text is plain English with zero literal backticks.
 
+use crate::appearance::geometry::Surface;
 use std::collections::BTreeMap;
 
 use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*};
@@ -1110,8 +1111,10 @@ fn render_status_body(
     let grid = div()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::canvas())
         .flex()
         .flex_col()
@@ -1299,6 +1302,7 @@ fn render_preview_body(
                     .debug_selector(move || queue_entry_selector.clone())
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .border_1()
                     .border_color(if selected {
                         theme::accent()
@@ -1345,8 +1349,10 @@ fn render_preview_body(
             .debug_selector(|| "git-preview-plan".to_owned())
             .p_3()
             .rounded_md()
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::canvas())
             .flex()
             .flex_col()
@@ -1413,6 +1419,7 @@ fn render_preview_body(
                         .rounded_sm()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -2047,6 +2054,7 @@ fn render_push_pull_body(
                 .debug_selector(|| "git-validation-summary".into())
                 .p_3()
                 .rounded_md()
+                .card_corners()
                 .border_1()
                 .border_color(theme::danger())
                 .bg(theme::danger_soft())
@@ -2074,8 +2082,10 @@ fn render_fixed_rules_body() -> AnyElement {
             div()
                 .p_2()
                 .rounded_md()
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::canvas())
                 .flex()
                 .flex_col()

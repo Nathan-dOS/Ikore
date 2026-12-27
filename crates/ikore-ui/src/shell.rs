@@ -1,3 +1,4 @@
+use crate::appearance::geometry::{Side, Surface};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -808,8 +809,10 @@ impl Render for AppModel {
                                             .min_h_0()
                                             .pt(topline_height)
                                             .rounded_lg()
+                                            .card_corners()
                                             .border_1()
                                             .border_color(theme::border())
+                                            .frame()
                                             .bg(theme::surface())
                                             .overflow_hidden()
                                             .opacity(transition_opacity)
@@ -975,8 +978,7 @@ fn top_breadcrumb_line(
         .h(height)
         .pl(px(14.0))
         .pr(px(10.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(theme::surface())
         .flex()
         .items_center()
@@ -1003,6 +1005,7 @@ fn top_breadcrumb_line(
                                 .rounded_full()
                                 .border_1()
                                 .border_color(theme::border())
+                                .frame()
                                 .bg(theme::surface_raised())
                                 .text_color(theme::text_muted())
                                 .cursor_pointer()
@@ -1040,7 +1043,7 @@ fn top_breadcrumb_line(
                         .border_color(theme::mix(theme::needs(), theme::border(), 0.45))
                         .bg(theme::needs_soft())
                         .text_size(px(12.5))
-                        .text_color(theme::needs())
+                        .text_color(theme::words(theme::needs()))
                         .cursor_pointer()
                         .hover(|s| s.border_color(theme::needs()))
                         .flex()
@@ -1122,11 +1125,13 @@ fn top_breadcrumb_line(
                                 .flex_shrink_0()
                                 .py(px(2.0))
                                 .rounded_md()
+                                .control_corners()
                                 .when(readonly, |b| {
                                     b.px(px(6.0))
                                         .bg(theme::accent_soft())
                                         .border_1()
                                         .border_color(theme::border())
+                                        .frame()
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::surface_hover()))
@@ -1403,9 +1408,11 @@ fn top_breadcrumb_line(
                             .h(px(26.0))
                             .px(px(9.0))
                             .rounded(px(theme::RADIUS_BTN))
+                            .control_corners()
                             .text_size(px(12.5))
                             .border_1()
                             .border_color(theme::border())
+                            .frame()
                             .bg(theme::surface_raised())
                             .text_color(if forced_collapsed {
                                 theme::text_subtle()
@@ -2329,7 +2336,7 @@ fn status_segment(
         .items_center()
         .gap_1()
         .cursor_pointer()
-        .text_color(color)
+        .text_color(theme::words(color))
         .hover(|style| style.opacity(theme::HOVER_OPACITY))
         .on_click(
             cx.listener(move |model, _, window, cx| {

@@ -3,6 +3,7 @@
 //! plus the read-only Agent timeouts table. The modal chrome lives in `settings_modal.rs` and the
 //! row/section building blocks in `settings_ui.rs`.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::AgentTimeoutPolicy;
 use ikore_core::embedding_service::ModelPullEvent;
@@ -495,7 +496,7 @@ fn connection_test_body(
                                 div()
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(color)
+                                    .text_color(theme::words(color))
                                     .child(result.outcome.label()),
                             )
                             .child(readout(facts.join(" · ")))
@@ -999,6 +1000,7 @@ fn embedding_readiness_checklist(
             .px_2()
             .py_1()
             .rounded_md()
+            .card_corners()
             .when(first_blocking == Some(index), |step| {
                 step.bg(theme::warning_soft())
             })
@@ -1057,7 +1059,7 @@ fn embedding_readiness_checklist(
                 (theme::danger(), format!("Download failed: {error}"))
             }
         };
-        container = container.child(div().text_sm().text_color(color).child(text));
+        container = container.child(div().text_sm().text_color(theme::words(color)).child(text));
     }
     if let Some(error) = &report.error {
         container = container.child(
@@ -1226,8 +1228,7 @@ fn timeout_row(
         .flex()
         .items_center()
         .gap_2()
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .text_sm()
         .child(
             div()

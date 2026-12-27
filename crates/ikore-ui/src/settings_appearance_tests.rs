@@ -751,3 +751,208 @@ fn the_question_before_closing_is_over_the_palette(cx: &mut TestAppContext) {
     click(visual, "safety:Back");
     assert!(!model.read_with(visual, |model, _| model.asks_before_closing()));
 }
+
+/// Hit the outer pixel of each tile and the gap in between, after Apply and in both directions.
+#[gpui::test]
+fn appearance_shell_keeps_the_clicks_and_columns_across_profiles(cx: &mut TestAppContext) {
+    let _guard = crate::theme::ThemeTestGuard::new();
+    let (model, _, visual) = editor(cx, &[]);
+    let positions = |v: &mut VisualTestContext| {
+        [
+            "settings-modal",
+            "settings-content-scroll",
+            "appearance-foot",
+            TILES[0],
+            TILES[1],
+            TILES[5],
+        ]
+        .map(|name| v.debug_bounds(name).unwrap())
+    };
+    let original = positions(visual);
+    for place in [5, 1, 2, 4, 3, 0] {
+        click(visual, TILES[place]);
+        click(visual, "appearance-apply");
+        assert_eq!(profiles::active().profile.id(), PROFILES[place].id());
+        assert_eq!(positions(visual), original);
+        let [_, _, _, first, second, _] = original;
+        let gap = (second.left() + first.right()) * 0.5;
+        for (x, expected) in [
+            (first.right() - px(0.5), 0),
+            (gap, 0),
+            (second.left() + px(0.5), 1),
+        ] {
+            visual.simulate_click(gpui::point(x, first.center().y), Modifiers::default());
+            visual.run_until_parked();
+            assert_eq!(draft(&model, visual).profile.id(), PROFILES[expected].id());
+        }
+    }
+}
+
+/// T14 exercises the shell command over a live, offline workspace. Read the
+/// conversations, editor, log query and terminal history after the repaint.
+#[gpui::test]
+fn appearance_shell_keeps_streams_filters_and_an_unsaved_selection(cx: &mut TestAppContext) {
+    use crate::companion_demo::{FIRST, SECOND, THIRD};
+    let _guard = crate::theme::ThemeTestGuard::new();
+    let (model, store, visual) = window(cx, &[], true);
+    visual.simulate_resize(size(px(1440.0), px(900.0)));
+    let input = model.update(visual, |model, cx| {
+        crate::performance_logs::apply(model, 0, cx);
+        model.logs_v4.filters.query = "cargo test".into();
+        model.filters_changed(cx);
+        crate::performance_pipelines_v4::apply(model, 0, cx);
+        crate::performance_pipelines_v4::apply(model, 25, cx);
+        model.pipelines_v4.selected_node = Some(("bench-pipeline-01".into(), "step-2".into()));
+        crate::performance_agent_dock::apply(model, 0, cx);
+        assert_eq!(crate::performance_companion::apply(model, 0, cx), 3);
+        let input = model.ensure_chat_composer(THIRD, cx);
+        input.update(cx, |field, cx| {
+            field.set_value("Check re\u{301}sume\u{301} 🦀 before saving", cx);
+            field.set_selection_utf8(6..("Check re\u{301}sume\u{301} 🦀".len()), cx);
+        });
+        input
+    });
+    visual.run_until_parked();
+    let before = model.read_with(visual, |model, _| {
+        assert_eq!(model.companion.conversations.len(), 118);
+        assert_eq!(model.companion_dock.visible_windows(1440.0).len(), 2);
+        model.companion.list.scroll_to(gpui::ListOffset {
+            item_ix: 17,
+            offset_in_item: px(3.),
+        });
+        (
+            model.pipelines_v4.zoom.clone(),
+            model.companion_dock.second_frame,
+        )
+    });
+    assert!(matches!(
+        before.0,
+        crate::pipelines_v4::PipelinesZoom::InsidePipeline { .. }
+    ));
+    assert!(before.1.is_some());
+    open_general(&model, visual);
+    let anchor = model.read_with(visual, |model, _| model.companion.list.logical_scroll_top());
+    assert!(anchor.item_ix > 0);
+    for (n, place) in [5, 1, 3, 2, 4, 0].into_iter().enumerate() {
+        let frame = n as u64 + 1;
+        click(visual, TILES[place]);
+        model.update(visual, |model, cx| {
+            assert_eq!(crate::performance_companion::apply(model, frame, cx), 3);
+            assert_eq!(crate::performance_agent_dock::apply(model, frame, cx), 3);
+        });
+        click(visual, "appearance-apply");
+        assert_eq!(store.writes(), n + 1);
+        assert_eq!(profiles::active().profile.id(), PROFILES[place].id());
+        model.read_with(visual, |model, cx| {
+            assert_eq!(model.logs_v4.filters.query, "cargo test");
+            assert_eq!(model.pipelines_v4.zoom, before.0);
+            assert_eq!(
+                model.pipelines_v4.selected_node,
+                Some(("bench-pipeline-01".into(), "step-2".into()))
+            );
+            assert_eq!(model.companion_dock.second_frame, before.1);
+            assert_eq!(model.companion_dock.visible_windows(1440.0).len(), 2);
+            let top = model.companion.list.logical_scroll_top();
+            assert_eq!(
+                (top.item_ix, top.offset_in_item),
+                (anchor.item_ix, anchor.offset_in_item)
+            );
+            let composer = model.chat_composer_for(THIRD).unwrap();
+            assert_eq!(composer.entity_id(), input.entity_id());
+            assert_eq!(
+                composer.read(cx).value(),
+                "Check re\u{301}sume\u{301} 🦀 before saving"
+            );
+            assert_eq!(
+                composer.read(cx).selected_snippet(),
+                "re\u{301}sume\u{301} 🦀"
+            );
+            for id in [FIRST, SECOND, THIRD] {
+                let reply = model.chat.read(cx).messages_by_conversation[id]
+                    .last()
+                    .unwrap();
+                assert_eq!(reply.generation_id, Some(format!("benchmark-{id}")));
+                assert!(reply.content.ends_with(&format!(" update {frame}")));
+            }
+            for name in ["backend_agent", "test_agent", "task_specifier"] {
+                let run = format!("benchmark-run-{name}");
+                let agents = model.agents.read(cx);
+                assert_eq!(agents.events_by_run[&run].len(), n + 2);
+                assert!(agents.live.get(&run).is_some());
+            }
+        });
+    }
+}
+
+/// Width and height are those of the client. The key actions must never
+/// scroll with the details, even when the window is at its minimum.
+#[gpui::test]
+fn appearance_shell_keeps_the_footer_in_all_432_preview_states(cx: &mut TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let _motion = crate::motion::MotionTestGuard::new();
+    let (model, _, visual) = editor(cx, &[]);
+    let mut seen = 0;
+    for reduced in [false, true] {
+        crate::motion::set_qa_motion_override(Some(reduced));
+        for (width, height) in [(960., 640.), (1280., 800.), (1440., 900.)] {
+            visual.simulate_resize(size(px(width), px(height)));
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                for place in 0..PROFILES.len() {
+                    let look = look(place, mode);
+                    visual.update(|_, cx| service::show_for_qa(look, cx));
+                    for scene in Scene::ALL {
+                        model.update(visual, |model, cx| {
+                            model.choose_draft(look, cx);
+                            model.show_appearance_scene(scene, cx);
+                        });
+                        for details in [false, true] {
+                            visual.run_until_parked();
+                            let modal = visual.debug_bounds("settings-modal").unwrap();
+                            let page = visual.debug_bounds("settings-content-scroll").unwrap();
+                            let footer = visual.debug_bounds("appearance-foot").unwrap();
+                            assert!(page.bottom() <= footer.top() + px(0.5));
+                            assert!(footer.bottom() <= modal.bottom() + px(0.5));
+                            let mut end = footer.left();
+                            for id in [
+                                "appearance-restore",
+                                "appearance-cancel",
+                                "appearance-apply",
+                            ] {
+                                let bounds = visual.debug_bounds(id).unwrap();
+                                assert!(bounds.left() >= end && bounds.right() <= footer.right());
+                                assert!(
+                                    bounds.top() >= footer.top()
+                                        && bounds.bottom() <= footer.bottom()
+                                );
+                                end = bounds.right();
+                            }
+                            for id in [
+                                "appearance-sample",
+                                "appearance-sample-card",
+                                "appearance-sample-next",
+                                TILES[0],
+                                TILES[5],
+                            ] {
+                                let bounds = visual.debug_bounds(id).unwrap();
+                                assert!(
+                                    bounds.left() >= page.left() && bounds.right() <= page.right(),
+                                    "{id} outside page"
+                                );
+                            }
+                            if details {
+                                let bounds =
+                                    visual.debug_bounds("appearance-details-list").unwrap();
+                                assert!(
+                                    bounds.left() >= page.left() && bounds.right() <= page.right()
+                                );
+                            }
+                            seen += 1;
+                            model.update(visual, |model, cx| model.toggle_appearance_details(cx));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 432);
+}

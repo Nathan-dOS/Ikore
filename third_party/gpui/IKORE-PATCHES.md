@@ -226,11 +226,54 @@ Execution and remaining qualification are recorded in
 validation record. The private tests must run explicitly; workspace tests do
 not execute a dependency's test module.
 
+## HVC-GPUI-011 — Linux/FreeBSD D-Bus advisory fix (`RUSTSEC-2026-0724`)
+
+Files: `Cargo.toml`, `src/platform/linux/platform.rs` and `src/app.rs`
+(plus root `Cargo.lock`).
+
+Explicitly authorized by Nathan on 2026-12-27 for PR #127 to resolve
+`RUSTSEC-2026-0724` (`zbus >= 6.9.0`) while keeping RustSec auditing active
+with zero ignores. Allocated as `HVC-GPUI-011` because `HVC-GPUI-010` was
+already assigned on 2026-11-09 to the test-only DPI and layout-node
+observation patch (originally cited as `HVC-GPUI-010` in the authorization
+request).
+
+- `Cargo.toml`: bumped Linux/FreeBSD portal and keyring dependencies
+  `oo7` (`0.5.0 -> 0.7.3`) and `ashpd` (`0.11 -> 0.14.3`,
+  `features = ["async-io", "file_chooser", "open_uri", "settings"]`,
+  `default-features = false`) so `zbus` resolves to `6.9.0`. Because
+  `zbus 6.9.0` pulls `zruntime 0.2.5` and `zocket 0.2.2`, which require
+  `libc >= 0.2.191`, and `libc >= 0.2.190` removed `ENOATTR` on Linux
+  (breaking `xattr 0.2.3` transitively pulled by `gpui_http_client 0.2.2`
+  via `zed-async-tar 0.5.0-zed`), `http_client` (`gpui_http_client`) was
+  bumped from `0.2.2` to `0.3.0` (official crates.io release, Apache-2.0,
+  removing `zed-async-tar` and `xattr`).
+- `src/platform/linux/platform.rs`: adapted the three `ashpd 0.14.3` URI
+  call sites (`ashpd::Uri::parse` in `open_uri_internal`; converting
+  `ashpd::Uri` via `http_client::Url::parse(uri.as_str())` before
+  `to_file_path()` in `prompt_for_paths` and `prompt_for_new_path`).
+- `src/app.rs`: removed the obsolete `HttpClient::type_name` method from
+  `NullHttpClient` removed in `gpui_http_client 0.3.0`.
+- `Cargo.lock`: resolved `zbus 6.9.0`, `libc 0.2.191`, `bitflags 2.13.2`,
+  and `gpui_http_client 0.3.0` while preserving `rustix 1.1.4` and adding
+  zero extra `windows-sys` crates to the Windows dependency graph (27
+  unused transitive crates removed from Windows).
+
+Validation: `cargo-audit v0.23.0` passed with 0 vulnerabilities against
+RustSec DB `a2b2d223` (no ignores); WSL Ubuntu Linux `cargo check --locked`
+passed with zero errors or warnings in `gpui` across `-p gpui --lib`,
+`-p ikore-ui --all-targets`, `-p ikore-app --bins`, and headless crates;
+`scripts/audit-supply-chain.ps1` passed on Windows (553 packages, 0 denied
+or missing); `scripts/test-tier.ps1 -Tier full` passed (`4,723/4,723` tests,
+`34` skipped, `2` external flaky tests repeated `2/2` in `strict` mode,
+`7/7` doctests). See [`quality/stage7-report.md`](../../quality/stage7-report.md)
+and [`quality/f28-4g-reading-validation-2026-12-27.md`](../../quality/f28-4g-reading-validation-2026-12-27.md).
+
 ## Integridade
 
 - Versão-base: `gpui` 0.2.2.
 - Fonte-base: crates.io.
-- Functional patches are maintained in `src/platform/windows/directx_devices.rs` (HVC-GPUI-001), `src/platform/windows/window.rs` (HVC-GPUI-002) and `src/elements/text.rs` (HVC-GPUI-004, HVC-GPUI-006, HVC-GPUI-007), plus `src/window.rs` and `src/elements/div.rs` (HVC-GPUI-005) and `src/text_system/line.rs` (HVC-GPUI-008, HVC-GPUI-009).
+- Functional patches are maintained in `src/platform/windows/directx_devices.rs` (HVC-GPUI-001), `src/platform/windows/window.rs` (HVC-GPUI-002), `src/elements/text.rs` (HVC-GPUI-004, HVC-GPUI-006, HVC-GPUI-007), `src/window.rs` and `src/elements/div.rs` (HVC-GPUI-005), `src/text_system/line.rs` (HVC-GPUI-008, HVC-GPUI-009), `src/platform/test/window.rs`, `src/app/test_context.rs`, `src/taffy.rs` and `src/window.rs` (HVC-GPUI-010, test-only), and `Cargo.toml`, `src/platform/linux/platform.rs` and `src/app.rs` (HVC-GPUI-011, RustSec `RUSTSEC-2026-0724`).
 - Ajuste adicional em `src/taffy.rs` explicita literais `f32` exigidos pelo
   Rust 1.98; ele não altera comportamento nem desempenho.
 - Mudanças futuras devem receber um identificador `HVC-GPUI-NNN` e registrar

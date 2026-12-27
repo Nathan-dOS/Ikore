@@ -7,9 +7,6 @@ use gpui::{Hsla, Styled, div, prelude::*, px};
 /// size and the place to click stay where they are. The layer has the very edges of the element:
 /// one that began inside the border would leave a gap where the scale of the screen rounds them
 /// apart. GPUI has no inner shadow.
-///
-/// The element becomes `relative`, so one that is `absolute` goes inside another. The layer covers
-/// the border: a colour that changes with the pointer or the focus has to be asked for here.
 pub(crate) fn outline<E: Styled + ParentElement>(
     element: E,
     color: impl Into<Hsla>,
@@ -21,18 +18,142 @@ pub(crate) fn outline<E: Styled + ParentElement>(
     if width <= 1.0 {
         return element;
     }
-    element.relative().child(
-        div()
-            .debug_selector(|| "outline".into())
-            .absolute()
-            .top(px(-1.0))
-            .bottom(px(-1.0))
-            .left(px(-1.0))
-            .right(px(-1.0))
-            .rounded(px(radius))
-            .border(px(width))
-            .border_color(color),
-    )
+    element.child(layer(color, width).rounded(px(radius)))
+}
+
+/// Profiled surfaces keep the original rounding in the normal build. In the
+/// demonstration the radius follows the purpose of the surface, not its size.
+pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
+    fn control_corners(self) -> Self {
+        let look = super::profiles::active();
+        self.when(!look.is_v4(), |s| {
+            s.rounded(px(look.profile.shape.control_radius))
+        })
+    }
+
+    fn card_corners(self) -> Self {
+        let look = super::profiles::active();
+        self.when(!look.is_v4(), |s| {
+            s.rounded(px(look.profile.shape.card_radius))
+        })
+    }
+
+    fn row_corners(self) -> Self {
+        let look = super::profiles::active();
+        let shape = look.profile.shape;
+        self.when(!look.is_v4(), |s| {
+            s.rounded(px(
+                ((shape.control_radius + shape.card_radius) * 0.5).round()
+            ))
+        })
+    }
+
+    /// The usual insets leave one pixel to the border. A button with room
+    /// inside it can pay for a thicker border or keyboard focus from those
+    /// insets. At a fixed height, centring takes care of the vertical axis.
+    fn button_space(mut self, horizontal: f32, vertical: f32) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        let look = super::profiles::active();
+        if look.is_v4() {
+            return self.px(px(horizontal)).py(px(vertical));
+        }
+        let primary = self.style().border_color == Some(crate::theme::accent().into());
+        let focus = if primary {
+            crate::theme::on_accent()
+        } else {
+            crate::theme::accent()
+        };
+        let width = look.profile.shape.outline;
+        self.border(px(width))
+            .px(px(horizontal + 1.0 - width))
+            .py(px((vertical + 1.0 - width).max(0.0)))
+            .focus_visible(|s| {
+                s.border_2()
+                    .border_color(focus)
+                    .px(px(horizontal - 1.0))
+                    .py(px((vertical - 1.0).max(0.0)))
+            })
+    }
+
+    /// A card, track or frame. Its border already takes one pixel.
+    fn frame(self) -> Self {
+        self.inner_edge(super::profiles::active().profile.shape.divider, None)
+    }
+
+    /// The border of a control, including its hover colour on the inner pixel.
+    fn control_edge(self, hover: Option<gpui::Rgba>) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        let width = super::profiles::active().profile.shape.outline;
+        self.when(width > 1.0 && hover.is_some(), |s| s.group(EDGE_GROUP))
+            .inner_edge(width, hover)
+    }
+
+    fn inner_edge(mut self, width: f32, hover: Option<gpui::Rgba>) -> Self {
+        if width <= 1.0 {
+            return self;
+        }
+        let Some(color) = self.style().border_color else {
+            return self;
+        };
+        let mut edge = layer(color, width).when_some(hover, |edge, ink| {
+            edge.group_hover(EDGE_GROUP, |s| s.border_color(ink))
+        });
+        edge.style().corner_radii = self.style().corner_radii.clone();
+        self.child(edge)
+    }
+
+    /// One owner at a panel join. The second pixel is on the inside and
+    /// cannot take space from the column or become a pointer target.
+    fn divider(self, side: Side) -> Self {
+        let ink = crate::theme::border();
+        let width = super::profiles::active().profile.shape.divider;
+        let area = match side {
+            Side::Top => self.border_t_1(),
+            Side::Bottom => self.border_b_1(),
+            Side::Right => self.border_r_1(),
+        }
+        .border_color(ink);
+        area.when(width > 1.0, |area| {
+            let line = div().absolute().bg(ink);
+            let more = px(width - 1.0);
+            area.child(match side {
+                Side::Top => line.top_0().left_0().right_0().h(more),
+                Side::Bottom => line.bottom_0().left_0().right_0().h(more),
+                Side::Right => line.right_0().top_0().bottom_0().w(more),
+            })
+        })
+    }
+}
+
+impl<E: Styled + ParentElement + FluentBuilder> Surface for E {}
+
+const EDGE_GROUP: &str = "appearance-control-edge";
+
+#[derive(Clone, Copy)]
+pub(crate) enum Side {
+    Top,
+    Bottom,
+    Right,
+}
+
+fn layer(color: Hsla, width: f32) -> gpui::Div {
+    div()
+        .debug_selector(|| "outline".into())
+        .absolute()
+        .top(px(-1.0))
+        .bottom(px(-1.0))
+        .left(px(-1.0))
+        .right(px(-1.0))
+        .border(px(width))
+        .border_color(color)
+}
+
+pub(crate) fn sheet_radius() -> f32 {
+    super::profiles::active().profile.shape.card_radius + 4.0
 }
 
 #[cfg(test)]
