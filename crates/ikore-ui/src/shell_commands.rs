@@ -11,7 +11,6 @@ use gpui::{Context, Window};
 use ikore_contracts::app_commands::AppCommandV1;
 
 use crate::app_model::{AppModel, AppView};
-use crate::appearance::service::{self, Refusal};
 use crate::motion;
 use crate::settings::SettingsPage;
 use crate::theme::ThemeMode;
@@ -381,7 +380,7 @@ impl AppModel {
                 self.close_command_palette(true, window, cx);
                 (true, "Closed command palette".into())
             }
-            UiCommand::ToggleTheme => self.choose_theme_mode(crate::theme::mode().toggle(), cx),
+            UiCommand::ToggleTheme => self.choose_theme_mode(self.mode_in_sight(cx).toggle(), cx),
             UiCommand::SetTheme(mode) => self.choose_theme_mode(mode, cx),
             UiCommand::SetReducedMotion(enabled) => {
                 self.set_app_reduced_motion(enabled, cx);
@@ -523,7 +522,7 @@ impl AppModel {
                 self.back_to_home(cx);
                 (true, "Returned to Home".into())
             }
-            UiCommand::ToggleTheme => self.choose_theme_mode(crate::theme::mode().toggle(), cx),
+            UiCommand::ToggleTheme => self.choose_theme_mode(self.mode_in_sight(cx).toggle(), cx),
             UiCommand::SetTheme(mode) => self.choose_theme_mode(mode, cx),
             UiCommand::SetReducedMotion(enabled) => {
                 self.set_app_reduced_motion(enabled, cx);
@@ -678,35 +677,6 @@ impl AppModel {
             }
         }
         self.select_view(target, cx);
-    }
-
-    /// The theme commands: the mode of the look in use changes as soon as it is saved.
-    fn choose_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) -> (bool, String) {
-        match service::choose_mode(mode, cx) {
-            Ok(()) | Err(Refusal::Same) => (true, format!("Theme set to {}", mode.label())),
-            Err(refusal) => {
-                let why = match refusal {
-                    Refusal::Saving => "The appearance is still being saved.",
-                    Refusal::Unread | Refusal::Replaces => "Your saved appearance is unavailable.",
-                    _ => SAVE_FAILED,
-                };
-                self.set_status_message(why);
-                cx.notify();
-                (false, why.into())
-            }
-        }
-    }
-
-    /// The look in use, or what is known of the saved one, changed.
-    pub(crate) fn appearance_changed(&mut self, cx: &mut Context<Self>) {
-        let ended = cx.global::<service::Service>().outcome();
-        if ended != self.appearance_seen {
-            self.appearance_seen = ended;
-            if matches!(ended, Some((_, false))) {
-                self.set_status_message(SAVE_FAILED);
-            }
-        }
-        cx.notify();
     }
 
     /// Updates app-level reduced motion preference and persists `ui.reduced_motion`.

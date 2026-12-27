@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 use gpui::Rgba;
 use ikore_core::terminals::CliBackend;
 
-use crate::theme;
+use crate::appearance::profiles::{Look, PROFILES};
+use crate::theme::{self, ThemeMode};
 
 /// Below this much left, the quota is low. Exactly this much is not.
 pub(crate) const LOW_PERCENT: f64 = 30.0;
@@ -53,15 +54,15 @@ const GEMINI: [(f32, u32); 4] = [
     (100.0, 0xb877da),
 ];
 
-/// The provider's colour at `at`, from 0 to 100 along the bar.
-pub(crate) fn ink(backend: CliBackend, at: f32) -> Rgba {
-    let light = !theme::is_dark();
+/// The provider's colour at `at`, from 0 to 100 along the bar, over the canvas of `look`.
+pub(crate) fn ink(look: Look, backend: CliBackend, at: f32) -> Rgba {
+    let light = look.mode == ThemeMode::Light;
     let one = |dark: u32, bright: u32| gpui::rgb(if light { bright } else { dark });
     match backend {
         CliBackend::Claude => one(0xe07f5c, 0xc4582f),
         CliBackend::Antigravity | CliBackend::Gemini => {
             let slice = (at / 100.0 * SLICES as f32).round() as usize;
-            table(backend, light)[slice.min(SLICES)]
+            table(look, backend)[slice.min(SLICES)]
         }
         _ => one(0xe6ebf1, 0x18202a),
     }
@@ -69,19 +70,23 @@ pub(crate) fn ink(backend: CliBackend, at: f32) -> Rgba {
 
 type Table = [Rgba; SLICES + 1];
 
-/// The spectrum is worked out once for each theme.
-fn table(backend: CliBackend, light: bool) -> &'static Table {
-    static TABLES: [OnceLock<Table>; 4] = [const { OnceLock::new() }; 4];
+/// The spectrum is worked out once for each look: the grounds of two profiles are not the same.
+fn table(look: Look, backend: CliBackend) -> &'static Table {
+    const LOOKS: usize = PROFILES.len() + 1;
+    static TABLES: [[OnceLock<Table>; 4]; LOOKS] =
+        [const { [const { OnceLock::new() }; 4] }; LOOKS];
+    let light = look.mode == ThemeMode::Light;
+    let ground = gpui::rgb(look.palette().canvas);
     let stops: &[(f32, u32)] = if backend == CliBackend::Gemini {
         &GEMINI
     } else {
         &ANTIGRAVITY
     };
     let index = usize::from(backend == CliBackend::Gemini) * 2 + usize::from(light);
-    TABLES[index].get_or_init(|| {
+    TABLES[look.place()][index].get_or_init(|| {
         std::array::from_fn(|slice| {
             let color = between(stops, slice as f32 * 100.0 / SLICES as f32);
-            if light { firm(color) } else { color }
+            if light { firm(color, ground) } else { color }
         })
     })
 }
@@ -99,8 +104,7 @@ fn between(stops: &[(f32, u32)], at: f32) -> Rgba {
 
 /// On the light theme each colour gets only as dark as it needs to stand out from the ground,
 /// moving away from grey so it stays the same colour.
-fn firm(color: Rgba) -> Rgba {
-    let ground = theme::canvas();
+fn firm(color: Rgba, ground: Rgba) -> Rgba {
     let (mut out, mut part) = (color, 1.0_f32);
     while part > 0.4 && contrast(theme::mix(out, ground, INNER_LIGHT), ground) < 3.15 {
         part -= 0.03;
@@ -123,11 +127,10 @@ const INNER_LIGHT: f32 = 0.88;
 pub(super) const TRACK: f32 = 0.2;
 
 /// The inner ring is a little calmer than the outer one.
-pub(super) fn inner_tone() -> f32 {
-    if theme::is_dark() {
-        INNER_DARK
-    } else {
-        INNER_LIGHT
+pub(super) fn inner_tone(mode: ThemeMode) -> f32 {
+    match mode {
+        ThemeMode::Dark => INNER_DARK,
+        ThemeMode::Light => INNER_LIGHT,
     }
 }
 

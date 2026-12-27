@@ -127,6 +127,7 @@ impl AppModel {
             self.settings_modal
                 .search
                 .update(cx, |input, cx| input.clear(cx));
+            self.begin_appearance_draft(cx);
         }
         if self.settings.read(cx).page == SettingsPage::Git {
             self.refresh_git_settings(cx);
@@ -354,7 +355,8 @@ impl AppModel {
         if value == self.settings_modal.query {
             return;
         }
-        self.settings_modal.results = crate::settings_search::search(&value);
+        let profiles = crate::settings_appearance::offered(cx);
+        self.settings_modal.results = crate::settings_search::search(&value, profiles);
         self.settings_modal.query = value;
         cx.notify();
     }
@@ -397,6 +399,10 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The palette lies over Settings: its field keeps the keyboard.
+        if self.settings_modal.open && self.command_palette.open {
+            return;
+        }
         let trap = self
             .settings_modal
             .open
@@ -415,6 +421,11 @@ impl AppModel {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_modal_scroll(&self) -> &ScrollHandle {
+        &self.settings_modal.scroll
     }
 
     /// Whether keyboard focus is somewhere inside the Settings modal.
@@ -447,6 +458,9 @@ impl AppModel {
                 .focus_handle(cx)
                 .focus(window);
         }
+        self.settle_appearance(window);
+        let scroll = self.settings_modal.scroll.clone();
+        self.reveal_appearance_details(&scroll, window, cx);
         let panel_size = modal_size(window.viewport_size());
         let (page, status_line) = {
             let settings = self.settings.read(cx);
@@ -460,8 +474,11 @@ impl AppModel {
                 .iter()
                 .position(|(title, _)| *title == anchor)
         {
-            // Child 0 of the scroll container is the title block.
-            self.settings_modal.scroll.scroll_to_top_of_item(index + 1);
+            // Child 0 of the scroll container is the title block, unless it stays in sight.
+            let first = usize::from(content.footer.is_none());
+            self.settings_modal
+                .scroll
+                .scroll_to_top_of_item(index + first);
         }
         // The list of every page is there: a search lists other rows.
         if self.settings_modal.results.is_none() && self.settings_modal.nav_reveal > 0 {
@@ -766,6 +783,7 @@ fn content_pane(
         meta,
         actions,
         sections,
+        footer,
     } = content;
     let title_block = div()
         .w_full()
@@ -820,6 +838,19 @@ fn content_pane(
                         .children(actions),
                 ),
         );
+    // A page with a foot keeps its title in sight too, so what scrolls never goes under the
+    // button that closes.
+    let (above, title_block) = if footer.is_some() {
+        let above = div()
+            .flex_shrink_0()
+            .px(px(28.0))
+            .pt(px(17.0))
+            .pb(px(12.0))
+            .child(title_block);
+        (Some(above), None)
+    } else {
+        (None, Some(title_block))
+    };
     div()
         .relative()
         .flex_1()
@@ -827,6 +858,7 @@ fn content_pane(
         .h_full()
         .flex()
         .flex_col()
+        .children(above)
         .child(
             div()
                 .id("settings-content-scroll")
@@ -836,12 +868,12 @@ fn content_pane(
                 .min_h_0()
                 .overflow_y_scroll()
                 .px(px(28.0))
-                .pt(px(17.0))
+                .pt(px(if title_block.is_some() { 17.0 } else { 6.0 }))
                 .pb(px(30.0))
                 .flex()
                 .flex_col()
                 .gap(px(22.0))
-                .child(title_block)
+                .children(title_block)
                 .children(
                     sections
                         .into_iter()
@@ -857,6 +889,7 @@ fn content_pane(
                         }),
                 ),
         )
+        .children(footer)
         .when_some(status_line, |pane, (tone, text)| {
             let (color, glyph) = match tone {
                 StatusTone::Working => (

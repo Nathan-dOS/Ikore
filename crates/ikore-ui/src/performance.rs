@@ -51,6 +51,10 @@ enum BenchmarkScenario {
     NotesScale,
     /// The rail and the quota rings under a pointer that never rests (`4F`).
     RailLive,
+    /// Profiles tried one after the other in Settings (`4G`), and saved and shown over the
+    /// Companion at scale.
+    AppearancePreview,
+    AppearanceApply,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -72,6 +76,8 @@ impl BenchmarkScenario {
             "workspace-scale" => Some(Self::WorkspaceScale),
             "notes-scale" => Some(Self::NotesScale),
             "rail-live" => Some(Self::RailLive),
+            "appearance-preview" => Some(Self::AppearancePreview),
+            "appearance-apply" => Some(Self::AppearanceApply),
             _ => None,
         }
     }
@@ -94,6 +100,8 @@ impl BenchmarkScenario {
             Self::WorkspaceScale => "workspace-scale",
             Self::NotesScale => "notes-scale",
             Self::RailLive => "rail-live",
+            Self::AppearancePreview => "appearance-preview",
+            Self::AppearanceApply => "appearance-apply",
         }
     }
 
@@ -116,6 +124,8 @@ impl BenchmarkScenario {
                 | Self::WorkspaceScale
                 | Self::NotesScale
                 | Self::RailLive
+                | Self::AppearancePreview
+                | Self::AppearanceApply
         )
     }
 }
@@ -141,6 +151,13 @@ pub(crate) struct FrameLatencyProbe {
     asked_before: (u64, u64),
     /// The core of the app, put aside by a scenario it would answer with real data.
     core: Option<std::sync::Arc<ikore_core::AppCore>>,
+    /// When a profile was chosen, and how long each choice took to be on screen (`4G`).
+    choice_since: Option<Instant>,
+    choices_ms: Vec<f64>,
+    /// The change of the app that brought the choice being measured.
+    pub(crate) choice_generation: Option<u64>,
+    /// The one there was before it.
+    pub(crate) choice_from: u64,
 }
 
 impl FrameLatencyProbe {
@@ -175,6 +192,10 @@ impl FrameLatencyProbe {
             fixture_updates: 0,
             asked_before: (0, 0),
             core: None,
+            choice_since: None,
+            choices_ms: Vec::new(),
+            choice_generation: None,
+            choice_from: 0,
         })
     }
 
@@ -209,6 +230,7 @@ impl FrameLatencyProbe {
         let (icon_frames, ring_frames) = frames_asked();
         let p95_ms = percentile(&self.frame_intervals_ms, 0.95);
         let p99_ms = percentile(&self.frame_intervals_ms, 0.99);
+        let choices = self.choices();
         let fixture_ready = !self.scenario.streams()
             || (self.fixture_frames > self.warmup_samples as u64
                 && self.fixture_updates == self.fixture_frames * 3);
@@ -237,7 +259,8 @@ impl FrameLatencyProbe {
                 "p50Ms": percentile(&self.frame_intervals_ms, 0.5),
                 // The P95 is judged against the idle app by `benchmark-ui-latency.ps1`.
                 "thresholds": { "p99Ms": 16.67 },
-                "passed": fixture_ready && p99_ms <= 16.67,
+                "passed": fixture_ready && p99_ms <= 16.67 && choices["passed"] != json!(false),
+                "choices": choices,
                 "rawMs": self.frame_intervals_ms,
             }),
         );
@@ -297,6 +320,63 @@ impl FrameLatencyProbe {
     /// The workload drives the rail and the rings (`4F`).
     pub(crate) fn drives_rail(&self) -> bool {
         self.scenario == BenchmarkScenario::RailLive
+    }
+
+    /// The workload tries the profiles in Settings (`4G`).
+    pub(crate) fn drives_preview(&self) -> bool {
+        self.scenario == BenchmarkScenario::AppearancePreview
+    }
+
+    /// The workload saves and shows the profiles (`4G`).
+    pub(crate) fn drives_apply(&self) -> bool {
+        self.scenario == BenchmarkScenario::AppearanceApply
+    }
+
+    pub(crate) fn choice_made(&mut self) {
+        self.choice_since = Some(Instant::now());
+    }
+
+    pub(crate) fn choice_pending(&self) -> bool {
+        self.choice_since.is_some()
+    }
+
+    /// Nothing came of it: it is not a measure.
+    pub(crate) fn choice_dropped(&mut self) {
+        self.choice_since = None;
+    }
+
+    pub(crate) fn choice_shown(&mut self) {
+        if let Some(since) = self.choice_since.take() {
+            self.choices_ms
+                .push(since.elapsed().as_secs_f64() * 1_000.0);
+        }
+    }
+
+    /// From a choice to the frame after the one that drew it. The first is apart: its letters
+    /// are measured for the first time. The limits are those of `P11`.
+    fn choices(&self) -> serde_json::Value {
+        let limit = match self.scenario {
+            BenchmarkScenario::AppearancePreview => 100.0,
+            BenchmarkScenario::AppearanceApply => 250.0,
+            _ => return serde_json::Value::Null,
+        };
+        let (first, warm) = match self.choices_ms.split_first() {
+            Some((first, warm)) => (Some(*first), warm),
+            None => (None, &[][..]),
+        };
+        let mut sorted = warm.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let p95 = percentile(&sorted, 0.95);
+        json!({
+            "count": sorted.len(),
+            "firstMs": first,
+            "p50Ms": percentile(&sorted, 0.5),
+            "p95Ms": p95,
+            "p99Ms": percentile(&sorted, 0.99),
+            "limitP95Ms": limit,
+            "passed": !sorted.is_empty() && p95 <= limit,
+            "rawMs": warm,
+        })
     }
 
     /// The workload drives the Forge (`4D5b`).

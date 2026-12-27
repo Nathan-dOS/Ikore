@@ -86,6 +86,7 @@ mod observatory_v4_tests;
 mod performance;
 mod performance_agent_dock;
 mod performance_agents_canvas;
+mod performance_appearance;
 mod performance_companion;
 mod performance_forge;
 mod performance_home;
@@ -127,6 +128,9 @@ mod select_menu;
 mod selectable_message;
 mod session;
 mod settings;
+mod settings_appearance;
+#[cfg(test)]
+mod settings_appearance_tests;
 mod settings_host;
 mod settings_modal;
 mod settings_models;
@@ -168,3 +172,12 @@ pub use app_model::{AppModel, AppTab, AppView};
 pub use assets::{HvcAssets, IkoreAssets};
 pub use native_editor::NativeEditor;
 pub use shell::open_main_window;
+
+/// Waits for a choice of appearance that was being saved when the app closed.
+pub fn finish_saving_appearance() {
+    // A little more than SQLite waits for another writer.
+    let limit = std::time::Duration::from_secs(6);
+    if !appearance::service::finish_saving(limit) {
+        eprintln!("The appearance was still being saved when the app closed.");
+    }
+}

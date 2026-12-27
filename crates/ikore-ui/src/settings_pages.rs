@@ -74,58 +74,57 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
     // The dock's switch says whether it shows on the views that have it.
     let dock_shown = model.agent_dock.mode != Some(crate::agent_dock::DockMode::Hidden);
     let dock_follows = model.agent_dock.follow.enabled;
+    let offered = crate::settings_appearance::offered(cx);
+    let appearance = if offered {
+        crate::settings_appearance::section(model, hl, cx)
+    } else {
+        section(
+            "Appearance",
+            None,
+            vec![row(
+                "theme-mode",
+                hl,
+                crate::widgets::segment_track(div())
+                    .child(
+                        crate::widgets::ringed(
+                            div()
+                                .id("settings-theme-dark")
+                                .debug_selector(|| "settings-theme-dark".into()),
+                            current_theme == theme::ThemeMode::Dark,
+                        )
+                        .on_click(cx.listener(|model, _, window, cx| {
+                            model.dispatch_ui_command(
+                                crate::shell_commands::UiCommand::SetTheme(theme::ThemeMode::Dark),
+                                "settings-appearance",
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child("Dark"),
+                    )
+                    .child(
+                        crate::widgets::ringed(
+                            div()
+                                .id("settings-theme-light")
+                                .debug_selector(|| "settings-theme-light".into()),
+                            current_theme == theme::ThemeMode::Light,
+                        )
+                        .on_click(cx.listener(|model, _, window, cx| {
+                            model.dispatch_ui_command(
+                                crate::shell_commands::UiCommand::SetTheme(theme::ThemeMode::Light),
+                                "settings-appearance",
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child("Light"),
+                    ),
+            )],
+        )
+    };
     PageContent::new(SettingsPage::General.label())
         .description(SettingsPage::General.description())
-        .section(
-            "Appearance",
-            section(
-                "Appearance",
-                None,
-                vec![row(
-                    "theme-mode",
-                    hl,
-                    crate::widgets::segment_track(div())
-                        .child(
-                            crate::widgets::ringed(
-                                div()
-                                    .id("settings-theme-dark")
-                                    .debug_selector(|| "settings-theme-dark".into()),
-                                current_theme == theme::ThemeMode::Dark,
-                            )
-                            .on_click(cx.listener(|model, _, window, cx| {
-                                model.dispatch_ui_command(
-                                    crate::shell_commands::UiCommand::SetTheme(
-                                        theme::ThemeMode::Dark,
-                                    ),
-                                    "settings-appearance",
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child("Dark"),
-                        )
-                        .child(
-                            crate::widgets::ringed(
-                                div()
-                                    .id("settings-theme-light")
-                                    .debug_selector(|| "settings-theme-light".into()),
-                                current_theme == theme::ThemeMode::Light,
-                            )
-                            .on_click(cx.listener(|model, _, window, cx| {
-                                model.dispatch_ui_command(
-                                    crate::shell_commands::UiCommand::SetTheme(
-                                        theme::ThemeMode::Light,
-                                    ),
-                                    "settings-appearance",
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child("Light"),
-                        ),
-                )],
-            ),
-        )
+        .section("Appearance", appearance)
         .section(
             "Workflow",
             section(
@@ -248,6 +247,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
             ),
         )
         .section("Sounds", sounds_section(model, hl, cx))
+        .footer(offered.then(|| crate::settings_appearance::footer(model, cx)))
 }
 
 /// The three sounds of the app (`N116`): one switch for all, the volume, and each by itself.

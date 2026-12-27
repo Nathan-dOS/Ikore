@@ -83,6 +83,18 @@ impl Safety {
 }
 
 impl AppModel {
+    /// Closing with agents at work, as the caption asks for it, and whether it still waits.
+    #[cfg(test)]
+    pub(crate) fn ask_before_closing(&mut self, window: &mut Window) {
+        self.safety.flow = CloseFlow::request(2);
+        self.safety.focus.focus(window);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn asks_before_closing(&self) -> bool {
+        self.safety.flow != CloseFlow::Open
+    }
+
     pub(crate) fn request_execution_close(
         &mut self,
         window: &mut Window,
@@ -183,6 +195,7 @@ impl AppModel {
         let button = |label: &'static str| {
             div()
                 .id(SharedString::from(label))
+                .debug_selector(move || format!("safety:{label}"))
                 .rounded_md()
                 .px_3()
                 .py_2()

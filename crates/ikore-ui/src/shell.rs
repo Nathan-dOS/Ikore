@@ -893,7 +893,11 @@ impl Render for AppModel {
             .children(self.command_palette_overlay(window, cx))
             .children(self.settings_modal_overlay(window, cx))
             .children(crate::sky_view::branch_switcher_overlay(self, window, cx))
-            .children(self.safety_surface(cx))
+            // Over every sheet and menu: closing with agents at work waits for an answer.
+            .children(
+                self.safety_surface(cx)
+                    .map(|surface| gpui::deferred(surface).with_priority(40)),
+            )
             .children(crate::visual_qa::component_gallery(self, cx))
             .children(crate::visual_qa::icon_gallery(self, window))
             .children(crate::visual_qa::ring_gallery(self))

@@ -48,6 +48,7 @@ fn main() -> anyhow::Result<()> {
             .expect("failed to open the main GPUI window");
     });
 
+    ikore_ui::finish_saving_appearance();
     runtime.block_on(core.shutdown());
     drop(core);
     runtime.shutdown_timeout(Duration::from_secs(5));
