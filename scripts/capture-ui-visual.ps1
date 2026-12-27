@@ -27,6 +27,9 @@ param(
     [Alias('Fonts')]
     [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
     [string]$Look = '',
+    # Exercise a change of monitor on the QA client only. Zero uses the physical display.
+    [ValidateSet('0', '100', '125', '150', '200')]
+    [int]$ScalePercent = 0,
     [ValidateRange(5, 120)]
     [int]$TimeoutSeconds = 25
 )
@@ -45,6 +48,34 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 }
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $resolvedOutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
+
+# VisualQaScenario::id returns the canonical name, including for the short
+# names accepted by open-visual-demo. Keep both in the manifest.
+$scenarioAliases = @{
+    '1' = '4a-shell'
+    'true' = '4a-shell'
+    '4a-overview' = '4a-shell'
+    '4a-shell-learning' = '4a-learning'
+    '4a-shell-palette' = '4a-palette'
+    '4a-shell-collapsed' = '4a-collapsed'
+    '4a-shell-home' = '4a-home'
+    'demo-4a' = '4a-shell'
+    'demo-4b' = '4b-overview'
+    'demo-4c' = '4b-inside'
+    'demo-4d2' = '4d2-week'
+    'demo-4d3' = '4d3-explorer'
+    'demo-4d5a' = '4d5a-queue'
+    'demo-4d5b' = '4d5b-board'
+    'demo-4e' = '4e-tab'
+}
+
+# Compare the actual left rail against the approved canvas for modal captures.
+# A busy compositor can present the screen *behind* the modal on the first print.
+$palettes = $null
+if ($Look) {
+    $palettePath = Join-Path $repositoryRoot 'crates/ikore-ui/src/appearance/approved_colors.json'
+    $palettes = (Get-Content -LiteralPath $palettePath -Raw -Encoding utf8 | ConvertFrom-Json).profiles.$Look
+}
 
 $quadrantSpecs = @(
     @{ Name = 'dark-normal';   Theme = 'dark';  Reduced = '0' },
@@ -142,7 +173,18 @@ namespace IkoreVisualQa
             return found;
         }
 
-        public static int[] CaptureWindowPng(IntPtr hwnd, string outputPath)
+        public static void RenderClient(IntPtr hwnd, uint pid)
+        {
+            // Same request GPUI uses for its own redraw. Nothing is sent to a
+            // different process if the capture window has already gone away.
+            const uint WM_GPUI_FORCE_UPDATE_WINDOW = 0x0400 + 5;
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            if (owner != pid || !PostMessage(hwnd, WM_GPUI_FORCE_UPDATE_WINDOW, IntPtr.Zero, IntPtr.Zero))
+                throw new InvalidOperationException("Could not refresh the QA window.");
+        }
+
+        public static int[] CaptureWindowPng(IntPtr hwnd, string outputPath, int canvas)
         {
             EnsureDpiAware();
             SetForegroundWindow(hwnd);
@@ -188,7 +230,19 @@ namespace IkoreVisualQa
                         }
                     }
                 }
-                bmp.Save(outputPath, ImageFormat.Png);
+                if (canvas >= 0)
+                {
+                    int same = 0, total = 0;
+                    // A modal dims the rail, including at the smallest test size.
+                    for (int x = 20; x <= 36; x += 4)
+                        for (int y = 100; y < height - 80; y += 20)
+                        {
+                            total++;
+                            if ((bmp.GetPixel(x,y).ToArgb() & 0xffffff) == canvas) same++;
+                        }
+                    if (same * 3 > total) return null;
+                }
+                if (!String.IsNullOrEmpty(outputPath)) bmp.Save(outputPath, ImageFormat.Png);
                 return new int[] { width, height, distinct };
             }
         }
@@ -232,7 +286,7 @@ New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
 
 $envKeys = @(
     'IKORE_DATA_DIR', 'HVC_DATA_DIR',
-    'IKORE_VISUAL_QA_SCENARIO', 'IKORE_VISUAL_QA_THEME',
+    'IKORE_VISUAL_QA_SCENARIO', 'IKORE_VISUAL_QA_THEME', 'IKORE_VISUAL_QA_SCALE',
     'IKORE_VISUAL_QA_REDUCED_MOTION', 'IKORE_VISUAL_QA_WINDOW_SIZE',
     'IKORE_VISUAL_QA_READY_FILE', 'IKORE_VISUAL_QA_EXIT_AFTER_MS',
     'IKORE_VISUAL_QA_WORKSPACE', 'IKORE_VISUAL_QA_PROFILE',
@@ -262,6 +316,7 @@ try {
                     $env:IKORE_DATA_DIR = $dataDir
                     $env:HVC_DATA_DIR = $dataDir
                     $env:IKORE_VISUAL_QA_SCENARIO = $scenario
+                    $env:IKORE_VISUAL_QA_SCALE = if ($ScalePercent) { "$ScalePercent" } else { '' }
                     $env:IKORE_VISUAL_QA_THEME = $quad.Theme
                     $env:IKORE_VISUAL_QA_REDUCED_MOTION = $quad.Reduced
                     $env:IKORE_VISUAL_QA_WINDOW_SIZE = $winSize
@@ -301,6 +356,22 @@ try {
                     if ($drawnLook -ne $wantedLook) {
                         throw "$pngName was drawn with the look of $drawnLook, not $wantedLook"
                     }
+                    # This fixture changes mode while a draft is open, on purpose.
+                    $expectedTheme = if ($scenario -ne '4g-conflict') { $quad.Theme } elseif ($quad.Theme -eq 'dark') { 'light' } else { 'dark' }
+                    if ($ScalePercent) {
+                        $width, $height = $winSize -split 'x'
+                        if ($readyPayload.scaleFactor -ne ($ScalePercent / 100) -or
+                            [Math]::Abs($readyPayload.viewportWidth - [int]$width) -gt 1 -or
+                            [Math]::Abs($readyPayload.viewportHeight - [int]$height) -gt 1) {
+                            throw "$pngName expected $winSize at $ScalePercent percent, got $($readyPayload.viewportWidth)x$($readyPayload.viewportHeight) at $($readyPayload.scaleFactor)"
+                        }
+                    }
+                    $expectedScene = if ($scenarioAliases.ContainsKey($scenario)) { $scenarioAliases[$scenario] } else { $scenario }
+                    if ($readyPayload.theme -ne $expectedTheme -or
+                        $readyPayload.reducedMotion -ne ($quad.Reduced -eq '1') -or
+                        $readyPayload.scenario -ne $expectedScene) {
+                        throw "The rendered scene, theme or motion differs from $pngName"
+                    }
                     # Allow one extra compositor flush after GPUI settles.
                     Start-Sleep -Milliseconds 220
                     $hwnd = [IkoreVisualQa.Capture]::FindVisibleWindow([uint32]$proc.Id)
@@ -311,7 +382,32 @@ try {
                         [IkoreVisualQa.Capture]::RestPointer($hwnd, [int]$Matches[1], [int]$Matches[2])
                         Start-Sleep -Milliseconds 900
                     }
-                    $dims = [IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, $pngPath)
+                    $canvas = -1
+                    if ($palettes -and ($expectedScene -eq '4a-palette' -or $expectedScene -eq 'demo-4g' -or
+                        $expectedScene -like '4e-settings-*' -or ($expectedScene -like '4g-*' -and $expectedScene -ne '4g-fonts'))) {
+                        $canvas = [Convert]::ToInt32($palettes.$expectedTheme.canvas.TrimStart('#'), 16)
+                    }
+                    $prints = 0
+                    # A sheet without a scrim has no dimmed rail to check. A resize
+                    # can queue two old buffers, including frames before the sheet
+                    # opened. Drain them before reading the settled scene.
+                    if ($ScalePercent -and $canvas -eq -1) {
+                        for ($i = 0; $i -lt 2; $i++) {
+                            [void][IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, '', -1)
+                            $prints++
+                            [IkoreVisualQa.Capture]::RenderClient($hwnd, [uint32]$proc.Id)
+                            Start-Sleep -Milliseconds 240
+                        }
+                    }
+                    do {
+                        if ($prints -gt 0) {
+                            [IkoreVisualQa.Capture]::RenderClient($hwnd, [uint32]$proc.Id)
+                            Start-Sleep -Milliseconds 360
+                        }
+                        $dims = [IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, $pngPath, $canvas)
+                        $prints++
+                    } while ($null -eq $dims -and $prints -lt 8)
+                    if ($null -eq $dims) { throw "The window behind the modal is still visible in $pngName" }
                     [void][IkoreVisualQa.Capture]::RequestClose($hwnd)
                     if (-not $proc.WaitForExit(5000)) {
                         Stop-Process -Id $proc.Id -Force
@@ -320,11 +416,20 @@ try {
                     $nonBlank = ($dims[2] -ge 15)
                     $entry = [pscustomobject]@{
                         scenario        = $scenario
+                        renderedScene   = $readyPayload.scenario
+                        printAttempts   = $prints
                         windowSize      = $winSize
                         quadrant        = $quad.Name
-                        theme           = $quad.Theme
+                        requestedTheme  = $quad.Theme
+                        theme           = $readyPayload.theme
+                        simulatedScale  = ($ScalePercent -gt 0)
                         reducedMotion   = ($quad.Reduced -eq '1')
                         profile         = $drawnLook
+                        profileVersion  = $readyPayload.profileVersion
+                        coreAttached    = $readyPayload.coreAttached
+                        viewportWidth   = $readyPayload.viewportWidth
+                        viewportHeight  = $readyPayload.viewportHeight
+                        scaleFactor     = $readyPayload.scaleFactor
                         capturedWidth   = $dims[0]
                         capturedHeight  = $dims[1]
                         distinctSamples = $dims[2]

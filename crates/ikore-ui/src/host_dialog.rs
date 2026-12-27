@@ -1,4 +1,5 @@
 //! Minimal host safety surfaces. Full resource settings belong to the settings page.
+use crate::appearance::geometry::Surface;
 use crate::{app_model::AppModel, theme};
 use gpui::{
     AnyElement, App, Context, FocusHandle, IntoElement, Render, SharedString, Window,
@@ -197,6 +198,7 @@ impl AppModel {
                 .id(SharedString::from(label))
                 .debug_selector(move || format!("safety:{label}"))
                 .rounded_md()
+                .card_corners()
                 .px_3()
                 .py_2()
                 .bg(theme::surface_raised())
@@ -210,10 +212,12 @@ impl AppModel {
             .flex_col()
             .w(px(480.))
             .rounded_lg()
+            .card_corners()
             .p_5()
             .gap_4()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface())
             .text_color(theme::text());
         let modal = div()

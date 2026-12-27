@@ -4,6 +4,7 @@
 //! What is chosen here is a draft of this visit to Settings. The look in use, the disk and the
 //! other windows belong to `appearance::service`, which saves first and shows after.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -698,6 +699,7 @@ fn details(look: Look, at: Rc<Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
         .rounded(px(profiles::active().profile.shape.control_radius))
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::canvas())
         .text_size(px(12.0))
         .children(rows.into_iter().enumerate().map(|(at, (name, value))| {
@@ -706,7 +708,7 @@ fn details(look: Look, at: Rc<Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .when(at > 0, |row| row.border_t_1().border_color(theme::border()))
+                .when(at > 0, |row| row.divider(Side::Top))
                 .child(
                     div()
                         .w(px(128.0))
@@ -918,8 +920,7 @@ pub(crate) fn footer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .text_size(px(12.0))
         .text_color(theme::text_muted())
         .map(|foot| {

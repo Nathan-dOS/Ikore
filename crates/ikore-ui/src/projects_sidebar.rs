@@ -3,6 +3,7 @@
 //! What asks for the developer comes first, then failures, then what runs. The order waits
 //! three seconds before it changes and never changes under the pointer.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -547,9 +548,7 @@ pub(crate) fn projects_sidebar(
         let mut block = div()
             .flex_shrink_0()
             .py(px(6.0))
-            .when(index > 0, |block| {
-                block.border_t_1().border_color(theme::border())
-            })
+            .when(index > 0, |block| block.divider(Side::Top))
             .flex()
             .flex_col()
             .child(project_row(
@@ -710,6 +709,7 @@ fn more_runs(key: String, hidden: usize, all: bool, cx: &mut Context<AppModel>) 
         .px(px(30.0 - 24.0))
         .py(px(3.0))
         .rounded(px(6.0))
+        .row_corners()
         .text_size(px(12.0))
         .text_color(theme::text_subtle())
         .cursor_pointer()
@@ -883,6 +883,7 @@ fn project_row(
             .flex_shrink_0()
             .size(px(22.0))
             .rounded(px(6.0))
+            .row_corners()
             .flex()
             .items_center()
             .justify_center()
@@ -970,7 +971,7 @@ fn project_row(
                     .justify_center()
                     .text_size(px(11.5))
                     .font_weight(theme::strong())
-                    .text_color(theme::needs())
+                    .text_color(theme::words(theme::needs()))
                     .child(needs.to_string()),
             )
         })

@@ -639,18 +639,33 @@ impl Render for NativeTextInput {
             .pl(if self.compact { px(9.0) } else { px(12.0) } + self.leading_inset)
             .pr(if self.compact { px(9.0) } else { px(12.0) })
             .when(!self.bare, |d| {
-                d.rounded(px(if self.composer { 9.0 } else { 6.0 }))
-                    .border_1()
-                    .border_color(if self.focus_handle.is_focused(window) {
+                let look = crate::appearance::profiles::active();
+                let shape = look.profile.shape;
+                let focused = self.focus_handle.is_focused(window);
+                let radius = if look.is_v4() && self.composer {
+                    9.0
+                } else {
+                    shape.control_radius
+                };
+                crate::appearance::geometry::outline(
+                    d,
+                    if focused {
                         theme::accent()
                     } else {
                         theme::border_strong()
-                    })
-                    .bg(if self.composer {
-                        theme::surface_raised()
+                    },
+                    if focused && !look.is_v4() {
+                        2.0
                     } else {
-                        theme::surface()
-                    })
+                        shape.outline
+                    },
+                    radius,
+                )
+                .bg(if self.composer {
+                    theme::surface_raised()
+                } else {
+                    theme::surface()
+                })
             })
             .text_color(theme::text())
             .on_action(cx.listener(Self::backspace))

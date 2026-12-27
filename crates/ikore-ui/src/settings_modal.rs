@@ -6,6 +6,7 @@
 //! top of it. Focus: opening focuses the search box and remembers the previous focus; Escape
 //! clears a search first and closes on the second press.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::time::Duration;
 
 use gpui::{
@@ -28,7 +29,9 @@ const CONTENT_MAX_WIDTH: f32 = 720.0;
 /// The scale of everything measured in rems inside Settings: text of 13 px, as in the panels.
 const REM: f32 = 15.0;
 /// The corners of the sheet, for the column that paints its own ground.
-const CORNER: f32 = 13.0;
+fn inner_corner() -> f32 {
+    crate::appearance::geometry::sheet_radius() - 1.0
+}
 
 pub(crate) struct SettingsModalState {
     pub(crate) open: bool,
@@ -654,10 +657,9 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
         .flex_col()
         .bg(theme::surface_raised())
         // Overflow clips to a rectangle: the column rounds the corners it paints.
-        .rounded_tl(px(CORNER))
-        .rounded_bl(px(CORNER))
-        .border_r_1()
-        .border_color(theme::border())
+        .rounded_tl(px(inner_corner()))
+        .rounded_bl(px(inner_corner()))
+        .divider(Side::Right)
         .child(
             div()
                 .flex_shrink_0()
@@ -680,8 +682,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                 .flex_shrink_0()
                 .px(px(8.0))
                 .py(px(6.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .id("settings-version-chip")
@@ -692,6 +693,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                         .px(px(9.0))
                         .h(px(26.0))
                         .rounded(px(7.0))
+                        .row_corners()
                         .cursor_pointer()
                         .text_size(px(11.5))
                         .text_color(theme::text_subtle())
@@ -733,11 +735,17 @@ fn nav_item(page: SettingsPage, current: SettingsPage, cx: &mut Context<AppModel
         .gap(px(9.0))
         .px(px(9.0))
         .rounded(px(7.0))
+        .row_corners()
         .text_size(px(13.0))
         .cursor_pointer()
         .text_color(ink)
         .tooltip(crate::widgets::text_tooltip(page.description()))
-        .when(selected, |item| item.bg(theme::accent_soft()))
+        .when(selected, |item| {
+            item.bg(theme::accent_soft())
+                .when(!crate::appearance::profiles::active().is_v4(), |s| {
+                    s.font_weight(theme::strong())
+                })
+        })
         .when(!selected, |item| {
             item.hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
         })
@@ -758,6 +766,7 @@ fn result_item(entry: &'static SettingsEntry, cx: &mut Context<AppModel>) -> Any
         .pr(px(9.0))
         .py(px(4.0))
         .rounded(px(7.0))
+        .row_corners()
         .text_size(px(12.0))
         .text_color(theme::text_muted())
         .cursor_pointer()
@@ -919,10 +928,9 @@ fn content_pane(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .text_sm()
-                    .text_color(color)
+                    .text_color(theme::words(color))
                     .child(crate::animated_icon::status_glyph(
                         "settings-status-glyph",
                         glyph,

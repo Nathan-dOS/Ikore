@@ -1,3 +1,4 @@
+use crate::appearance::geometry::{Side, Surface};
 use crate::{AppModel, text_input::NativeTextInput, theme};
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
@@ -225,8 +226,7 @@ impl Render for SelectMenu {
                         .px(px(5.0))
                         .flex()
                         .items_center()
-                        .border_b_1()
-                        .border_color(theme::border())
+                        .divider(Side::Bottom)
                         .child(self.search.clone()),
                 )
             })
@@ -382,8 +382,10 @@ fn control_options(
         .max_w(px(360.0))
         .p_2()
         .rounded_md()
+        .control_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .control_edge(Some(theme::accent()))
         .bg(theme::surface_raised())
         .opacity(if enabled { 1.0 } else { 0.55 })
         .child(
@@ -553,8 +555,10 @@ pub(crate) fn field_control(
                 .justify_between()
                 .gap_2()
                 .rounded_md()
+                .control_corners()
                 .border_1()
                 .border_color(theme::border_strong())
+                .control_edge(Some(theme::accent()))
                 .bg(theme::surface())
                 .opacity(if enabled { 1.0 } else { 0.55 })
                 .child(
@@ -620,10 +624,10 @@ pub(crate) fn compact_control(
         enabled,
     )
     .h(px(26.0))
-    .px(px(9.0))
-    .py_0()
+    .button_space(9., 0.)
     .gap(px(6.0))
     .rounded(px(theme::RADIUS_BTN))
+    .control_corners()
     .text_size(px(12.5))
     .font_weight(gpui::FontWeight::NORMAL)
     .child(
@@ -681,6 +685,7 @@ pub(crate) fn quiet_control(
         .h(px(20.0))
         .px(px(4.0))
         .rounded(px(5.0))
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()

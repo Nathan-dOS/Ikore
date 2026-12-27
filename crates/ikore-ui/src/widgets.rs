@@ -1,4 +1,5 @@
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::pipeline_status::{PipelineStatus, step_label};
 use crate::pulsations::{PIPELINE_STAGES, stage_label};
@@ -61,6 +62,12 @@ pub(crate) fn button_frame(
     enabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let clear = gpui::transparent_black();
+    let focus =
+        if variant == ButtonVariant::Primary && !crate::appearance::profiles::active().is_v4() {
+            theme::on_accent()
+        } else {
+            theme::accent()
+        };
     let button = button
         .flex_shrink_0()
         .flex()
@@ -69,10 +76,11 @@ pub(crate) fn button_frame(
         .px(px(11.0))
         .py(px(7.0))
         .rounded_md()
+        .control_corners()
         .border_1()
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .focus_visible(|style| style.border_color(theme::accent()));
+        .focus_visible(|style| style.border_color(focus));
     if !enabled {
         return button
             .bg(theme::surface_raised())
@@ -117,15 +125,17 @@ pub(crate) fn button_frame(
 }
 
 /// The recessed track of a segmented control (a view's section strip). Segments go inside it.
-pub(crate) fn segment_track<E: Styled>(track: E) -> E {
+pub(crate) fn segment_track<E: Styled + ParentElement + FluentBuilder>(track: E) -> E {
     track
         .flex()
         .items_center()
         .gap_1()
         .p(px(3.0))
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::canvas())
 }
 
@@ -139,16 +149,31 @@ pub(crate) fn segment(
         .px_3()
         .py(px(5.0))
         .rounded_md()
+        .control_corners()
         .text_sm()
         .cursor_pointer()
         // Background only: a refinement that sets the text colour replaces the whole text style in
         // GPUI, so the label would lose its `text_sm` size while focused.
-        .focus_visible(|style| style.bg(theme::accent_soft()));
+        .focus_visible(|style| {
+            let style = style.bg(theme::accent_soft());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(10.))
+                    .py(px(3.))
+            }
+        });
     if selected {
         segment
             .bg(theme::surface_hover())
             .text_color(theme::text())
             .font_weight(gpui::FontWeight::MEDIUM)
+            .when(!crate::appearance::profiles::active().is_v4(), |s| {
+                s.bg(theme::accent_soft()).font_weight(theme::strong())
+            })
     } else {
         segment
             .text_color(theme::text_muted())
@@ -224,7 +249,7 @@ pub(crate) fn tree_capped_notice() -> AnyElement {
         .mx_2()
         .px_2()
         .py_1()
-        .rounded_md()
+        .rounded_md().card_corners()
         .bg(theme::surface_raised())
         .text_xs()
         .text_color(theme::text_muted())
@@ -283,9 +308,9 @@ pub(crate) fn action_icon(id: &str) -> Option<Icon> {
 pub(crate) fn settings_size(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     button
         .h(px(28.0))
-        .px(px(10.0))
-        .py_0()
+        .button_space(10., 0.)
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .text_size(px(12.5))
 }
 
@@ -332,9 +357,19 @@ pub(crate) fn ringed(
         return element;
     }
     element
-        .bg(theme::surface())
+        .when(crate::appearance::profiles::active().is_v4(), |s| {
+            s.bg(theme::surface())
+        })
         .relative()
-        .child(ring(theme::border_strong(), 1.0, 0.0, 6.0))
+        .child(ring(
+            theme::border_strong(),
+            1.0,
+            0.0,
+            crate::appearance::profiles::active()
+                .profile
+                .shape
+                .control_radius,
+        ))
 }
 
 /// A ring just outside an element, as `box-shadow: 0 0 0 <width>` draws it. GPUI paints nothing
@@ -408,6 +443,7 @@ pub fn btn(
         variant,
         enabled,
     )
+    .button_space(11., 7.)
     // Enter and Space reach `on_click` through GPUI's keyboard click on the focused button.
     .when(enabled, |b| {
         b.on_click(cx.listener(move |model, _, _, cx| {
@@ -480,8 +516,9 @@ pub fn inline_banner(message: impl Into<SharedString>, kind: BannerKind) -> AnyE
         .debug_selector(move || debug_key.to_string())
         .p_3()
         .rounded_md()
+        .card_corners()
         .bg(bg)
-        .text_color(fg)
+        .text_color(theme::words(fg))
         .text_sm()
         .child(message)
         .into_any_element()
@@ -608,6 +645,7 @@ pub fn fact(label: impl Into<SharedString>, value: impl Into<SharedString>) -> A
     div()
         .p_3()
         .rounded_md()
+        .card_corners()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -714,8 +752,10 @@ impl gpui::Render for Tooltip {
             .px_2()
             .py_1()
             .rounded_md()
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .text_xs()
             .text_color(theme::text())
@@ -866,13 +906,21 @@ fn icon_button_div_with_spec(
         .items_center()
         .justify_center()
         .rounded_md()
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .when(selected, |b| b.bg(theme::accent_soft()))
         .text_color(ink)
         .opacity(if enabled { 1.0 } else { 0.45 })
         .tab_index(0)
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(|style| {
+            let style = style.border_color(theme::accent());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style.border_2()
+            }
+        })
         .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
         .when(enabled, |b| {
             b.cursor_pointer()
@@ -928,7 +976,7 @@ pub(crate) fn chip(label: impl Into<SharedString>, color: gpui::Rgba) -> AnyElem
         .border_1()
         .border_color(color)
         .text_xs()
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(label.into())
         .into_any_element()
 }
@@ -1001,7 +1049,7 @@ pub(crate) fn pipeline_stepper(
                                 .items_center()
                                 .justify_center()
                                 .bg(fill)
-                                .text_color(ink)
+                                .text_color(theme::words(ink))
                                 .when(current, |circle| circle.font_weight(theme::strong()))
                                 .when(complete, |circle| {
                                     circle.child(icon(Icon::Check, px(12.0), ink))
@@ -1135,6 +1183,7 @@ pub(crate) fn small_icon_button(
         .flex_shrink_0()
         .size(px(26.0))
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()
@@ -1142,7 +1191,14 @@ pub(crate) fn small_icon_button(
         .justify_center()
         .opacity(if enabled { 1.0 } else { 0.45 })
         .tab_index(0)
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(|style| {
+            let style = style.border_color(theme::accent());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style.border_2()
+            }
+        })
         .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
         .when(enabled, |button| {
             button
@@ -1172,10 +1228,10 @@ pub(crate) fn small_btn(
     let button = button_frame(div().id(id), variant, enabled)
         .debug_selector(move || selector.to_string())
         .h(px(26.0))
-        .px(px(9.0))
-        .py_0()
+        .button_space(9., 0.)
         .gap(px(6.0))
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .text_size(px(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .child(label.into());

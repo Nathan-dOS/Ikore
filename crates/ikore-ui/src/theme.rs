@@ -241,6 +241,20 @@ pub fn pill_ink(ink: Rgba) -> Rgba {
     profiles::active().words(ink)
 }
 
+/// Ink for a semantic label that used the mark itself in v4. A badge
+/// already darkened by v4 continues to use `pill_ink`. Agent names use
+/// their role, since an agent and a state can share a mark.
+pub(crate) fn words(mark: Rgba) -> Rgba {
+    let look = profiles::active();
+    if look.is_v4() {
+        mark
+    } else if mark == gray() {
+        text_muted()
+    } else {
+        look.words(mark)
+    }
+}
+
 /// Eyebrows and tertiary labels (`--subtle`).
 pub fn text_subtle() -> Rgba {
     rgb(colors().subtle)

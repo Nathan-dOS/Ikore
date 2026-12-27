@@ -20,6 +20,9 @@ use crate::motion;
 use crate::pipelines_v4::{IMPLEMENTATION, PipelinesTab, demo};
 use crate::theme::{self, ThemeMode};
 
+#[cfg(windows)]
+mod scale;
+
 const SETTLE_FRAMES: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +394,8 @@ pub(crate) struct VisualQaSession {
     pub(crate) reduced_motion_override: Option<bool>,
     ready_file: Option<PathBuf>,
     exit_after: Option<Duration>,
+    #[cfg(windows)]
+    capture_scale: Option<u32>,
     applied: bool,
     settled_frames: u32,
     ready_written: bool,
@@ -430,6 +435,14 @@ impl VisualQaSession {
             scenario,
             theme_override,
             reduced_motion_override,
+            #[cfg(windows)]
+            capture_scale: ready_file.as_ref().and_then(|_| {
+                std::env::var("IKORE_VISUAL_QA_SCALE")
+                    .ok()?
+                    .parse()
+                    .ok()
+                    .filter(|scale| matches!(scale, 100 | 125 | 150 | 200))
+            }),
             ready_file,
             exit_after,
             applied: false,
@@ -637,6 +650,15 @@ impl AppModel {
             return;
         }
 
+        #[cfg(windows)]
+        if let Some(scale) = qa.capture_scale.take()
+            && let Some(size) = VisualQaSession::window_size_from_env()
+        {
+            scale::request(window, size, scale, cx);
+            window.request_animation_frame();
+            return;
+        }
+
         if !qa.applied {
             let scenario = qa.scenario;
             let theme_override = qa.theme_override;
@@ -837,6 +859,9 @@ impl AppModel {
                     "scenario": qa.scenario.id(),
                     "theme": theme::mode().id(),
                     "profile": profiles::active().profile.id(),
+                    "profileVersion": profiles::active().profile.version,
+                    "coreAttached": self.core.is_some(),
+                    "scaleFactor": window.scale_factor(),
                     "reducedMotion": motion::reduced_motion(),
                     "viewportWidth": f32::from(window.viewport_size().width),
                     "viewportHeight": f32::from(window.viewport_size().height),

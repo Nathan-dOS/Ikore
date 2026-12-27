@@ -4,6 +4,7 @@
 //! title (`widgets::info_tip`); only short live values (a current setting, a default) stay
 //! visible under it.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -139,9 +140,7 @@ fn titled_section(
                     div()
                         .flex()
                         .flex_col()
-                        .when(index > 0, |divider| {
-                            divider.border_t_1().border_color(theme::border())
-                        })
+                        .when(index > 0, |divider| divider.divider(Side::Top))
                         .child(row)
                 })),
         )
@@ -166,6 +165,7 @@ pub(crate) fn row_frame(id: &str, highlighted: bool) -> gpui::Stateful<gpui::Div
                     .left(px(-10.0))
                     .right(px(-10.0))
                     .rounded(px(8.0))
+                    .row_corners()
                     .bg(theme::accent_soft()),
             )
         })
@@ -401,8 +401,11 @@ pub(crate) fn select(
         .justify_between()
         .gap_2()
         .rounded(px(7.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .control_edge(Some(theme::accent()))
+        .focus_visible(|style| style.border_color(theme::accent()))
         .bg(theme::surface_raised())
         .text_sm()
         .opacity(if enabled { 1.0 } else { 0.55 })
@@ -528,6 +531,7 @@ pub(crate) fn nav_row(
         .px(px(10.0))
         .py(px(ROW_AIR))
         .rounded(px(8.0))
+        .row_corners()
         .flex()
         .items_center()
         .gap_3()
@@ -669,7 +673,7 @@ pub(crate) fn hint(text: impl Into<SharedString>) -> AnyElement {
 pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
     div()
         .text_sm()
-        .text_color(theme::warning())
+        .text_color(theme::words(theme::warning()))
         .child(text.into())
         .into_any_element()
 }

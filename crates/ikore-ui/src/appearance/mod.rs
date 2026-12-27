@@ -16,6 +16,8 @@ pub(crate) mod service;
 pub(crate) mod service_tests;
 pub(crate) mod shots;
 pub(crate) mod specimen;
+#[cfg(test)]
+mod surface_tests;
 pub(crate) mod typography;
 
 /// Hands the embedded typefaces to the app. It has to run before anything is written on screen:
