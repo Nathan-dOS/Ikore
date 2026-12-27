@@ -320,6 +320,51 @@ branches and Cérebro user files were preserved. The
 [integration receipt](companion-qualification-2026-11-09/integration-2026-11-10/receipt.json)
 records both repository integration milestones and cleanup evidence.
 
+## RustSec D-Bus dependency update — 2026-12-27
+
+HVC-GPUI-011 (authorized by Nathan on 2026-12-27 for PR #127; allocated as
+`HVC-GPUI-011` because `HVC-GPUI-010` was already assigned on 2026-11-09 to
+the test-only DPI/layout-node patch) resolves `RUSTSEC-2026-0724`
+(`zbus >= 6.9.0`) without adding any `cargo-audit` ignore entry.
+
+In `third_party/gpui/Cargo.toml`, Linux/FreeBSD `oo7` (`0.5.0 -> 0.7.3`) and
+`ashpd` (`0.11 -> 0.14.3`, `features = ["async-io", "file_chooser",
+"open_uri", "settings"]`, `default-features = false`) were updated so `zbus`
+locks at `6.9.0`. Because `zbus 6.9.0` requires `zruntime 0.2.5` and
+`zocket 0.2.2` (`libc >= 0.2.191`), and `libc >= 0.2.190` removed `ENOATTR`
+on Linux (breaking `xattr 0.2.3` via `gpui_http_client 0.2.2 ->
+zed-async-tar 0.5.0-zed`), `gpui_http_client` was bumped from `0.2.2` to
+`0.3.0` (Apache-2.0, crates.io). Minimal compile adaptations were applied in
+`third_party/gpui/src/platform/linux/platform.rs` (`ashpd::Uri` and
+`http_client::Url` file-path conversion) and `third_party/gpui/src/app.rs`
+(removed `NullHttpClient::type_name`). `Cargo.lock` preserved `rustix 1.1.4`
+and introduced zero extra `windows-sys` packages on Windows (only `bitflags
+2.13.1 -> 2.13.2`, `libc 0.2.189 -> 0.2.191`, and `gpui_http_client 0.2.2 ->
+0.3.0`, removing 27 unused transitive crates from the Windows graph).
+
+Validation:
+
+- `cargo-audit v0.23.0` against RustSec DB `a2b2d223`: exit `0`, `0`
+  vulnerabilities, no ignores.
+- Linux compilation on WSL Ubuntu (`rustc 1.98.0`): `cargo check --locked`
+  passed with zero errors or warnings in `gpui` across `-p gpui --lib`,
+  `-p ikore-ui --all-targets`, `-p ikore-app --bins`, and all headless crates.
+- `scripts/audit-supply-chain.ps1` (Windows graph): `technicalPassed = true`
+  across `553` resolved packages (`0` denied, `0` missing, `0` unapproved
+  sources; all added/updated crates in `Cargo.lock` are MIT or Apache-2.0
+  from crates.io).
+- `scripts/check-gpui-structure.ps1`, `scripts/check-crate-boundaries.ps1`,
+  `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check` on the
+  edited GPUI files, feature-isolation checks (`ikore-app --no-default-features`,
+  `ikore-terminal --lib --no-default-features` `307/307`), and
+  `scripts/test-tier.ps1 -Tier full` (`4,723/4,723` tests, `34` skipped, `2`
+  external flaky tests repeated `2/2` in sequential `strict` mode, `7/7`
+  doctests) all passed.
+
+Disposition: **accepted for PR #127** (`feat/f28-camada-4-g4` →
+`feat/f28-camada-4`). Binary distribution remains blocked under the policy
+below.
+
 ## Distribuição
 
 O executável release está tecnicamente operável, mas distribuição externa não

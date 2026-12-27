@@ -13,7 +13,25 @@ On 2026-12-27 the base was `197bbac`. The release application was built with `ca
 - The first fast run caught Portuguese in a test string. The new fixture spells *résumé* with combining accents and includes an emoji. The language test and its exemptions were left alone.
 - All 72 focused tests passed in strict mode. The fast tier passed 1,202 tests. Affected passed 1,210. The full tier passed 4,723 tests with 34 skipped and 7 doctests. All tiers used four nextest threads. Formatting, crate boundaries, Clippy with warnings denied and the GPUI structure check passed.
 - The full run retried eleven tests outside the UI. Seven involved the Windows Git child process returning a suspension count of two. The other failures involved an index becoming ready, project charge state, a simulated CLI timing out before its output limit and the default pipeline charge step. All eleven passed together with retries disabled, without a simultaneous capture. The full run overlapped offline captures, so the slow-test inventory was inspected with `-DryRun` only.
-- The eight protected 0A files, `layout_tests.rs`, `agents_canvas/tests.rs` and `third_party/gpui` had no diff.
+- The eight protected 0A files, `layout_tests.rs` and `agents_canvas/tests.rs` had no diff. `third_party/gpui` had no diff in the initial `581f1cf` batch and later received the explicitly authorized `HVC-GPUI-011` security patch below.
+
+### RustSec and vendored GPUI follow-up (`HVC-GPUI-011`)
+
+PR #127 initially failed only `advisories / Cargo audit (RustSec)` on `RUSTSEC-2026-0724` (`zbus 5.19.0 < 6.9.0`, pulled on Linux/FreeBSD by vendored `gpui`'s `oo7` and `ashpd`). With explicit authorization from Nathan on 2026-12-27 to apply the minimal adjustment in `third_party/gpui` without disabling or ignoring RustSec, patch `HVC-GPUI-011` (allocated as `011` because `HVC-GPUI-010` was already assigned on 2026-11-09 to test-only DPI/layout-node hooks; see `third_party/gpui/IKORE-PATCHES.md` and `quality/stage7-report.md`) updated:
+
+- `third_party/gpui/Cargo.toml`: `oo7` `0.5.0 -> 0.7.3`, `ashpd` `0.11 -> 0.14.3` (`features = ["async-io", "file_chooser", "open_uri", "settings"]`, `default-features = false`), and `http_client` (`gpui_http_client`) `0.2.2 -> 0.3.0` (required because `zbus 6.9.0` pulls `zruntime 0.2.5` and `zocket 0.2.2` requiring `libc >= 0.2.191`, where `libc >= 0.2.190` removed `ENOATTR` on Linux and broke `xattr 0.2.3` via `gpui_http_client 0.2.2 -> zed-async-tar 0.5.0-zed`).
+- `third_party/gpui/src/platform/linux/platform.rs`: adapted `ashpd 0.14.3` URI handling (`ashpd::Uri::parse` and `http_client::Url::parse(uri.as_str())` before `to_file_path()`).
+- `third_party/gpui/src/app.rs`: removed obsolete `NullHttpClient::type_name` removed in `gpui_http_client 0.3.0`.
+- `Cargo.lock`: resolved `zbus 6.9.0`, `libc 0.2.191`, `bitflags 2.13.2`, and `gpui_http_client 0.3.0`, keeping `rustix 1.1.4` and adding zero extra `windows-sys` crates to Windows (27 unused transitive crates removed from the Windows graph).
+
+Revalidation after `HVC-GPUI-011`:
+
+- `cargo-audit v0.23.0` against live RustSec DB `a2b2d223`: `0` vulnerabilities, no ignores.
+- Linux compilation on WSL Ubuntu (`rustc 1.98.0`): `cargo check --locked` passed with zero errors or warnings in `gpui` across `-p gpui --lib`, `-p ikore-ui --all-targets`, `-p ikore-app --bins`, and all headless crates.
+- `scripts/audit-supply-chain.ps1` (Windows graph): passed across `553` packages (`0` denied, `0` missing, `0` unapproved sources; every added/updated package in `Cargo.lock` is MIT or Apache-2.0 from crates.io).
+- `scripts/check-gpui-structure.ps1`, `scripts/check-crate-boundaries.ps1`, `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check` on the modified GPUI files, `cargo check --locked -p ikore-app --no-default-features --bins`, and `cargo test --locked -p ikore-terminal --lib --no-default-features` (`307` passed, `4` ignored) passed.
+- `$env:NEXTEST_TEST_THREADS = '4'; .\scripts\test-tier.ps1 -Tier full` passed (`fmt`, boundaries, Clippy `-D warnings`, `4,723` tests passed, `34` skipped, `7` doctests). Two external flaky tests (`only_an_accepted_decision_reaches_the_rules_sky_and_the_forge` and `canvas_cli_offer_requires_consent_and_publishes_one_localized_drawing_on_all_backends`) passed `2/2` on sequential rerun in `--profile strict --test-threads 1` (`27.221 s`).
+- The eight protected 0A files, `layout_tests.rs`, and `agents_canvas/tests.rs` remained with zero diff.
 
 ### Release timing
 
