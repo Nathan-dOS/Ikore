@@ -200,12 +200,8 @@ pub(crate) fn font(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let Some(about) = doc.font.clone() else {
-        return super::read_other::card_because(
-            model,
-            doc,
-            Some("its letters could not be read".into()),
-            cx,
-        );
+        let why = doc.preview_error.unwrap_or("its letters could not be read");
+        return super::read_other::card_because(model, doc, Some(why.into()), cx);
     };
     const LINES: [(&str, f32); 9] = [
         ("Aa Gg Qq Rr & 0123", 56.0),
@@ -242,6 +238,14 @@ pub(crate) fn font(
                 })
                 .collect::<Vec<_>>()
         });
+    if drawn.iter().all(|(_, _, steps)| steps.is_empty()) {
+        return super::read_other::card_because(
+            model,
+            doc,
+            Some("its glyph outlines could not be drawn".into()),
+            cx,
+        );
+    }
     let facts = [
         about.style.clone(),
         format!("weight {}", about.weight),

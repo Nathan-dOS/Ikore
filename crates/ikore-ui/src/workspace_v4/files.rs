@@ -364,6 +364,8 @@ pub(crate) struct Doc {
     pub(crate) font: Option<ikore_editor::font::About>,
     pub(crate) env: Vec<EnvLine>,
     pub(crate) zip: Arc<Vec<archive::Entry>>,
+    /// Reason a best-effort preview (Office, font, archive) fell back to the card.
+    pub(crate) preview_error: Option<&'static str>,
     pub(crate) image: Option<Arc<gpui::Image>>,
     pub(crate) pixels: Option<(u32, u32)>,
     /// What a card says of a file the app does not read.
@@ -589,24 +591,76 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         Vec::new()
     };
     let page = matches!(kind, Kind::Markdown | Kind::Note | Kind::Wiki) && text.len() <= PAGE_BYTES;
+    let mut preview_error = None;
     let blocks = match kind {
         _ if page && encoding == Encoding::Utf8Bom => parse_rich(&format!("   {plain}")),
         _ if page => parse_rich(&text),
-        Kind::Document if !truncated => office::document(&bytes).unwrap_or_default(),
-        Kind::Slides if !truncated => office::slides(&bytes).unwrap_or_default(),
+        Kind::Document | Kind::Slides if truncated => {
+            preview_error = Some("it is too large to preview here");
+            Vec::new()
+        }
+        Kind::Document => match office::document(&bytes) {
+            Some(blocks) if !blocks.is_empty() => blocks,
+            Some(_) => {
+                preview_error = Some("it has no readable text content to preview");
+                Vec::new()
+            }
+            None => {
+                preview_error =
+                    Some("it is password-protected, damaged, or outside the basic preview limits");
+                Vec::new()
+            }
+        },
+        Kind::Slides => match office::slides(&bytes) {
+            Some(blocks) if !blocks.is_empty() => blocks,
+            Some(_) => {
+                preview_error = Some("it has no readable text content to preview");
+                Vec::new()
+            }
+            None => {
+                preview_error =
+                    Some("it is password-protected, damaged, or outside the basic preview limits");
+                Vec::new()
+            }
+        },
         _ => Vec::new(),
     };
     let sheets: Sheets = Arc::new(match kind {
-        Kind::Workbook if !truncated => office::sheets(&bytes, TABLE_ROWS)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, table)| (name, Arc::new(table)))
-            .collect(),
+        Kind::Workbook if truncated => {
+            preview_error = Some("it is too large to preview here");
+            Vec::new()
+        }
+        Kind::Workbook => match office::sheets(&bytes, TABLE_ROWS) {
+            Some(sheets) if !sheets.is_empty() => sheets
+                .into_iter()
+                .map(|(name, table)| (name, Arc::new(table)))
+                .collect(),
+            Some(_) => {
+                preview_error = Some("it has no readable sheets to preview");
+                Vec::new()
+            }
+            None => {
+                preview_error =
+                    Some("it is password-protected, damaged, or outside the basic preview limits");
+                Vec::new()
+            }
+        },
         _ => Vec::new(),
     });
-    let font = (kind == Kind::Font && !truncated)
-        .then(|| ikore_editor::font::about(&bytes))
-        .flatten();
+    let font = match kind {
+        Kind::Font if truncated => {
+            preview_error = Some("it is too large to preview here");
+            None
+        }
+        Kind::Font => match ikore_editor::font::about(&bytes) {
+            Some(about) => Some(about),
+            None => {
+                preview_error = Some("its letters could not be read");
+                None
+            }
+        },
+        _ => None,
+    };
     let mut diagrams = HashMap::new();
     for block in &blocks {
         if let Block::Diagram { source, line } = block
@@ -649,10 +703,23 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
     } else {
         Vec::new()
     };
-    let zip = if kind == Kind::Zip {
-        archive::entries(&bytes).unwrap_or_default()
-    } else {
-        Vec::new()
+    let zip = match kind {
+        Kind::Zip if truncated => {
+            preview_error = Some("it is too large to list here");
+            Vec::new()
+        }
+        Kind::Zip => match archive::entries(&bytes) {
+            Some(entries) if !entries.is_empty() => entries,
+            Some(_) => {
+                preview_error = Some("this archive has no entries");
+                Vec::new()
+            }
+            None => {
+                preview_error = Some("it is damaged, ZIP64, or could not be listed");
+                Vec::new()
+            }
+        },
+        _ => Vec::new(),
     };
     let (image, pixels) = match kind {
         Kind::Image => picture(&bytes),
@@ -694,6 +761,7 @@ pub(crate) fn read(key: FileKey, file: ProjectFile) -> Doc {
         font,
         env,
         zip: Arc::new(zip),
+        preview_error,
         image,
         pixels,
         facts,
@@ -973,5 +1041,52 @@ mod tests {
         assert_eq!(doc.line(2), "");
         assert_eq!(doc.line(3), "four");
         assert_eq!(size_words(1_700), "1.7 KB");
+    }
+
+    #[test]
+    fn broken_or_oversized_tier2_files_report_explicit_preview_errors() {
+        let truncated_file = |bytes: &[u8]| ProjectFile {
+            size: (bytes.len() as u64) + 1024,
+            modified_ms: 0,
+            revision: "r".into(),
+            bytes: bytes.to_vec(),
+        };
+
+        for (path, expected_kind) in [
+            ("doc.docx", Kind::Document),
+            ("deck.pptx", Kind::Slides),
+            ("book.xlsx", Kind::Workbook),
+            ("pack.zip", Kind::Zip),
+            ("face.ttf", Kind::Font),
+        ] {
+            let broken = read(FileKey::project(path), file("not valid bytes"));
+            assert_eq!(broken.kind, expected_kind);
+            assert!(
+                broken.preview_error.is_some(),
+                "{path} must surface a preview fallback reason instead of failing silently"
+            );
+
+            let too_large = read(FileKey::project(path), truncated_file(b"PK\x03\x04"));
+            assert_eq!(too_large.kind, expected_kind);
+            assert!(
+                too_large
+                    .preview_error
+                    .is_some_and(|why| why.contains("too large")),
+                "{path} truncated file must explain it is too large"
+            );
+        }
+
+        // Valid empty ZIP explicitly distinguishes empty from damaged.
+        let empty_zip = ikore_editor::archive::pack(&[]);
+        let doc = read(
+            FileKey::project("empty.zip"),
+            ProjectFile {
+                size: empty_zip.len() as u64,
+                modified_ms: 0,
+                revision: "r".into(),
+                bytes: empty_zip,
+            },
+        );
+        assert_eq!(doc.preview_error, Some("this archive has no entries"));
     }
 }

@@ -4,6 +4,13 @@
 
 use ttf_parser::{Face, OutlineBuilder, name_id};
 
+/// Largest font file inspected for a specimen preview.
+const MOST_FONT_BYTES: usize = 32 * 1024 * 1024;
+/// Characters drawn per specimen line at most.
+const MOST_CHARS: usize = 256;
+/// Outline steps emitted per specimen line at most.
+const MOST_STEPS: usize = 64_000;
+
 /// One step of an outline, in pixels, down the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
@@ -25,6 +32,9 @@ pub struct About {
 
 /// What a font says of itself, or `None` when these bytes are not one this reads (WOFF is not).
 pub fn about(bytes: &[u8]) -> Option<About> {
+    if bytes.is_empty() || bytes.len() > MOST_FONT_BYTES {
+        return None;
+    }
     let face = Face::parse(bytes, 0).ok()?;
     let name = |ids: [u16; 2]| {
         ids.into_iter().find_map(|id| {
@@ -51,53 +61,83 @@ struct Pen {
 }
 
 impl Pen {
-    fn at(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.x + x * self.scale, self.base - y * self.scale)
+    fn at(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let px = self.x + x * self.scale;
+        let py = self.base - y * self.scale;
+        (px.is_finite() && py.is_finite()).then_some((px, py))
+    }
+
+    fn push(&mut self, step: Step) {
+        if self.steps.len() < MOST_STEPS {
+            self.steps.push(step);
+        }
     }
 }
 
 impl OutlineBuilder for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.at(x, y);
-        self.steps.push(Step::Move(x, y));
+        if let Some((x, y)) = self.at(x, y) {
+            self.push(Step::Move(x, y));
+        }
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.at(x, y);
-        self.steps.push(Step::Line(x, y));
+        if let Some((x, y)) = self.at(x, y) {
+            self.push(Step::Line(x, y));
+        }
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.steps.push(Step::Quad(self.at(x1, y1), self.at(x, y)));
+        if let (Some(c), Some(to)) = (self.at(x1, y1), self.at(x, y)) {
+            self.push(Step::Quad(c, to));
+        }
     }
 
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.steps
-            .push(Step::Cubic(self.at(x1, y1), self.at(x2, y2), self.at(x, y)));
+        if let (Some(c1), Some(c2), Some(to)) = (self.at(x1, y1), self.at(x2, y2), self.at(x, y)) {
+            self.push(Step::Cubic(c1, c2, to));
+        }
     }
 
     fn close(&mut self) {
-        self.steps.push(Step::Close);
+        self.push(Step::Close);
     }
 }
 
 /// A line of words in the letters of the font, `size` pixels tall, from the left of a line
 /// `size * 1.4` high; and how wide it came. Letters it does not have are left out.
 pub fn line(bytes: &[u8], words: &str, size: f32) -> Option<(Vec<Step>, f32)> {
+    if bytes.is_empty()
+        || bytes.len() > MOST_FONT_BYTES
+        || !size.is_finite()
+        || size <= 0.0
+        || size > 4096.0
+    {
+        return None;
+    }
     let face = Face::parse(bytes, 0).ok()?;
     let scale = size / f32::from(face.units_per_em().max(1));
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
     let mut pen = Pen {
         steps: Vec::new(),
         scale,
         x: 0.0,
         base: size * 1.05,
     };
-    for letter in words.chars() {
+    for letter in words.chars().take(MOST_CHARS) {
+        if pen.steps.len() >= MOST_STEPS {
+            break;
+        }
         let Some(glyph) = face.glyph_index(letter) else {
             continue;
         };
         face.outline_glyph(glyph, &mut pen);
-        pen.x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
+        let next_x = pen.x + f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale;
+        if next_x.is_finite() {
+            pen.x = next_x;
+        }
     }
     Some((pen.steps, pen.x))
 }
@@ -108,8 +148,28 @@ mod tests {
 
     #[test]
     fn what_is_not_a_font_is_not_read() {
+        assert_eq!(about(&[]), None);
         assert_eq!(about(b"wOF2 and the rest"), None);
         assert!(line(&[0; 64], "a", 20.0).is_none());
+        // Truncated sfnt header never panics.
+        let truncated_sfnt = [0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x80];
+        assert_eq!(about(&truncated_sfnt), None);
+        assert!(line(&truncated_sfnt, "abc", 20.0).is_none());
+    }
+
+    #[test]
+    fn invalid_sizes_are_rejected_without_panicking() {
+        let Ok(bytes) = std::fs::read("C:/Windows/Fonts/consola.ttf") else {
+            return;
+        };
+        for bad in [0.0, -12.0, f32::NAN, f32::INFINITY, 10_000.0] {
+            assert!(line(&bytes, "abc", bad).is_none(), "size {bad}");
+        }
+        // Very long strings are bounded by MOST_CHARS and MOST_STEPS.
+        let long = "W".repeat(1_000);
+        let (steps, wide) = line(&bytes, &long, 20.0).expect("bounded line");
+        assert!(steps.len() <= MOST_STEPS);
+        assert!(wide.is_finite() && wide > 0.0);
     }
 
     /// Over a font every Windows has; elsewhere there is none to read.

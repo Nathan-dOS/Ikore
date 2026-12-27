@@ -27,37 +27,49 @@ pub fn file_count(entries: &[Entry]) -> usize {
 pub const MOST_ENTRIES: usize = 2_000;
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+    let end = at.checked_add(2)?;
+    Some(u16::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    let end = at.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
 }
 
 /// The central directory, or `None` when the bytes are not a ZIP this reads (no ZIP64).
 pub fn entries(bytes: &[u8]) -> Option<Vec<Entry>> {
     let lowest = bytes.len().saturating_sub(22 + u16::MAX as usize);
-    let end = (lowest..=bytes.len().checked_sub(22)?)
-        .rev()
-        .find(|&at| bytes[at..].starts_with(b"PK\x05\x06"))?;
-    let count = u16_at(bytes, end + 10)? as usize;
-    let mut at = u32_at(bytes, end + 16)? as usize;
+    let end = (lowest..=bytes.len().checked_sub(22)?).rev().find(|&at| {
+        bytes
+            .get(at..)
+            .is_some_and(|rest| rest.starts_with(b"PK\x05\x06"))
+    })?;
+    let raw_count = u16_at(bytes, end.checked_add(10)?)?;
+    let raw_offset = u32_at(bytes, end.checked_add(16)?)?;
+    // ZIP64 archives use all-ones sentinels in the 32-bit EOCD header.
+    if raw_count == u16::MAX || raw_offset == u32::MAX {
+        return None;
+    }
+    let count = usize::from(raw_count);
+    let mut at = usize::try_from(raw_offset).ok()?;
     let mut out = Vec::new();
     for _ in 0..count.min(MOST_ENTRIES) {
         if !bytes.get(at..)?.starts_with(b"PK\x01\x02") {
             return None;
         }
-        let name_len = u16_at(bytes, at + 28)? as usize;
-        let extra = u16_at(bytes, at + 30)? as usize;
-        let comment = u16_at(bytes, at + 32)? as usize;
+        let name_len = usize::from(u16_at(bytes, at.checked_add(28)?)?);
+        let extra = usize::from(u16_at(bytes, at.checked_add(30)?)?);
+        let comment = usize::from(u16_at(bytes, at.checked_add(32)?)?);
+        let name_start = at.checked_add(46)?;
+        let name_end = name_start.checked_add(name_len)?;
         out.push(Entry {
-            name: String::from_utf8_lossy(bytes.get(at + 46..at + 46 + name_len)?).into_owned(),
-            method: u16_at(bytes, at + 10)?,
-            compressed: u64::from(u32_at(bytes, at + 20)?),
-            size: u64::from(u32_at(bytes, at + 24)?),
-            offset: u64::from(u32_at(bytes, at + 42)?),
+            name: String::from_utf8_lossy(bytes.get(name_start..name_end)?).into_owned(),
+            method: u16_at(bytes, at.checked_add(10)?)?,
+            compressed: u64::from(u32_at(bytes, at.checked_add(20)?)?),
+            size: u64::from(u32_at(bytes, at.checked_add(24)?)?),
+            offset: u64::from(u32_at(bytes, at.checked_add(42)?)?),
         });
-        at += 46 + name_len + extra + comment;
+        at = name_end.checked_add(extra)?.checked_add(comment)?;
     }
     Some(out)
 }
@@ -71,16 +83,18 @@ pub fn read(bytes: &[u8], entry: &Entry, limit: u64) -> Option<Vec<u8>> {
     if !bytes.get(at..)?.starts_with(b"PK\x03\x04") {
         return None;
     }
-    let name = u16_at(bytes, at + 26)? as usize;
-    let extra = u16_at(bytes, at + 28)? as usize;
-    let start = at + 30 + name + extra;
-    let data = bytes.get(start..start.checked_add(usize::try_from(entry.compressed).ok()?)?)?;
+    let name = usize::from(u16_at(bytes, at.checked_add(26)?)?);
+    let extra = usize::from(u16_at(bytes, at.checked_add(28)?)?);
+    let start = at.checked_add(30)?.checked_add(name)?.checked_add(extra)?;
+    let compressed = usize::try_from(entry.compressed).ok()?;
+    let end = start.checked_add(compressed)?;
+    let data = bytes.get(start..end)?;
     match entry.method {
-        0 => Some(data.to_vec()),
+        0 => (data.len() as u64 <= limit).then(|| data.to_vec()),
         8 => {
             let mut out = Vec::new();
             flate2::read::DeflateDecoder::new(data)
-                .take(limit + 1)
+                .take(limit.saturating_add(1))
                 .read_to_end(&mut out)
                 .ok()?;
             (out.len() as u64 <= limit).then_some(out)
@@ -197,5 +211,50 @@ mod tests {
         assert_eq!(file_count(&found), 0);
         found.extend(entries(&archive("docs/a.txt", b"hello")).unwrap());
         assert_eq!((found.len(), file_count(&found)), (2, 1));
+    }
+
+    #[test]
+    fn malformed_truncated_zip64_and_bomb_archives_fail_safely() {
+        // Empty and truncated buffers never panic.
+        assert!(entries(&[]).is_none());
+        let valid = archive("docs/a.txt", b"hello hello hello");
+        for cut in 0..valid.len() {
+            let _ = entries(&valid[..cut]);
+        }
+
+        // ZIP64 EOCD sentinels are rejected cleanly.
+        let mut zip64 = vec![0_u8; 22];
+        zip64[..4].copy_from_slice(b"PK\x05\x06");
+        zip64[10..12].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(entries(&zip64).is_none());
+
+        // Forged stored entry whose declared uncompressed size is tiny but payload exceeds limit.
+        let stored = pack(&[("big.bin", &vec![b'x'; 256])]);
+        let mut forged = entries(&stored).expect("valid stored archive");
+        forged[0].size = 4;
+        assert!(read(&stored, &forged[0], 32).is_none());
+        assert_eq!(
+            read(&stored, &forged[0], 256).expect("within limit").len(),
+            256
+        );
+
+        // Deflate bomb with forged header size is stopped at limit + 1 without exhausting memory.
+        let bomb = archive("bomb.txt", &vec![0_u8; 256 * 1024]);
+        let mut bomb_entries = entries(&bomb).expect("valid bomb header");
+        bomb_entries[0].size = 8;
+        assert!(read(&bomb, &bomb_entries[0], 1_024).is_none());
+
+        // u64::MAX limit never overflows `take(limit + 1)`.
+        let small = archive("ok.txt", b"safe");
+        let small_entries = entries(&small).expect("valid archive");
+        assert_eq!(
+            read(&small, &small_entries[0], u64::MAX).as_deref(),
+            Some(b"safe".as_slice())
+        );
+
+        // Extreme offset or length arithmetic returns None instead of panicking.
+        let mut bad_offset = small_entries[0].clone();
+        bad_offset.offset = u64::MAX;
+        assert!(read(&small, &bad_offset, 1024).is_none());
     }
 }

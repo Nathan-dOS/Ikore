@@ -14,7 +14,14 @@ use crate::tables::{Table, table_of};
 const PART: u64 = 16 * 1024 * 1024;
 /// Blocks, rows and slides read at most.
 const MOST_BLOCKS: usize = 20_000;
+const MOST_TABLE_ROWS: usize = 2_000;
 const MOST_COLUMNS: usize = 400;
+const MOST_SLIDES: usize = 300;
+const MOST_PARAGRAPHS_PER_SLIDE: usize = 500;
+const MOST_SHEETS: usize = 64;
+const MOST_SHARED_STRINGS: usize = 200_000;
+/// Text accumulated inside a single paragraph or table cell at most.
+const MOST_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// Parts inside one another past this are left out.
 const DEEPEST: usize = 32;
 
@@ -301,16 +308,22 @@ impl Word {
     }
 
     fn runs(&self, node: Node<'_, '_>, deep: usize, out: &mut Rich) {
-        if deep > DEEPEST {
+        if deep > DEEPEST || out.text.len() >= MOST_TEXT_BYTES {
             return;
         }
         for part in node.children() {
+            if out.text.len() >= MOST_TEXT_BYTES {
+                return;
+            }
             match part.tag_name().name() {
                 "r" => {
                     let about = child(part, "rPr");
                     let has = |name| on(about.and_then(|about| child(about, name)));
                     let from = out.text.len();
                     for piece in part.children() {
+                        if out.text.len() >= MOST_TEXT_BYTES {
+                            break;
+                        }
                         match piece.tag_name().name() {
                             "t" => out.text.push_str(piece.text().unwrap_or_default()),
                             "tab" => out.text.push(' '),
@@ -357,6 +370,7 @@ impl Word {
         let mut rows: Vec<Vec<Rich>> = node
             .children()
             .filter(|row| row.tag_name().name() == "tr")
+            .take(MOST_TABLE_ROWS)
             .map(|row| {
                 row.children()
                     .filter(|cell| cell.tag_name().name() == "tc")
@@ -438,7 +452,7 @@ pub fn slides(bytes: &[u8]) -> Option<Vec<Block>> {
         .collect();
     names.sort_unstable();
     let mut blocks = Vec::new();
-    for (at, (number, name)) in names.iter().enumerate() {
+    for (at, (number, name)) in names.iter().take(MOST_SLIDES).enumerate() {
         let text = package.part(name)?;
         let xml = parsed(&text)?;
         let mut lines = paragraphs(&xml).into_iter();
@@ -495,8 +509,9 @@ fn paragraphs(xml: &Document<'_>) -> Vec<(usize, String)> {
         .filter(|node| node.tag_name().name() == "p")
         .filter_map(|node| {
             let deep = child(node, "pPr")
-                .and_then(|about| attribute(about, "lvl")?.parse().ok())
-                .unwrap_or(0);
+                .and_then(|about| attribute(about, "lvl")?.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(8);
             let words: String = node
                 .descendants()
                 .filter(|node| node.tag_name().name() == "t")
@@ -505,6 +520,7 @@ fn paragraphs(xml: &Document<'_>) -> Vec<(usize, String)> {
             let words = words.trim();
             (!words.is_empty()).then(|| (deep, words.to_owned()))
         })
+        .take(MOST_PARAGRAPHS_PER_SLIDE)
         .collect()
 }
 
@@ -522,6 +538,7 @@ pub fn sheets(bytes: &[u8], limit: usize) -> Option<Vec<(String, Table)>> {
     for sheet in book
         .descendants()
         .filter(|node| node.tag_name().name() == "sheet")
+        .take(MOST_SHEETS)
     {
         let name = attribute(sheet, "name").unwrap_or("Sheet").to_owned();
         let Some(target) = attribute(sheet, "id").and_then(|id| relations.get(id)) else {
@@ -552,6 +569,7 @@ fn shared_words(package: &Package<'_>) -> Vec<String> {
     xml.root_element()
         .children()
         .filter(|node| node.tag_name().name() == "si")
+        .take(MOST_SHARED_STRINGS)
         .map(|node| {
             node.descendants()
                 // How a word is read aloud is not in the cell.
@@ -631,7 +649,7 @@ fn date_words(serial: f64) -> Option<String> {
         month_part - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    let minutes = (serial.fract() * 1_440.0).round() as i64;
+    let minutes = ((serial.fract() * 1_440.0).round() as i64).clamp(0, 1_439);
     Some(if minutes == 0 {
         format!("{year:04}-{month:02}-{day:02}")
     } else {
@@ -646,9 +664,16 @@ fn date_words(serial: f64) -> Option<String> {
 /// The column of `BC12`, from 0.
 fn column_of(place: &str) -> Option<usize> {
     let letters = place.bytes().take_while(u8::is_ascii_alphabetic);
-    let column = letters.fold(0_usize, |sum, letter| {
-        sum.saturating_mul(26) + usize::from(letter.to_ascii_uppercase() - b'A') + 1
-    });
+    let mut column = 0_usize;
+    for letter in letters {
+        column = column
+            .saturating_mul(26)
+            .saturating_add(usize::from(letter.to_ascii_uppercase() - b'A'))
+            .saturating_add(1);
+        if column > MOST_COLUMNS {
+            return Some(MOST_COLUMNS);
+        }
+    }
     column.checked_sub(1)
 }
 
@@ -657,7 +682,7 @@ fn sheet_table(xml: &Document<'_>, shared: &[String], dates: &[bool], limit: usi
     for row in xml
         .descendants()
         .filter(|node| node.tag_name().name() == "row")
-        .take(limit + 1)
+        .take(limit.saturating_add(1))
     {
         let mut cells: Vec<String> = Vec::new();
         for cell in row.children().filter(|node| node.tag_name().name() == "c") {
@@ -854,5 +879,81 @@ mod tests {
         assert_eq!(titles, ["1. First", "2. Last"]);
         assert!(blocks.iter().any(|block| matches!(block,
             Block::Callout { blocks, .. } if blocks.len() == 1)));
+    }
+
+    #[test]
+    fn malformed_or_pathological_office_files_fail_or_cap_safely() {
+        // Corrupt or missing XML parts return None cleanly.
+        assert!(document(&pack(&[("word/document.xml", b"<w:document><unclosed")])).is_none());
+        assert!(document(&pack(&[("other.xml", b"<x/>")])).is_none());
+        assert!(slides(&pack(&[("ppt/slides/slide1.xml", b"<p:sld><broken")])).is_none());
+        assert!(sheets(&pack(&[("xl/workbook.xml", b"<workbook><broken")]), 100).is_none());
+
+        // DTD / entity expansion payloads are rejected.
+        let dtd = b"<!DOCTYPE x [<!ENTITY a \"boom\">]><w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>&a;</w:t></w:r></w:p></w:body></w:document>";
+        assert!(document(&pack(&[("word/document.xml", dtd)])).is_none());
+
+        // Extreme Excel cell coordinates and usize::MAX row limit never overflow.
+        let huge_col_sheet = pack(&[
+            (
+                "xl/workbook.xml",
+                b"<workbook xmlns:r=\"r\"><sheets><sheet name=\"S\" r:id=\"a\"/></sheets></workbook>",
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                b"<Relationships><Relationship Id=\"a\" Target=\"worksheets/sheet1.xml\"/></Relationships>",
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                b"<worksheet><sheetData><row><c r=\"A1\" t=\"inlineStr\"><is><t>ok</t></is></c><c r=\"ZZZZZZZZZZZZZZZZZZZZZZZZZZZ1\"><v>99</v></c></row></sheetData></worksheet>",
+            ),
+        ]);
+        let parsed_sheets = sheets(&huge_col_sheet, usize::MAX).expect("valid sheet");
+        assert_eq!(parsed_sheets.len(), 1);
+        assert_eq!(parsed_sheets[0].1.head, ["ok"]);
+
+        // Many duplicate sheet references are bounded to MOST_SHEETS.
+        let sheet_tags: String = (0..MOST_SHEETS + 20)
+            .map(|i| format!("<sheet name=\"S{i}\" r:id=\"a\"/>"))
+            .collect();
+        let many_sheets = pack(&[
+            (
+                "xl/workbook.xml",
+                format!("<workbook xmlns:r=\"r\"><sheets>{sheet_tags}</sheets></workbook>")
+                    .as_bytes(),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                b"<Relationships><Relationship Id=\"a\" Target=\"worksheets/sheet1.xml\"/></Relationships>",
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                b"<worksheet><sheetData><row><c r=\"A1\"><v>1</v></c></row></sheetData></worksheet>",
+            ),
+        ]);
+        assert_eq!(
+            sheets(&many_sheets, 10).expect("capped sheets").len(),
+            MOST_SHEETS
+        );
+
+        // Huge Word tables are capped to MOST_TABLE_ROWS.
+        let rows = "<w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr>"
+            .repeat(MOST_TABLE_ROWS + 25);
+        let big_table =
+            format!("<w:document {W}><w:body><w:tbl>{rows}</w:tbl></w:body></w:document>");
+        let blocks =
+            document(&pack(&[("word/document.xml", big_table.as_bytes())])).expect("capped table");
+        assert!(matches!(
+            &blocks[0],
+            Block::Table { rows, .. } if rows.len() == MOST_TABLE_ROWS - 1
+        ));
+
+        // Near-midnight Excel serial dates clamp cleanly to 23:59 instead of 24:00.
+        assert_eq!(
+            date_words(36_526.999_99).as_deref(),
+            Some("2000-01-01 23:59")
+        );
+        assert_eq!(date_words(f64::NAN), None);
+        assert_eq!(date_words(f64::INFINITY), None);
     }
 }

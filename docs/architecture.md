@@ -480,7 +480,10 @@ symbols, data, tables, diffs, archives, Office documents, fonts), and the screen
 ([workspace_v4](../crates/ikore-ui/src/workspace_v4/mod.rs)) paints them: the tree
 is a virtual list, a long source draws only its lines in view, and nothing is
 fetched from the network. A Nebula or a Wiki beside the project is read only.
-Environment files are masked, never searched and never shown in a diff.
+Environment files are masked, never searched and never shown in a diff. The
+two-tier support and zero-crash fallback policy separating core readers from
+best-effort Office, font, and archive previews is documented in
+[workspace-reading-room.md](workspace-reading-room.md).
 
 Audio, video and PDF go through [ikore-media](../crates/ikore-media/src/lib.rs),
 which calls what Windows already has: the app ships no codec and no renderer, and

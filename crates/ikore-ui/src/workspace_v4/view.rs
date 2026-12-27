@@ -1727,11 +1727,13 @@ fn body(
             super::read_binary::sheets(model, &doc, &sheets, false, window, cx)
         }
         files::Kind::Document | files::Kind::Slides | files::Kind::Workbook => {
-            let why = if doc.truncated {
-                "it is too large"
-            } else {
-                "it is closed by a password or damaged"
-            };
+            let why = doc.preview_error.unwrap_or_else(|| {
+                if doc.truncated {
+                    "it is too large to preview here"
+                } else {
+                    "it is password-protected, damaged, or outside the basic preview limits"
+                }
+            });
             super::read_other::card_because(model, &doc, Some(why.into()), cx)
         }
         files::Kind::Database => super::read_binary::database(model, &doc, window, cx),

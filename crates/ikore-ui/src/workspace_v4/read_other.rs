@@ -1565,7 +1565,10 @@ pub(crate) fn zip(
 ) -> AnyElement {
     let entries = Arc::clone(&doc.zip);
     if entries.is_empty() {
-        return super::read_code::empty("This archive could not be listed.");
+        let why = doc
+            .preview_error
+            .unwrap_or("it is damaged, ZIP64, or could not be listed");
+        return card_because(model, doc, Some(why.into()), cx);
     }
     let selected = model
         .workspace_v4
@@ -1574,7 +1577,9 @@ pub(crate) fn zip(
         .min(entries.len() - 1);
     // A folder has a row of its own, and is not a file.
     let files = ikore_editor::archive::file_count(&entries);
-    let packed: u64 = entries.iter().map(|entry| entry.compressed).sum();
+    let packed: u64 = entries
+        .iter()
+        .fold(0_u64, |total, entry| total.saturating_add(entry.compressed));
     let list = entries.iter().take(500).enumerate().map(|(at, entry)| {
         div()
             .id(("ws-zip", at))
