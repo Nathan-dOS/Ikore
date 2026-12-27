@@ -113,6 +113,27 @@ impl Default for IsolatedTestEnvironment {
     }
 }
 
+/// A core on an isolated folder, with no credential, network or clock of the machine. The folder
+/// can be opened again, once the core before it is gone.
+pub fn open_isolated_core(
+    environment: &IsolatedTestEnvironment,
+    runtime: &Runtime,
+) -> Arc<AppCore> {
+    let dependencies = AppCoreDependencies {
+        credentials: Arc::new(MemoryCredentialStore::default()),
+        embedding_gateway: Arc::new(FixedEmbeddingGateway::default()),
+        clock: Arc::new(ManualClock::new(fixed_instant())),
+        jitter: Arc::new(FixedJitter::default()),
+        ..AppCoreDependencies::default()
+    };
+    AppCore::initialize_with_dependencies(
+        AppPaths::from_data_dir(environment.data_dir()),
+        runtime.handle().clone(),
+        dependencies,
+    )
+    .expect("isolated AppCore should initialize")
+}
+
 pub struct CoreTestHarness {
     runtime: Option<Runtime>,
     core: Arc<AppCore>,

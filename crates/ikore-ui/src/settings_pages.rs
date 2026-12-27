@@ -70,7 +70,7 @@ pub(crate) fn page_content(
 fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) -> PageContent {
     let rail_visible = !model.context_rail_collapsed(cx);
     let reduced_motion = model.app_reduced_motion || crate::motion::os_reduced_motion();
-    let current_theme = model.theme_mode;
+    let current_theme = theme::mode();
     // The dock's switch says whether it shows on the views that have it.
     let dock_shown = model.agent_dock.mode != Some(crate::agent_dock::DockMode::Hidden);
     let dock_follows = model.agent_dock.follow.enabled;

@@ -62,7 +62,7 @@ fn waiting() -> Vec<NeedsYouItem> {
 pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>) -> usize {
     if frame == 0 {
         // The real core knows nothing of this checkpoint: it would put an error in its place.
-        let core = model.detach_core();
+        let core = model.detach_core(cx);
         if let Some(probe) = &mut model.performance_probe {
             probe.keep_core(core);
         }

@@ -7,10 +7,15 @@
 #[allow(dead_code)]
 #[path = "../src/appearance"]
 mod appearance {
+    mod palettes;
+    pub(crate) mod profiles;
     pub(crate) mod typography;
 }
 #[path = "../src/fading_title.rs"]
 mod fading_title;
+#[allow(dead_code)]
+#[path = "../src/icons.rs"]
+mod icons;
 #[allow(dead_code)]
 #[path = "../src/theme.rs"]
 mod theme;

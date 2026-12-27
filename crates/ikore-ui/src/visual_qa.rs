@@ -14,7 +14,8 @@ use ikore_core::persistence_service::{Pulsation, PulsationStage, PulsationStatus
 use serde_json::json;
 
 use crate::app_model::{AppModel, AppView};
-use crate::appearance::typography::{self, Typography};
+use crate::appearance::profiles::{self, Look, Profile};
+use crate::appearance::service;
 use crate::motion;
 use crate::pipelines_v4::{IMPLEMENTATION, PipelinesTab, demo};
 use crate::theme::{self, ThemeMode};
@@ -434,17 +435,32 @@ impl VisualQaSession {
         })
     }
 
-    /// The typefaces of a profile over a scenario or a measure, from `IKORE_VISUAL_QA_FONTS`: a
-    /// person sees a pair on a real screen before the profiles can be chosen. An unknown name
-    /// stops the app, so a capture never shows the typefaces of today under another name.
-    pub(crate) fn typography_from_env() -> Option<&'static Typography> {
-        let measured = ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some();
-        if !measured {
-            Self::from_environment()?;
+    /// The profile that draws a scenario or a measure, from `IKORE_VISUAL_QA_PROFILE`, before the
+    /// profiles can be chosen. An unknown name stops the app, so a capture never shows the look of
+    /// today under another name.
+    fn profile_from_env() -> Option<&'static Profile> {
+        if !Self::under_qa() {
+            return None;
         }
-        let id = std::env::var("IKORE_VISUAL_QA_FONTS").ok()?;
-        (!id.trim().is_empty())
-            .then(|| typography::by_id(&id).unwrap_or_else(|| panic!("no profile is called {id}")))
+        let id = std::env::var("IKORE_VISUAL_QA_PROFILE").ok()?;
+        (!id.trim().is_empty()).then(|| {
+            profiles::PROFILES
+                .iter()
+                .find(|profile| profile.id() == id.trim())
+                .unwrap_or_else(|| panic!("no profile is called {id}"))
+        })
+    }
+
+    /// Whether this is the demonstration that offers the profiles in Settings
+    /// (`IKORE_VISUAL_QA_OFFER_PROFILES`). The app itself does from 12H on.
+    fn offers_profiles() -> bool {
+        Self::under_qa()
+            && std::env::var("IKORE_VISUAL_QA_OFFER_PROFILES").is_ok_and(|v| v.trim() == "1")
+    }
+
+    fn under_qa() -> bool {
+        ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some()
+            || Self::from_environment().is_some()
     }
 
     /// Reads optional `IKORE_VISUAL_QA_WINDOW_SIZE` (`WxH`) before creating the window.
@@ -458,6 +474,68 @@ impl VisualQaSession {
             && (960.0..=3840.0).contains(&width)
             && (640.0..=2160.0).contains(&height))
         .then_some((width, height))
+    }
+}
+
+/// Reads the saved appearance. A demonstration may show a profile over it, or make the first
+/// saves fail (`IKORE_VISUAL_QA_FAIL_SAVES`), for a person to see what the app says.
+pub(crate) fn start_appearance(
+    core: Option<std::sync::Arc<ikore_core::AppCore>>,
+    cx: &mut gpui::App,
+) {
+    let offered = VisualQaSession::offers_profiles();
+    let store = core.map(|core| -> std::sync::Arc<dyn service::Store> {
+        let failures = std::env::var("IKORE_VISUAL_QA_FAIL_SAVES")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|_| offered)
+            .unwrap_or(0);
+        if failures == 0 {
+            return core;
+        }
+        std::sync::Arc::new(FailsFirst {
+            store: core,
+            left: std::sync::atomic::AtomicU32::new(failures),
+        })
+    });
+    service::start(store, offered, cx);
+    if let Some(profile) = VisualQaSession::profile_from_env() {
+        let look = Look {
+            profile,
+            mode: theme::mode(),
+        };
+        // Without its typefaces it would show others under its name.
+        assert!(
+            service::available(look, cx),
+            "the typefaces of {} are not all here",
+            profile.id()
+        );
+        service::show_for_qa(look, cx);
+    }
+}
+
+/// A store whose first writes fail, for the demonstration.
+struct FailsFirst {
+    store: std::sync::Arc<ikore_core::AppCore>,
+    left: std::sync::atomic::AtomicU32,
+}
+
+impl service::Store for FailsFirst {
+    fn read(&self, key: &str) -> Result<Option<String>, String> {
+        service::Store::read(&*self.store, key)
+    }
+
+    fn write(&self, key: &str, value: &str) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let fails = self
+            .left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            });
+        if fails.is_ok() {
+            return Err("the demonstration refuses this save".into());
+        }
+        service::Store::write(&*self.store, key, value)
     }
 }
 
@@ -570,16 +648,14 @@ impl AppModel {
                     | VisualQaScenario::Notes(crate::notes_v4::shots::Shot::Real)
             );
             if !real {
-                let core = self.detach_core();
+                let core = self.detach_core(cx);
                 if let Some(qa) = self.visual_qa.as_mut() {
                     qa.core = core;
                 }
             }
 
             if let Some(mode) = theme_override {
-                self.theme_mode = mode;
-                theme::set_mode(mode);
-                crate::title_bar::paint(window);
+                service::show_for_qa(profiles::active().in_mode(mode), cx);
             }
             if let Some(rm) = rm_override {
                 self.app_reduced_motion = rm;
@@ -754,7 +830,7 @@ impl AppModel {
                     "status": "ready",
                     "scenario": qa.scenario.id(),
                     "theme": theme::mode().id(),
-                    "fonts": typography::active().id,
+                    "profile": profiles::active().profile.id(),
                     "reducedMotion": motion::reduced_motion(),
                     "viewportWidth": f32::from(window.viewport_size().width),
                     "viewportHeight": f32::from(window.viewport_size().height),

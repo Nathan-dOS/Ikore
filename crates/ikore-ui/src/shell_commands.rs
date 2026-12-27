@@ -11,12 +11,14 @@ use gpui::{Context, Window};
 use ikore_contracts::app_commands::AppCommandV1;
 
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::service::{self, Refusal};
 use crate::motion;
 use crate::settings::SettingsPage;
 use crate::theme::ThemeMode;
 use crate::work_panel::WorkPanelTab;
 
 const MAX_COMMAND_HISTORY: usize = 64;
+pub(crate) const SAVE_FAILED: &str = "Couldn\u{2019}t save appearance. Try again.";
 
 /// Named UI and domain commands dispatched by the shell, palette, and shortcuts (`N157`).
 #[allow(dead_code)]
@@ -379,15 +381,8 @@ impl AppModel {
                 self.close_command_palette(true, window, cx);
                 (true, "Closed command palette".into())
             }
-            UiCommand::ToggleTheme => {
-                let next = self.theme_mode.toggle();
-                self.set_theme_mode(next, Some(window), cx);
-                (true, format!("Theme switched to {}", next.label()))
-            }
-            UiCommand::SetTheme(mode) => {
-                self.set_theme_mode(mode, Some(window), cx);
-                (true, format!("Theme set to {}", mode.label()))
-            }
+            UiCommand::ToggleTheme => self.choose_theme_mode(crate::theme::mode().toggle(), cx),
+            UiCommand::SetTheme(mode) => self.choose_theme_mode(mode, cx),
             UiCommand::SetReducedMotion(enabled) => {
                 self.set_app_reduced_motion(enabled, cx);
                 (
@@ -528,15 +523,8 @@ impl AppModel {
                 self.back_to_home(cx);
                 (true, "Returned to Home".into())
             }
-            UiCommand::ToggleTheme => {
-                let next = self.theme_mode.toggle();
-                self.set_theme_mode(next, None, cx);
-                (true, format!("Theme switched to {}", next.label()))
-            }
-            UiCommand::SetTheme(mode) => {
-                self.set_theme_mode(mode, None, cx);
-                (true, format!("Theme set to {}", mode.label()))
-            }
+            UiCommand::ToggleTheme => self.choose_theme_mode(crate::theme::mode().toggle(), cx),
+            UiCommand::SetTheme(mode) => self.choose_theme_mode(mode, cx),
             UiCommand::SetReducedMotion(enabled) => {
                 self.set_app_reduced_motion(enabled, cx);
                 (
@@ -692,19 +680,32 @@ impl AppModel {
         self.select_view(target, cx);
     }
 
-    /// Updates theme mode, repaints the native window caption, and persists `ui.theme`.
-    pub(crate) fn set_theme_mode(
-        &mut self,
-        mode: ThemeMode,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        self.theme_mode = mode;
-        crate::theme::set_mode(mode);
-        if let Some(window) = window {
-            crate::title_bar::paint(window);
+    /// The theme commands: the mode of the look in use changes as soon as it is saved.
+    fn choose_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) -> (bool, String) {
+        match service::choose_mode(mode, cx) {
+            Ok(()) | Err(Refusal::Same) => (true, format!("Theme set to {}", mode.label())),
+            Err(refusal) => {
+                let why = match refusal {
+                    Refusal::Saving => "The appearance is still being saved.",
+                    Refusal::Unread | Refusal::Replaces => "Your saved appearance is unavailable.",
+                    _ => SAVE_FAILED,
+                };
+                self.set_status_message(why);
+                cx.notify();
+                (false, why.into())
+            }
         }
-        self.persist_ui_preference("ui.theme", mode.id());
+    }
+
+    /// The look in use, or what is known of the saved one, changed.
+    pub(crate) fn appearance_changed(&mut self, cx: &mut Context<Self>) {
+        let ended = cx.global::<service::Service>().outcome();
+        if ended != self.appearance_seen {
+            self.appearance_seen = ended;
+            if matches!(ended, Some((_, false))) {
+                self.set_status_message(SAVE_FAILED);
+            }
+        }
         cx.notify();
     }
 
@@ -728,15 +729,10 @@ impl AppModel {
             .and_then(|core| core.persistence().get_ui_preference(key).ok().flatten())
     }
 
-    /// Loads persisted theme and reduced-motion preferences once on startup (unless overridden
-    /// by QA env flags).
-    pub(crate) fn hydrate_ui_preferences(&mut self) {
-        if let Some(raw_theme) = self.read_ui_preference("ui.theme")
-            && let Some(mode) = ThemeMode::from_id(&raw_theme)
-        {
-            self.theme_mode = mode;
-            crate::theme::set_mode(mode);
-        }
+    /// Loads the saved appearance and reduced-motion preference once on startup (unless
+    /// overridden by QA env flags).
+    pub(crate) fn hydrate_ui_preferences(&mut self, cx: &mut Context<Self>) {
+        crate::visual_qa::start_appearance(self.core.clone(), cx);
         if let Some(raw_rm) = self.read_ui_preference("ui.reduced_motion") {
             let enabled = matches!(raw_rm.as_str(), "1" | "true" | "on");
             self.app_reduced_motion = enabled;

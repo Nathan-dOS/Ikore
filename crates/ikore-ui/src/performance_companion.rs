@@ -13,7 +13,7 @@ const STREAMING: [&str; 3] = [FIRST, SECOND, THIRD];
 pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>) -> usize {
     if frame == 0 {
         // The real core knows none of these conversations.
-        let core = model.detach_core();
+        let core = model.detach_core(cx);
         if let Some(probe) = &mut model.performance_probe {
             probe.keep_core(core);
         }

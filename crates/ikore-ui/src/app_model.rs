@@ -583,8 +583,8 @@ pub struct AppModel {
     /// appears, instead of only surfacing the "review(s) waiting" notice. See the UI flow plan
     /// Part 4.3; toggled from Settings > Runtime.
     pub(crate) auto_open_review: bool,
-    /// Active Dark/Light theme mode (`ui.theme`).
-    pub(crate) theme_mode: crate::theme::ThemeMode,
+    /// The last save of the appearance this window told about.
+    pub(crate) appearance_seen: Option<(u64, bool)>,
     /// App-level reduced motion override (`ui.reduced_motion`).
     pub(crate) app_reduced_motion: bool,
     /// `Ctrl+K` Command Palette (`OV12`).
@@ -674,7 +674,7 @@ impl AppModel {
         cx.on_app_quit(|model, cx| model.flush_pending_session(cx))
             .detach();
         model.restore_last_session(cx);
-        model.hydrate_ui_preferences();
+        model.hydrate_ui_preferences(cx);
         model.hydrate_pipelines_v4_local_state(cx);
         model.performance_probe = crate::performance::start_probe();
         model.quota.measured = model.performance_probe.is_some();
@@ -973,6 +973,9 @@ impl AppModel {
             cx.observe(&settings_modal.search, |model, _, cx| {
                 model.settings_search_changed(cx)
             }),
+            cx.observe_global::<crate::appearance::service::Service>(|model, cx| {
+                model.appearance_changed(cx)
+            }),
         ];
         subscriptions.extend(
             agent_prompt_inputs
@@ -1196,7 +1199,7 @@ impl AppModel {
             active_dropdown: None,
             choice_menu: None,
             auto_open_review: false,
-            theme_mode: crate::theme::mode(),
+            appearance_seen: None,
             app_reduced_motion: crate::motion::app_reduced_motion(),
             command_palette,
             shell_motion: crate::shell_commands::ShellMotionState::default(),
@@ -1304,7 +1307,8 @@ impl AppModel {
     }
 
     /// Puts the core and every backend aside, so the demonstration reads and writes nothing.
-    pub(crate) fn detach_core(&mut self) -> Option<Arc<AppCore>> {
+    pub(crate) fn detach_core(&mut self, cx: &mut Context<Self>) -> Option<Arc<AppCore>> {
+        crate::appearance::service::detach(cx);
         self.workspace_backend = None;
         self.pulsations_backend = None;
         self.vault_backend = None;

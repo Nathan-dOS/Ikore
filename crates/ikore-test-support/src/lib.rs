@@ -26,7 +26,8 @@ pub mod waiting_checkpoint;
 
 pub use controlled_gateway::ControlledLlmGateway;
 pub use core_harness::{
-    CoreTestHarness, DatabaseVersion, IsolatedTestEnvironment, migrate_up_to, upgrade_backup_prefix,
+    CoreTestHarness, DatabaseVersion, IsolatedTestEnvironment, migrate_up_to, open_isolated_core,
+    upgrade_backup_prefix,
 };
 pub use doubles::{
     FixedEmbeddingGateway, FixedJitter, ManualClock, MemoryClipboard, MemoryCredentialSetPause,

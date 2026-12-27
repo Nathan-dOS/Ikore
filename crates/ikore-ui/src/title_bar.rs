@@ -65,8 +65,19 @@ pub(crate) fn paint(window: &Window) {
     }
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(all(not(target_os = "windows"), not(test)))]
 pub(crate) fn paint(_window: &Window) {}
+
+#[cfg(test)]
+thread_local! {
+    /// The background each caption was painted with, in order.
+    pub(crate) static PAINTED: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn paint(_window: &Window) {
+    PAINTED.with_borrow_mut(|painted| painted.push(crate::theme::canvas_rgb()));
+}
 
 #[cfg(test)]
 mod tests {
