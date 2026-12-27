@@ -128,6 +128,13 @@ pub(crate) struct Shape {
     pub(crate) floating: Option<Shadow>,
 }
 
+impl Shape {
+    /// Whether what floats is told apart by its edge, for want of a shadow that does it.
+    fn is_flat(&self) -> bool {
+        self.floating.is_none_or(|shadow| shadow.blur < 10.0)
+    }
+}
+
 const fn shape(
     [control_radius, card_radius]: [f32; 2],
     [divider, outline]: [f32; 2],
@@ -159,7 +166,6 @@ pub(crate) struct Profile {
     pub(crate) typography: &'static Typography,
     /// A change that can be seen makes a new version, so a saved choice says what it was.
     pub(crate) version: u32,
-    #[allow(dead_code)] // Shown by the list in Settings, which comes in the next change.
     pub(crate) icon: Icon,
     pub(crate) shape: Shape,
     pub(crate) dark: Palette,
@@ -172,7 +178,6 @@ impl Profile {
         self.typography.id
     }
 
-    #[allow(dead_code)]
     pub(crate) fn title(&self) -> &'static str {
         self.typography.title
     }
@@ -299,6 +304,14 @@ impl Look {
         Self { mode, ..self }
     }
 
+    /// Its place among all the looks of its mode: 0 is the v4, `n` the profile `n - 1`.
+    pub(crate) fn place(self) -> usize {
+        PROFILES
+            .iter()
+            .position(|profile| profile.id() == self.profile.id())
+            .map_or(0, |place| place + 1)
+    }
+
     pub(crate) fn is_v4(self) -> bool {
         self.profile.id() == V4.id()
     }
@@ -311,7 +324,6 @@ impl Look {
     }
 
     /// "Ikore Default · Dark".
-    #[allow(dead_code)]
     pub(crate) fn label(self) -> String {
         format!("{} \u{b7} {}", self.profile.title(), self.mode.label())
     }
@@ -322,6 +334,23 @@ impl Look {
 
     pub(crate) fn floating_shadow(self) -> Vec<BoxShadow> {
         self.cast(self.profile.shape.floating)
+    }
+
+    /// The edge of what opens over the screen.
+    pub(crate) fn sheet_edge(self) -> Rgba {
+        let palette = self.palette();
+        let (divider, outline) = (rgb(palette.divider), rgb(palette.outline));
+        if self.is_v4() {
+            return match self.mode {
+                ThemeMode::Dark => outline,
+                ThemeMode::Light => crate::theme::mix(outline, divider, 0.5),
+            };
+        }
+        if self.profile.shape.is_flat() {
+            outline
+        } else {
+            divider
+        }
     }
 
     fn cast(self, shadow: Option<Shadow>) -> Vec<BoxShadow> {
@@ -402,10 +431,6 @@ pub(crate) fn active() -> Look {
 
 /// Everything drawn from now on uses `look`. Only `service` and the visual QA call it.
 pub(crate) fn set_active(look: Look) {
-    let place = PROFILES
-        .iter()
-        .position(|profile| profile.id() == look.profile.id())
-        .map_or(0, |place| place + 1);
-    let value = (place << 1) | usize::from(look.mode == ThemeMode::Light);
+    let value = (look.place() << 1) | usize::from(look.mode == ThemeMode::Light);
     with_active(|active| active.store(value, Ordering::Relaxed));
 }

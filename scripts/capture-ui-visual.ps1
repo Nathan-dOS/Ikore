@@ -268,8 +268,10 @@ try {
                     $env:IKORE_VISUAL_QA_READY_FILE = $readyFile
                     $env:IKORE_VISUAL_QA_WORKSPACE = $Workspace
                     $env:IKORE_VISUAL_QA_PROFILE = $Look
-                    $env:IKORE_VISUAL_QA_OFFER_PROFILES = ''
-                    $env:IKORE_VISUAL_QA_FAIL_SAVES = ''
+                    # The profiles are offered only in their own demonstration, until 12H.
+                    $offers = $scenario -eq 'demo-4g' -or ($scenario -like '4g-*' -and $scenario -ne '4g-fonts')
+                    $env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($offers) { '1' } else { '' }
+                    $env:IKORE_VISUAL_QA_FAIL_SAVES = if ($scenario -eq '4g-failed') { '1' } else { '' }
                     $env:IKORE_VISUAL_QA_EXIT_AFTER_MS = (($TimeoutSeconds + 5) * 1000).ToString()
 
                     $proc = Start-Process -FilePath $resolvedBinary -PassThru -WindowStyle Normal
@@ -295,7 +297,7 @@ try {
                     }
                     # A binary from before the profiles says nothing of them, and draws the v4.
                     $drawnLook = if ($readyPayload.PSObject.Properties['profile']) { $readyPayload.profile } else { 'v4' }
-                    $wantedLook = if ($Look) { $Look } else { 'v4' }
+                    $wantedLook = if ($Look) { $Look } elseif ($offers) { 'ikore-default' } else { 'v4' }
                     if ($drawnLook -ne $wantedLook) {
                         throw "$pngName was drawn with the look of $drawnLook, not $wantedLook"
                     }

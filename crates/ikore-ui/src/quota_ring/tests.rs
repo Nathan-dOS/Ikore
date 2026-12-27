@@ -19,6 +19,7 @@ use super::gallery::{Example, demo, overview, situations};
 use super::reading::{Account, Centre, Reading, short_span};
 use super::*;
 use crate::app_model::AppModel;
+use crate::appearance::profiles;
 use crate::motion::MotionTestGuard;
 use crate::theme;
 
@@ -229,8 +230,8 @@ fn each_provider_is_told_apart_by_its_bar_alone_and_stands_out_from_the_ground()
             // From 100% down to 5%: the start of the bar is what always shows.
             for at in 0..=48 {
                 let at = at as f32 * 100.0 / 48.0;
-                for tone in [1.0, face::inner_tone()] {
-                    let ink = theme::mix(face::ink(backend, at), ground, tone);
+                for tone in [1.0, face::inner_tone(mode)] {
+                    let ink = theme::mix(face::ink(profiles::active(), backend, at), ground, tone);
                     let contrast = face::contrast(ink, ground);
                     assert!(
                         contrast >= 3.0,
@@ -242,7 +243,10 @@ fn each_provider_is_told_apart_by_its_bar_alone_and_stands_out_from_the_ground()
         for (index, one) in FACES.into_iter().enumerate() {
             for other in FACES.into_iter().skip(index + 1) {
                 let far = |at: f32| {
-                    let (a, b) = (face::ink(one, at), face::ink(other, at));
+                    let (a, b) = (
+                        face::ink(profiles::active(), one, at),
+                        face::ink(profiles::active(), other, at),
+                    );
                     (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()
                 };
                 let texture = (face::stroke(one) == Stroke::Blocks)
@@ -257,7 +261,7 @@ fn each_provider_is_told_apart_by_its_bar_alone_and_stands_out_from_the_ground()
         let red = theme::danger();
         for backend in FACES {
             for at in 0..=30 {
-                let ink = face::ink(backend, at as f32);
+                let ink = face::ink(profiles::active(), backend, at as f32);
                 let far = (ink.r - red.r).abs() + (ink.g - red.g).abs() + (ink.b - red.b).abs();
                 assert!(far > 0.12, "{backend:?} at {at}% reads as a failure");
             }

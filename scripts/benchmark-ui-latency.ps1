@@ -2,7 +2,7 @@
 param(
     [string]$BinaryPath = '',
     [string]$OutputPath = '',
-    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff', 'companion-scale', 'pulsations-scale', 'home-scale', 'forge-scale', 'logs-scale', 'observatory-scale', 'workspace-scale', 'notes-scale', 'rail-live')]
+    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff', 'companion-scale', 'pulsations-scale', 'home-scale', 'forge-scale', 'logs-scale', 'observatory-scale', 'workspace-scale', 'notes-scale', 'rail-live', 'appearance-preview', 'appearance-apply')]
     [string]$Scenario = 'idle',
     [ValidatePattern('^\d{3,4}x\d{3,4}$')]
     [string]$WindowSize = '1440x900',
@@ -153,6 +153,7 @@ $previousSamples = if ($env:IKORE_BENCHMARK_UI_SAMPLES) { $env:IKORE_BENCHMARK_U
 $previousWarmup = if ($env:IKORE_BENCHMARK_UI_WARMUP) { $env:IKORE_BENCHMARK_UI_WARMUP } else { $env:HVC_BENCHMARK_UI_WARMUP }
 $previousScenario = if ($env:IKORE_BENCHMARK_UI_SCENARIO) { $env:IKORE_BENCHMARK_UI_SCENARIO } else { $env:HVC_BENCHMARK_UI_SCENARIO }
 $previousWindowSize = if ($env:IKORE_BENCHMARK_UI_WINDOW_SIZE) { $env:IKORE_BENCHMARK_UI_WINDOW_SIZE } else { $env:HVC_BENCHMARK_UI_WINDOW_SIZE }
+$previousOffer = $env:IKORE_VISUAL_QA_OFFER_PROFILES
 $process = $null
 $processMetrics = [System.Collections.Generic.List[object]]::new()
 
@@ -181,6 +182,8 @@ try {
     $env:HVC_BENCHMARK_UI_WARMUP = $WarmupSamples.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     $env:IKORE_BENCHMARK_UI_SCENARIO = $Scenario
     $env:HVC_BENCHMARK_UI_SCENARIO = $Scenario
+    # The profiles are offered only where they are measured, until 12H.
+    $env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($Scenario -like 'appearance-*') { '1' } else { '' }
     $env:IKORE_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
     $env:HVC_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
     # Uma janela oculta/minimizada deixa de receber animation frames no backend Win32.
@@ -265,10 +268,15 @@ try {
         privateMemoryBytes = [pscustomobject]@{
             p50 = Get-NearestRankPercentile -Values $privateMemory -Percentile 50
             p95 = Get-NearestRankPercentile -Values $privateMemory -Percentile 95
+            last = if ($privateMemory.Count) { $privateMemory[-1] } else { $null }
         }
     }) -Force
     $verdict = Get-LatencyVerdict -P95Ms $report.p95Ms -P99Ms $report.p99Ms -IdleP95Ms $idleP95
     $ready = -not $report.PSObject.Properties['fixtureReady'] -or [bool]$report.fixtureReady
+    # `appearance-*`: from a choice to the frame that shows it, against the limits of P11.
+    if ($report.PSObject.Properties['choices'] -and $null -ne $report.choices) {
+        $ready = $ready -and [bool]$report.choices.passed
+    }
     $report | Add-Member -NotePropertyName passed -NotePropertyValue ($ready -and $verdict.passed) -Force
     $report | Add-Member -NotePropertyName idleP95Ms -NotePropertyValue $idleP95 -Force
     $report | Add-Member -NotePropertyName thresholds -NotePropertyValue ([pscustomobject]@{
@@ -306,6 +314,7 @@ finally {
         @{ Name = 'HVC_BENCHMARK_UI_WARMUP'; Value = $previousWarmup },
         @{ Name = 'IKORE_BENCHMARK_UI_SCENARIO'; Value = $previousScenario },
         @{ Name = 'HVC_BENCHMARK_UI_SCENARIO'; Value = $previousScenario },
+        @{ Name = 'IKORE_VISUAL_QA_OFFER_PROFILES'; Value = $previousOffer },
         @{ Name = 'IKORE_BENCHMARK_UI_WINDOW_SIZE'; Value = $previousWindowSize },
         @{ Name = 'HVC_BENCHMARK_UI_WINDOW_SIZE'; Value = $previousWindowSize }
     )) {

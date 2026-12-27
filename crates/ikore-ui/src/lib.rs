@@ -86,6 +86,7 @@ mod observatory_v4_tests;
 mod performance;
 mod performance_agent_dock;
 mod performance_agents_canvas;
+mod performance_appearance;
 mod performance_companion;
 mod performance_forge;
 mod performance_home;
@@ -127,6 +128,9 @@ mod select_menu;
 mod selectable_message;
 mod session;
 mod settings;
+mod settings_appearance;
+#[cfg(test)]
+mod settings_appearance_tests;
 mod settings_host;
 mod settings_modal;
 mod settings_models;

@@ -233,7 +233,7 @@ pub(crate) fn catalog_items(model: &AppModel, cx: &gpui::App) -> Vec<PaletteItem
     let mut items = Vec::with_capacity(48);
 
     // 1. Commands
-    let next_theme = theme::mode().toggle();
+    let next_theme = model.mode_in_sight(cx).toggle();
     items.push(PaletteItem {
         id: "cmd:toggle-theme".into(),
         group: PaletteGroup::Commands,
@@ -636,7 +636,9 @@ impl AppModel {
             }
         }
 
+        // Over Settings (18), where it is opened from too, and under the menus (20).
         Some(
+            gpui::deferred(
             div()
                 .id("command-palette-backdrop")
                 .debug_selector(|| "command-palette-backdrop".into())
@@ -712,7 +714,8 @@ impl AppModel {
                                 )),
                         )
                         .child(list),
-                )
+                ))
+                .with_priority(19)
                 .into_any_element(),
         )
     }

@@ -26,11 +26,7 @@ pub(crate) fn look<E: Styled>(element: E) -> E {
     element
         .rounded(px(RADIUS))
         .border_1()
-        .border_color(theme::mix(
-            theme::border_strong(),
-            theme::border(),
-            if theme::is_dark() { 1.0 } else { 0.5 },
-        ))
+        .border_color(crate::appearance::profiles::active().sheet_edge())
         .bg(linear_gradient(
             180.0,
             linear_color_stop(lit, 0.0),

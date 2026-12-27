@@ -130,7 +130,7 @@ pub(crate) fn fixture(cx: &mut Context<AppModel>) -> AppModel {
     model
 }
 
-struct ModelHarness(Entity<AppModel>);
+pub(crate) struct ModelHarness(pub(crate) Entity<AppModel>);
 impl Render for ModelHarness {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.0.clone())

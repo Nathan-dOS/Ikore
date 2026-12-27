@@ -190,6 +190,14 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         "dark light theme appearance color palette contrast",
     ),
     entry(
+        "appearance-profile",
+        P::General,
+        "Appearance",
+        "Appearance profile",
+        "The typefaces, colours, corners and shadows of the app, chosen as a whole.",
+        "profile font typeface look style contrast theme appearance industrial modern compact comfortable high contrast",
+    ),
+    entry(
         "auto-open-review",
         P::General,
         "Workflow",
@@ -933,7 +941,8 @@ fn page_haystacks() -> &'static [String] {
 
 /// `None` when the query is blank (not searching); otherwise the matching pages in sidebar
 /// order, possibly empty.
-pub(crate) fn search(raw: &str) -> Option<Vec<SearchHit>> {
+/// The profiles are left out where the app does not offer them yet (`4G`, until 12H).
+pub(crate) fn search(raw: &str, profiles: bool) -> Option<Vec<SearchHit>> {
     let query = normalize(raw);
     if query.is_empty() {
         return None;
@@ -949,6 +958,7 @@ pub(crate) fn search(raw: &str) -> Option<Vec<SearchHit>> {
                     .iter()
                     .zip(entries)
                     .filter(|(entry, haystack)| entry.page == *page && matches(&query, haystack))
+                    .filter(|(entry, _)| profiles || entry.id != "appearance-profile")
                     .map(|(entry, _)| entry)
                     .collect();
                 (!hits.is_empty() || matches(&query, page_haystack)).then_some(SearchHit {
@@ -965,7 +975,7 @@ mod tests {
     use super::*;
 
     fn pages(query: &str) -> Vec<SettingsPage> {
-        search(query)
+        search(query, true)
             .unwrap_or_default()
             .into_iter()
             .map(|hit| hit.page)
@@ -994,7 +1004,7 @@ mod tests {
         assert!(pages("hotkeys").contains(&SettingsPage::Shortcuts));
         assert!(pages("experimental").contains(&SettingsPage::Labs));
         assert!(pages("ollama").contains(&SettingsPage::Embeddings));
-        let hits = search("timeout").unwrap();
+        let hits = search("timeout", true).unwrap();
         let timeouts = hits
             .iter()
             .find(|hit| hit.page == SettingsPage::Timeouts)
@@ -1005,7 +1015,7 @@ mod tests {
     #[test]
     fn turbo_and_quantization_queries_find_the_voice_model_setting() {
         for query in ["large-v3-turbo", "q5_0", "whisper.cpp"] {
-            let hits = search(query).unwrap();
+            let hits = search(query, true).unwrap();
             let voice = hits
                 .iter()
                 .find(|hit| hit.page == SettingsPage::Voice)
@@ -1022,9 +1032,9 @@ mod tests {
 
     #[test]
     fn blank_queries_are_not_a_search_and_unknown_words_find_nothing() {
-        assert!(search("").is_none());
-        assert!(search("   ").is_none());
-        assert_eq!(search("zzzz").unwrap().len(), 0);
+        assert!(search("", true).is_none());
+        assert!(search("   ", true).is_none());
+        assert_eq!(search("zzzz", true).unwrap().len(), 0);
     }
 
     #[test]

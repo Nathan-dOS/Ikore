@@ -32,7 +32,7 @@ const COMPACT: usize = 3;
 
 /// How the next write goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Fault {
+pub(crate) enum Fault {
     /// Nothing reaches the disk.
     Before,
     /// It reaches the disk, and the answer is still an error.
@@ -41,11 +41,11 @@ enum Fault {
 
 /// A store that counts what the app asks of it, over a real one or over memory.
 #[derive(Default)]
-struct Watched {
+pub(crate) struct Watched {
     real: Option<Arc<ikore_core::AppCore>>,
     memory: Mutex<HashMap<String, String>>,
     writes: AtomicUsize,
-    faults: Mutex<Vec<Fault>>,
+    pub(crate) faults: Mutex<Vec<Fault>>,
     unreadable: Mutex<bool>,
 }
 
@@ -57,19 +57,19 @@ impl Watched {
         })
     }
 
-    fn with(entries: &[(&str, &str)]) -> Arc<Self> {
+    pub(crate) fn with(entries: &[(&str, &str)]) -> Arc<Self> {
         let store = Self::default();
         let entries = entries.iter().map(|(k, v)| (k.to_string(), v.to_string()));
         store.memory.lock().unwrap().extend(entries);
         Arc::new(store)
     }
 
-    fn writes(&self) -> usize {
+    pub(crate) fn writes(&self) -> usize {
         self.writes.load(Ordering::Relaxed)
     }
 
     /// What is on disk now, past any fault.
-    fn raw(&self, key: &str) -> Option<String> {
+    pub(crate) fn raw(&self, key: &str) -> Option<String> {
         match &self.real {
             Some(real) => Store::read(&**real, key).unwrap(),
             None => self.memory.lock().unwrap().get(key).cloned(),
@@ -106,7 +106,7 @@ impl Store for Watched {
 }
 
 /// Opens the appearance of an app on `store`, as its first window does.
-fn open(cx: &mut TestAppContext, store: &Arc<Watched>, offered: bool) {
+pub(crate) fn open(cx: &mut TestAppContext, store: &Arc<Watched>, offered: bool) {
     cx.update(|cx| {
         cx.set_global(Fonts {
             missing: Vec::new(),

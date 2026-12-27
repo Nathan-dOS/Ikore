@@ -583,6 +583,8 @@ pub struct AppModel {
     /// appears, instead of only surfacing the "review(s) waiting" notice. See the UI flow plan
     /// Part 4.3; toggled from Settings > Runtime.
     pub(crate) auto_open_review: bool,
+    /// The draft of a profile in Settings (`4G`).
+    pub(crate) appearance_editor: crate::settings_appearance::AppearanceEditor,
     /// The last save of the appearance this window told about.
     pub(crate) appearance_seen: Option<(u64, bool)>,
     /// App-level reduced motion override (`ui.reduced_motion`).
@@ -1199,6 +1201,7 @@ impl AppModel {
             active_dropdown: None,
             choice_menu: None,
             auto_open_review: false,
+            appearance_editor: crate::settings_appearance::AppearanceEditor::new(cx),
             appearance_seen: None,
             app_reduced_motion: crate::motion::app_reduced_motion(),
             command_palette,
@@ -1407,7 +1410,19 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_rail);
-            let updates = if rail {
+            let preview = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_preview);
+            let apply = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_apply);
+            let updates = if preview {
+                crate::performance_appearance::preview(self, frame, cx)
+            } else if apply {
+                crate::performance_appearance::apply(self, frame, cx)
+            } else if rail {
                 crate::performance_rail::apply(self, frame, cx)
             } else if notes {
                 crate::performance_notes::apply(self, frame, cx)

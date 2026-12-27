@@ -28,6 +28,8 @@ pub(crate) struct PageContent {
     pub(crate) meta: Option<SharedString>,
     pub(crate) actions: Vec<AnyElement>,
     pub(crate) sections: Vec<(&'static str, AnyElement)>,
+    /// What stays in sight under the page, such as the end of a draft.
+    pub(crate) footer: Option<AnyElement>,
 }
 
 impl PageContent {
@@ -39,6 +41,7 @@ impl PageContent {
             meta: None,
             actions: Vec::new(),
             sections: Vec::new(),
+            footer: None,
         }
     }
 
@@ -59,6 +62,11 @@ impl PageContent {
 
     pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    pub(crate) fn footer(mut self, footer: Option<AnyElement>) -> Self {
+        self.footer = footer;
         self
     }
 
@@ -140,7 +148,7 @@ fn titled_section(
         .into_any_element()
 }
 
-fn row_frame(id: &str, highlighted: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn row_frame(id: &str, highlighted: bool) -> gpui::Stateful<gpui::Div> {
     let row_id = format!("settings-row:{id}");
     let selector = row_id.clone();
     div()

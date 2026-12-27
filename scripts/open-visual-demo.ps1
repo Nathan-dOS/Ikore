@@ -9,12 +9,19 @@
 
     -Workspace opens a real folder with the real core instead, still in a new data folder.
 
+    -Scenario demo-4g offers the profiles in Settings. What is applied there is saved in the
+    data folder of the run: -Again opens the last one, as the next start of the app would.
+
 .EXAMPLE
     .\scripts\open-visual-demo.ps1 -Theme light
 .EXAMPLE
     .\scripts\open-visual-demo.ps1 -Scenario 4b-edit-approve
 .EXAMPLE
     .\scripts\open-visual-demo.ps1 -Scenario demo-4d4 -Look compact
+.EXAMPLE
+    .\scripts\open-visual-demo.ps1 -Scenario demo-4g -FailSave
+.EXAMPLE
+    .\scripts\open-visual-demo.ps1 -Scenario demo-4g -Again
 #>
 [CmdletBinding()]
 param(
@@ -28,6 +35,10 @@ param(
     [Alias('Fonts')]
     [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
     [string]$Look = '',
+    # Makes the first save of a profile fail, to see what the app says.
+    [switch]$FailSave,
+    # Opens the data folder of the last `demo-4g` again.
+    [switch]$Again,
     [string]$Workspace = '',
     [string]$BinaryPath = ''
 )
@@ -41,17 +52,29 @@ if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
     throw "Build it first: cargo build --release -p ikore-app (missing $BinaryPath)"
 }
 
-$dataDir = Join-Path $repositoryRoot ('target\visual-demo\' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+$offersProfiles = $Scenario -eq 'demo-4g' -or ($Scenario -like '4g-*' -and $Scenario -ne '4g-fonts')
+$lastFile = Join-Path $repositoryRoot 'target\visual-demo\last-profiles.txt'
+if ($Again) {
+    if (-not $offersProfiles) { throw '-Again is for -Scenario demo-4g.' }
+    if (-not (Test-Path -LiteralPath $lastFile)) { throw 'Open -Scenario demo-4g once first.' }
+    $dataDir = (Get-Content -LiteralPath $lastFile -Raw).Trim()
+    if (-not (Test-Path -LiteralPath $dataDir -PathType Container)) { throw "The folder $dataDir is gone." }
+} else {
+    $dataDir = Join-Path $repositoryRoot ('target\visual-demo\' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    if ($offersProfiles) { Set-Content -LiteralPath $lastFile -Value $dataDir -Encoding utf8 }
+}
 
 $env:IKORE_DATA_DIR = $dataDir
 $env:HVC_DATA_DIR = $dataDir
-$env:IKORE_VISUAL_QA_THEME = $Theme
+# With the profiles, the saved choice says which mode it is, unless one is asked for.
+$env:IKORE_VISUAL_QA_THEME = if ($offersProfiles -and -not $PSBoundParameters.ContainsKey('Theme')) { '' } else { $Theme }
 $env:IKORE_VISUAL_QA_REDUCED_MOTION = if ($ReducedMotion) { '1' } else { '0' }
 $env:IKORE_VISUAL_QA_WINDOW_SIZE = $WindowSize
 $env:IKORE_VISUAL_QA_PROFILE = $Look
-Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS, `
-    Env:IKORE_VISUAL_QA_OFFER_PROFILES, Env:IKORE_VISUAL_QA_FAIL_SAVES -ErrorAction SilentlyContinue
+Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS -ErrorAction SilentlyContinue
+$env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($offersProfiles) { '1' } else { '' }
+$env:IKORE_VISUAL_QA_FAIL_SAVES = if ($FailSave) { '1' } else { '' }
 if ([string]::IsNullOrWhiteSpace($Workspace)) {
     $env:IKORE_VISUAL_QA_SCENARIO = $Scenario
 } else {

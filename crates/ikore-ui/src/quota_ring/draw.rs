@@ -13,6 +13,7 @@ use gpui::{
 use ikore_core::terminals::CliBackend;
 
 use super::face::{self, SLICES, Stroke, TRACK};
+use crate::appearance::profiles::{self, Look};
 use crate::theme;
 
 /// Side of a ring. The row at the top is 44 px high.
@@ -307,6 +308,7 @@ pub(crate) struct Ring {
     stale: bool,
     side: f32,
     first: bool,
+    look: Look,
 }
 
 impl Ring {
@@ -323,6 +325,7 @@ impl Ring {
             stale,
             side: RING,
             first: false,
+            look: profiles::active(),
         }
     }
 
@@ -332,7 +335,13 @@ impl Ring {
         self
     }
 
-    /// Larger than in the app, for the captures that compare the faces.
+    /// Drawn for another look than the one in use, in the preview of a profile.
+    pub(crate) fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+
+    /// Larger than in the app for the captures that compare the faces, smaller in a preview.
     pub(crate) fn side(mut self, side: f32) -> Self {
         self.side = side;
         self
@@ -341,6 +350,7 @@ impl Ring {
 
 struct Brush<'a> {
     bounds: Bounds<Pixels>,
+    look: Look,
     window: &'a mut Window,
     cx: &'a mut App,
 }
@@ -374,7 +384,8 @@ impl Brush<'_> {
         // Half a percent is less than half a pixel, and keeps the number of drawings small.
         let half = ((percent * 2.0).round() as u16).clamp(1, 200);
         let percent = f32::from(half) / 2.0;
-        let ink = |at: f32| theme::mix(face::ink(backend, at), theme::canvas(), tone);
+        let (look, ground) = (self.look, gpui::rgb(self.look.palette().canvas));
+        let ink = |at: f32| theme::mix(face::ink(look, backend, at), ground, tone);
         let id = band.id;
         match face::stroke(backend) {
             Stroke::Smooth => self.svg(format!("ring/line/{id}/{half}.svg"), 0.0, ink(0.0)),
@@ -467,9 +478,19 @@ impl Element for Ring {
         });
         let shown = slide(id, &self.left, first, window);
         let backend = self.backend;
-        let mut brush = Brush { bounds, window, cx };
+        let look = self.look;
+        let mut brush = Brush {
+            bounds,
+            look,
+            window,
+            cx,
+        };
         if shown.is_empty() {
-            let color = theme::mix(face::ink(backend, 0.0), theme::canvas(), 0.62);
+            let color = theme::mix(
+                face::ink(look, backend, 0.0),
+                gpui::rgb(look.palette().canvas),
+                0.62,
+            );
             brush.svg("ring/dashes.svg".into(), 0.0, color);
             return;
         }
@@ -479,7 +500,11 @@ impl Element for Ring {
             &[OUTER, INNER]
         };
         for (index, (band, left)) in bands.iter().zip(shown).enumerate() {
-            let tone = if index == 0 { 1.0 } else { face::inner_tone() };
+            let tone = if index == 0 {
+                1.0
+            } else {
+                face::inner_tone(look.mode)
+            };
             let tone = if self.stale { tone * 0.5 } else { tone };
             brush.band(backend, *band, 100.0, TRACK);
             brush.band(backend, *band, left, tone);
@@ -536,7 +561,8 @@ impl Line {
             return;
         }
         let ground = theme::surface_raised();
-        let ink = |at: f32| theme::mix(face::ink(self.backend, at), ground, tone);
+        let look = profiles::active();
+        let ink = |at: f32| theme::mix(face::ink(look, self.backend, at), ground, tone);
         let radius = px(self.height / 2.0);
         let mut quad = |x: f32, w: f32, color: Rgba, corners: Corners<Pixels>| {
             let area = Bounds {

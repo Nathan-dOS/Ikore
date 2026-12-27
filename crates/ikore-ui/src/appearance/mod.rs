@@ -6,13 +6,15 @@ pub(crate) mod font_catalog;
 mod font_tests;
 pub(crate) mod geometry;
 mod palettes;
-mod preferences;
+pub(crate) mod preferences;
+pub(crate) mod preview;
 #[cfg(test)]
 mod profile_tests;
 pub(crate) mod profiles;
 pub(crate) mod service;
 #[cfg(test)]
-mod service_tests;
+pub(crate) mod service_tests;
+pub(crate) mod shots;
 pub(crate) mod specimen;
 pub(crate) mod typography;
 

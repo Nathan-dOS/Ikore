@@ -137,6 +137,8 @@ pub(crate) enum VisualQaScenario {
     QuotaCard(QuotaCard),
     /// 4G: the six pairs of typefaces side by side.
     FontSpecimen,
+    /// 4G: the profiles in Settings.
+    Appearance(crate::appearance::shots::Shot),
 }
 
 /// The cards of the quota in the captures.
@@ -265,6 +267,9 @@ impl VisualQaScenario {
             "4f-rings" => Some(Self::QuotaRings),
             "demo-4f" => Some(Self::RingsDemo),
             "4g-fonts" => Some(Self::FontSpecimen),
+            raw if raw == "demo-4g" || raw.starts_with("4g-") => {
+                crate::appearance::shots::Shot::parse(raw).map(Self::Appearance)
+            }
             raw if raw.starts_with("4f-card-") => QuotaCard::ALL
                 .into_iter()
                 .find(|(_, id)| *id == raw)
@@ -365,6 +370,7 @@ impl VisualQaScenario {
             Self::LiveIconsAround => "4f-icons-around",
             Self::RingsDemo => "demo-4f",
             Self::FontSpecimen => "4g-fonts",
+            Self::Appearance(shot) => return shot.id().into(),
             Self::QuotaRings => "4f-rings",
             Self::QuotaCard(card) => QuotaCard::ALL
                 .into_iter()
@@ -1253,6 +1259,7 @@ impl AppModel {
                 }
                 self.toggle_notification_history(window, cx);
             }
+            VisualQaScenario::Appearance(shot) => self.open_appearance_shot(shot, window, cx),
             VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
             VisualQaScenario::PipelinesProject
             | VisualQaScenario::PulsesProject

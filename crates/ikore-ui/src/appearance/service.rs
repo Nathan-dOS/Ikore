@@ -99,8 +99,6 @@ pub(crate) struct Service {
 
 impl Global for Service {}
 
-// What the editor in Settings reads; it comes in the next change.
-#[allow(dead_code)]
 impl Service {
     pub(crate) fn offered(&self) -> bool {
         self.offered
@@ -306,7 +304,6 @@ pub(crate) fn choose_mode(mode: ThemeMode, cx: &mut App) -> Result<(), Refusal> 
     apply(look, generation, false, cx).map(|_| ())
 }
 
-#[allow(dead_code)]
 /// Reads the preferences again, after they could not be read.
 pub(crate) fn read_again(cx: &mut App) {
     let Some(service) = cx.try_global::<Service>() else {
@@ -325,6 +322,20 @@ pub(crate) fn read_again(cx: &mut App) {
 /// Shows a look for the session, saving nothing: the visual QA and the measures.
 pub(crate) fn show_for_qa(look: Look, cx: &mut App) {
     show(look, cx);
+}
+
+/// Says something else of the saved choice, or that a save is on its way, for the captures.
+pub(crate) fn pretend_for_qa(kept: Kept, saving: bool, cx: &mut App) {
+    if cx.has_global::<Service>() {
+        cx.update_global(|service: &mut Service, _| {
+            service.kept = kept;
+            service.saving = saving.then_some(Saving {
+                attempt: 0,
+                look: service.look,
+                done: None,
+            });
+        });
+    }
 }
 
 /// Forgets where choices are kept: a demonstration writes nothing, except the one that offers
