@@ -450,6 +450,12 @@ pub fn agent_color(role: AgentRole) -> Rgba {
     rgb(colors().agents[agent_place(role)].0)
 }
 
+/// Keep role identity through to the glyph. A Contract mark, for example,
+/// can have the same RGB as a warning but different small text.
+pub(crate) fn agent_words(role: AgentRole) -> Rgba {
+    rgb(colors().agents[agent_place(role)].1)
+}
+
 pub fn agent_soft_color(role: AgentRole) -> Rgba {
     rgb(colors().agents[agent_place(role)].2)
 }

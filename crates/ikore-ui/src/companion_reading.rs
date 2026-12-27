@@ -11,6 +11,7 @@ use ikore_core::companion_reach::{Attachment, AttachmentKind, Evidence, Evidence
 use ikore_core::persistence_service::{Need, NeedsYouItem};
 
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface as _};
 use crate::icons::Icon;
 use crate::selectable_message::SelectableMessage;
 use crate::theme;
@@ -145,6 +146,7 @@ fn attachment_card(
                 .flex_shrink_0()
                 .size(px(if floating { 24.0 } else { 28.0 }))
                 .rounded(px(8.0))
+                .card_corners()
                 .bg(theme::surface_raised())
                 .flex()
                 .items_center()
@@ -197,25 +199,24 @@ fn attachment_card(
     let card = if floating {
         // The floating window is a sheet: no box inside it.
         let marked = tone != theme::border_strong();
-        card.relative()
-            .border_b_1()
-            .border_color(theme::border())
-            .when(marked, |band| {
-                band.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(8.0))
-                        .bottom(px(8.0))
-                        .w(px(2.5))
-                        .rounded_r(px(2.0))
-                        .bg(tone),
-                )
-            })
+        card.relative().divider(Side::Bottom).when(marked, |band| {
+            band.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(8.0))
+                    .bottom(px(8.0))
+                    .w(px(2.5))
+                    .rounded_r(px(2.0))
+                    .bg(tone),
+            )
+        })
     } else if tone == theme::border_strong() {
         card.rounded(px(10.0))
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
     } else {
         crate::widgets::edged(tone, card)
     };
@@ -364,33 +365,41 @@ fn message_actions(message: &ChatMessage, cx: &mut Context<AppModel>) -> gpui::D
         .flex()
         .items_center()
         .gap(px(2.0))
-        .opacity(0.0)
-        .group_hover("companion-message", |row| row.opacity(1.0))
+        .when(crate::appearance::profiles::active().is_v4(), |row| {
+            row.opacity(0.0)
+                .group_hover("companion-message", |row| row.opacity(1.0))
+        })
         .when_some(text, |row, text| {
-            row.child(crate::chat_view::compact_icon_action(
-                SharedString::from(format!("chat-copy-message:{id}")),
-                Icon::Copy,
-                "Copy message",
-                theme::text_subtle(),
-                true,
-                cx,
-                move |_, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                },
-            ))
+            row.child(
+                crate::chat_view::compact_icon_action(
+                    SharedString::from(format!("chat-copy-message:{id}")),
+                    Icon::Copy,
+                    "Copy message",
+                    theme::text_subtle(),
+                    true,
+                    cx,
+                    move |_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                    },
+                )
+                .reveal_action("companion-message"),
+            )
         })
         .when(settled, |row| {
-            row.child(crate::chat_view::compact_icon_action(
-                SharedString::from(format!("chat-branch:{branch_id}")),
-                Icon::GitBranch,
-                "Branch from here: a new conversation with the history up to this message",
-                theme::text_subtle(),
-                true,
-                cx,
-                move |model, cx| {
-                    model.fork_chat_conversation(conversation.clone(), branch_id.clone(), cx)
-                },
-            ))
+            row.child(
+                crate::chat_view::compact_icon_action(
+                    SharedString::from(format!("chat-branch:{branch_id}")),
+                    Icon::GitBranch,
+                    "Branch from here: a new conversation with the history up to this message",
+                    theme::text_subtle(),
+                    true,
+                    cx,
+                    move |model, cx| {
+                        model.fork_chat_conversation(conversation.clone(), branch_id.clone(), cx)
+                    },
+                )
+                .reveal_action("companion-message"),
+            )
         })
 }
 
@@ -464,10 +473,12 @@ fn developer_message(
                         .px(px(12.0))
                         .py(px(8.0))
                         .rounded(px(12.0))
+                        .card_corners()
                         .rounded_br(px(4.0))
                         .bg(theme::accent_soft())
                         .border_1()
                         .border_color(if glow { theme::accent() } else { edge })
+                        .frame()
                         .text_size(px(if surface.floating() { 12.8 } else { 13.2 }))
                         .line_height(px(if surface.floating() { 19.0 } else { 20.0 }))
                         .child(message_body(message, cx)),
@@ -555,7 +566,10 @@ fn companion_message(
                 .text_size(px(if surface.floating() { 13.0 } else { 13.4 }))
                 .line_height(px(if surface.floating() { 20.0 } else { 21.7 }))
                 .when(glow, |text| {
-                    text.rounded(px(8.0)).bg(theme::accent_soft()).px(px(4.0))
+                    text.rounded(px(8.0))
+                        .row_corners()
+                        .bg(theme::accent_soft())
+                        .px(px(4.0))
                 })
                 .child(message_body(message, cx)),
         )
@@ -606,6 +620,7 @@ fn companion_message(
                 .bottom(px(-4.0))
                 .right_0()
                 .rounded(px(7.0))
+                .row_corners()
                 .bg(theme::surface_raised()),
         )
         .into_any_element()
@@ -786,6 +801,7 @@ pub(crate) fn suggestions(
                 )
                 .tab_index(0)
                 .rounded(px(9.0))
+                .control_corners()
                 .focus_visible(|row| row.bg(theme::surface_hover()))
                 .text_size(px(12.5))
                 .text_color(theme::text_muted())
@@ -861,7 +877,7 @@ pub(crate) fn reach_line(
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .text_color(theme::amber())
+                    .text_color(theme::words(theme::amber()))
                     .child(icon(Icon::TriangleAlert, px(12.0), theme::amber()))
                     .child(note)
                     .child(info_tip(
@@ -916,9 +932,9 @@ pub(crate) fn disclosure(
             .mb(px(8.0))
             .px(px(10.0))
             .py(px(7.0))
-            .rounded(px(9.0))
+            .rounded(px(9.0)).card_corners()
             .border_1()
-            .border_color(theme::warning())
+            .border_color(theme::warning()).frame()
             .bg(theme::warning_soft())
             .flex()
             .items_center()
@@ -964,6 +980,7 @@ pub(crate) fn send_button(
         .flex_shrink_0()
         .size(px(size))
         .rounded(px(9.0))
+        .control_corners()
         .flex()
         .items_center()
         .justify_center()

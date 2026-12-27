@@ -12,6 +12,7 @@ use ikore_editor::{parse_chat_content, parse_markdown};
 use crate::agents::CliModelPickerTarget;
 use crate::agents_view::cli_model_picker_panel;
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::theme;
 
 use crate::selectable_message::SelectableMessage;
@@ -196,6 +197,7 @@ fn start(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                                 )
                                 .tab_index(0)
                                 .rounded(px(9.0))
+                                .control_corners()
                                 .focus_visible(|row| row.bg(theme::surface_hover()))
                                 .when(!available || busy, |row| row.cursor_default().opacity(0.55))
                                 .when(available && !busy, |row| {
@@ -274,10 +276,10 @@ fn away(model: &AppModel, id: &str, cx: &mut Context<AppModel>) -> AnyElement {
         .child(
             div()
                 .size(px(46.0))
-                .rounded(px(12.0))
+                .rounded(px(12.0)).card_corners()
                 .border_1()
                 .border_dashed()
-                .border_color(theme::border_strong())
+                .border_color(theme::border_strong()).frame()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -579,8 +581,7 @@ fn reading(model: &AppModel, id: &str, cx: &mut Context<AppModel>) -> AnyElement
             div()
                 .w_full()
                 .flex_shrink_0()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .bg(theme::surface())
                 .pt(px(10.0))
                 .pb(px(11.0))
@@ -1047,6 +1048,7 @@ fn composer_model_control(model: String, enabled: bool, cx: &mut Context<AppMode
         .h(px(20.0))
         .px(px(4.0))
         .rounded(px(5.0))
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()
@@ -1229,12 +1231,14 @@ pub(crate) fn render_tool_call(tool: ChatToolCall) -> impl IntoElement {
     div()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(if tool.status == "failed" {
             theme::danger()
         } else {
             theme::border()
         })
+        .frame()
         .bg(theme::surface_raised())
         .child(
             div()
@@ -1337,6 +1341,7 @@ fn queued_messages(
                 .debug_selector(move || format!("chat-queued:{index}"))
                 .px_2()
                 .rounded_md()
+                .card_corners()
                 .bg(theme::canvas())
                 .flex()
                 .items_center()
@@ -1404,7 +1409,7 @@ pub(crate) fn compact_icon_action(
     enabled: bool,
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let debug_id = id.clone();
     div()
         .id(id)
@@ -1412,12 +1417,19 @@ pub(crate) fn compact_icon_action(
         .flex_shrink_0()
         .size(px(30.0))
         .rounded_md()
+        .control_corners()
         .flex()
         .items_center()
         .justify_center()
         .opacity(if enabled { 1.0 } else { 0.45 })
         .tab_index(0)
-        .focus_visible(|style| style.border_1().border_color(ink))
+        .focus_visible(|style| {
+            if crate::appearance::profiles::active().is_v4() {
+                style.border_1().border_color(ink)
+            } else {
+                style.border_2().border_color(theme::accent())
+            }
+        })
         .tooltip(crate::widgets::text_tooltip(tooltip))
         .when(enabled, |button| {
             button
@@ -1426,7 +1438,6 @@ pub(crate) fn compact_icon_action(
                 .on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
         })
         .child(crate::widgets::icon(glyph, px(15.0), ink))
-        .into_any_element()
 }
 
 pub(crate) fn action(
@@ -1478,9 +1489,10 @@ fn warning(message: &'static str) -> impl IntoElement {
     div()
         .p_3()
         .rounded_md()
+        .card_corners()
         .bg(theme::warning_soft())
         .text_sm()
-        .text_color(theme::warning())
+        .text_color(theme::words(theme::warning()))
         .child(message)
 }
 

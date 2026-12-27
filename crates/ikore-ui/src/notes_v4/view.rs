@@ -16,6 +16,7 @@ use super::{
     STAGGERED, Spoken, TAB_COMES, TAB_STEP, WALL_PAD, count,
 };
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::motion;
 use crate::theme;
@@ -167,6 +168,7 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .h(px(24.0))
         .px(px(9.0))
         .rounded(px(12.0))
+        .control_corners()
         .border_1()
         .border_color(if all {
             theme::mix(theme::accent(), theme::border_strong(), 0.55)
@@ -181,6 +183,7 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .cursor_pointer()
         .hover(|chip| chip.bg(theme::surface_hover()))
         .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(9., 0., theme::accent())
         .child(
             canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
                 .absolute()
@@ -423,6 +426,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
+                .row_corners()
                 .cursor_pointer()
                 .when(index == lit, |row| row.bg(theme::surface_hover()))
                 .hover(|row| row.bg(theme::surface_hover()))
@@ -483,8 +487,10 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .w(px(SEARCH_WIDTH + 120.0))
             .p(px(4.0))
             .rounded(px(9.0))
+            .row_corners()
             .border_1()
             .border_color(theme::border_strong())
+            .control_edge(None)
             .bg(theme::surface())
             .shadow(theme::floating_shadow())
             .occlude()
@@ -584,7 +590,7 @@ pub(crate) fn voice_segment(model: &AppModel) -> Option<AnyElement> {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_color(ink)
+            .text_color(theme::words(ink))
             .child(icon(Icon::Mic, px(12.0), ink))
             .child(dot)
             .child(words)

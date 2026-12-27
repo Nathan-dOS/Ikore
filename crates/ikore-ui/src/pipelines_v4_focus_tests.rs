@@ -169,3 +169,44 @@ fn the_branch_menu_finds_a_branch_or_names_a_new_one(cx: &mut gpui::TestAppConte
     click(visual, "topline-branch");
     assert!(!model.read_with(visual, |m, _| m.sky.branch_switcher.dropdown_open));
 }
+
+#[gpui::test]
+fn appearance_canvas_keeps_the_camera_bounds_and_link_hit_area(cx: &mut gpui::TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let (model, visual) = demo(cx);
+    let bounds = |visual: &mut VisualTestContext| {
+        [
+            "pipeline-tile:create-feature",
+            "pipeline-tile:implementation",
+        ]
+        .map(|id| visual.debug_bounds(id).unwrap())
+    };
+    let tiles = bounds(visual);
+    let zoom = model.read_with(visual, |m, _| m.pipelines_v4.stage.camera.k);
+    let between = point(
+        (tiles[0].right() + tiles[1].left()) * 0.5,
+        tiles[0].center().y,
+    );
+    for profile in &crate::appearance::profiles::PROFILES {
+        for mode in [
+            crate::theme::ThemeMode::Dark,
+            crate::theme::ThemeMode::Light,
+        ] {
+            let look = crate::appearance::profiles::Look { profile, mode };
+            visual.update(|_, cx| crate::appearance::service::show_for_qa(look, cx));
+            model.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+            assert_eq!(bounds(visual), tiles, "{}", look.label());
+            visual.simulate_mouse_move(between, None, Modifiers::none());
+            visual.run_until_parked();
+            model.read_with(visual, |m, _| {
+                assert_eq!(m.pipelines_v4.stage.camera.k, zoom);
+                let index = m.pipelines_v4.stage.hovered_link.expect("hit on link");
+                assert_eq!(m.pipelines_v4.inter_arrows[index].label, "feature created");
+            });
+            visual.simulate_mouse_move(tiles[1].center(), None, Modifiers::none());
+            visual.run_until_parked();
+            assert!(model.read_with(visual, |m, _| m.pipelines_v4.stage.hovered_link.is_none()));
+        }
+    }
+}

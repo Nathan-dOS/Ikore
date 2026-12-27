@@ -16,6 +16,7 @@ use super::thumb::faded;
 use super::world::{ACTION_HEIGHT, AGENT_HEIGHT, GraphNode, Rect};
 use super::{NodeRuntimeView, ParallelKind, PipelineTileEntry, TileUrgency, loop_round_chip};
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{icon, text_tooltip};
@@ -64,9 +65,13 @@ pub(crate) fn action_title(kind: ActionNodeKind) -> (&'static str, &'static str)
 
 /// The colour of a role, read from what the agent is called in the definition.
 pub(crate) fn role_color(id: &str) -> gpui::Rgba {
+    theme::agent_color(role_of(id))
+}
+
+pub(crate) fn role_of(id: &str) -> AgentRole {
     let id = id.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
-    theme::agent_color(if has(&["intake", "triage", "router"]) {
+    if has(&["intake", "triage", "router"]) {
         AgentRole::IntakeRouter
     } else if has(&["spec", "plan", "architect"]) {
         AgentRole::TaskSpecifier
@@ -86,7 +91,7 @@ pub(crate) fn role_color(id: &str) -> gpui::Rgba {
         AgentRole::NotesScribe
     } else {
         AgentRole::BackendAgent
-    })
+    }
 }
 
 /// The model as people say it; the CLI's name when the definition leaves the model open.
@@ -317,9 +322,10 @@ pub(crate) fn agent_block(
         .w(px(frame.rect.w))
         .h(px(AGENT_HEIGHT * frame.scale))
         .opacity(frame.opacity)
-        .rounded(s(10.0))
+        .rounded(s(crate::appearance::geometry::card_radius(10.0)))
         .border_1()
         .border_color(border)
+        .frame()
         .bg(theme::surface())
         .when(frame.dragging, |block| {
             block.shadow(theme::card_shadow()).cursor_grabbing()
@@ -478,7 +484,7 @@ pub(crate) fn agent_block(
                         .items_center()
                         .gap(s(5.0))
                         .text_size(t(11.5))
-                        .text_color(ink)
+                        .text_color(theme::words(ink))
                         .child(div().size(s(6.0)).rounded_full().bg(ink))
                         .child(state),
                 )
@@ -509,6 +515,7 @@ pub(crate) fn agent_block(
                             .rounded(s(4.0))
                             .border_1()
                             .border_color(theme::border())
+                            .frame()
                             .truncate()
                             .font_family(theme::code_font())
                             .text_size(t(10.5))
@@ -558,7 +565,7 @@ fn mark_chip(tile: &str, block: &str, mark: Mark, frame: &BlockFrame) -> AnyElem
             theme::ui_font()
         })
         .text_size(t(10.0))
-        .text_color(mark.ink)
+        .text_color(theme::words(mark.ink))
         .tooltip(text_tooltip(mark.tip))
         .map(|chip| {
             // The UI font has no parallel sign: two bars say it.
@@ -592,8 +599,10 @@ fn jumps(
             .debug_selector(move || selector.clone())
             .size(px(24.0))
             .rounded(px(7.0))
+            .control_corners()
             .border_1()
             .border_color(theme::border_strong())
+            .control_edge(None)
             .bg(theme::surface())
             .shadow(theme::card_shadow())
             .flex()
@@ -601,6 +610,14 @@ fn jumps(
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.border_color(theme::accent()))
+            .when(!selected, |s| s.reveal_action(group.clone()))
+            .when(
+                selected && !crate::appearance::profiles::active().is_v4(),
+                |s| {
+                    s.tab_index(0)
+                        .focus_visible(|style| style.border_2().border_color(theme::accent()))
+                },
+            )
             .tooltip(text_tooltip(tip))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |model, _, window, cx| {
@@ -615,9 +632,13 @@ fn jumps(
         .right(px(8.0))
         .flex()
         .gap(px(3.0))
-        .when(!selected, |row| {
-            row.invisible().group_hover(group, |style| style.visible())
-        })
+        .when(
+            !selected && crate::appearance::profiles::active().is_v4(),
+            |row| {
+                row.invisible()
+                    .group_hover(group.clone(), |style| style.visible())
+            },
+        )
         .child(jump(
             "logs",
             Icon::ScrollText,
@@ -673,7 +694,7 @@ pub(crate) fn action_block(
         .w(px(frame.rect.w))
         .h(px(ACTION_HEIGHT * frame.scale))
         .opacity(frame.opacity)
-        .rounded(s(10.0))
+        .rounded(s(crate::appearance::geometry::card_radius(10.0)))
         .border_1()
         .border_dashed()
         .border_color(if urgency == TileUrgency::Idle {
@@ -733,7 +754,7 @@ pub(crate) fn action_block(
                 .text_size(t(11.0))
                 .line_height(s(14.0))
                 .text_color(if state.is_some() {
-                    ink
+                    theme::words(ink)
                 } else {
                     theme::text_subtle()
                 })
@@ -928,8 +949,10 @@ impl Render for BlockCard {
             .w(px(330.0))
             .p(px(12.0))
             .rounded(px(theme::RADIUS_CARD))
+            .card_corners()
             .border_1()
             .border_color(theme::border_strong())
+            .frame()
             .bg(theme::surface())
             .shadow(theme::floating_shadow())
             .font_family(theme::ui_font())
@@ -974,7 +997,7 @@ impl Render for BlockCard {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_color(*ink)
+                            .text_color(theme::words(*ink))
                             .child(value.clone()),
                     )
             }))

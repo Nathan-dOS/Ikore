@@ -14,6 +14,7 @@ use super::glide::{SHAKES, glide};
 use super::view::{chip, health_ink, health_words, light, meter, mono, note, placed, state_chip};
 use super::{Hold, card_key, steps};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::home_v4::part;
 use crate::icons::Icon;
 use crate::needs_you::words::count;
@@ -42,8 +43,10 @@ impl Render for CardDrag {
             .px(px(10.0))
             .py(px(9.0))
             .rounded(px(9.0))
+            .card_corners()
             .border_1()
             .border_color(theme::accent())
+            .frame()
             .bg(theme::surface_raised())
             .shadow(theme::floating_shadow())
             .text_size(px(13.0))
@@ -193,9 +196,7 @@ fn column(
         .min_w(px(NARROWEST))
         .h_full()
         .left(px(shake))
-        .when(index > 0, |column| {
-            column.border_l_1().border_color(theme::border())
-        })
+        .when(index > 0, |column| column.divider(Side::Left))
         .when_some(ground, |column, ground| column.bg(ground))
         .flex()
         .flex_col()
@@ -257,7 +258,7 @@ fn head(model: &AppModel, each: Column, number: usize, cx: &mut Context<AppModel
             })
             .when(each == Column::Now, |words| {
                 words.text_color(if number >= desk.limit {
-                    super::view::limit_ink(model)
+                    theme::words(super::view::limit_ink(model))
                 } else {
                     theme::text_subtle()
                 })
@@ -282,7 +283,7 @@ fn limit_steps(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 to: usize,
                 tip: &'static str,
                 cx: &mut Context<AppModel>| {
-        crate::widgets::small_icon_button(
+        crate::widgets::small_icon_control(
             id,
             glyph,
             tip,
@@ -292,13 +293,17 @@ fn limit_steps(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 model.do_in_forge(Act::SetLimit(to as u32), cx);
             },
         )
+        .reveal_action("forge-now-head")
     };
     let fewer = limit.saturating_sub(1);
     let can = desk.in_now() <= fewer;
     div()
         .flex()
-        .opacity(0.0)
-        .group_hover("forge-now-head", |style| style.opacity(1.0))
+        .when(crate::appearance::profiles::active().is_v4(), |steps| {
+            steps
+                .opacity(0.0)
+                .group_hover("forge-now-head", |style| style.opacity(1.0))
+        })
         .when(can, |steps| {
             steps.child(step(
                 "forge-limit-less",
@@ -328,6 +333,7 @@ fn add(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .h(px(36.0))
         .px(px(10.0))
         .rounded(px(9.0))
+        .control_corners()
         .border_1()
         .border_dashed()
         .border_color(theme::border_strong())
@@ -343,6 +349,7 @@ fn add(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .text_color(theme::accent())
         })
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(10., 0., theme::accent())
         .on_click(cx.listener(|model, _, _, cx| model.begin_feature(None, Some("add-card"), cx)))
         .child(placed(model, "add-card"))
         .child(icon(Icon::Plus, px(13.0), theme::text_muted()))
@@ -375,7 +382,7 @@ fn small_line(glyph: Icon, ink: gpui::Rgba, words: String) -> Div {
         .gap(px(6.0))
         .text_size(px(11.5))
         .line_height(px(15.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(div().pt(px(1.5)).child(icon(glyph, px(11.5), ink)))
         .child(div().min_w_0().child(words))
 }
@@ -428,17 +435,22 @@ fn card_view(
         .pt(px(9.0))
         .pb(px(9.0))
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
         .border_color(if selected {
             theme::mix(theme::accent(), theme::border_strong(), 0.6)
         } else {
             theme::border()
         })
-        .bg(if creating {
-            theme::surface()
-        } else {
-            theme::surface_raised()
-        })
+        .bg(
+            if selected && !crate::appearance::profiles::active().is_v4() {
+                theme::accent_soft()
+            } else if creating {
+                theme::surface()
+            } else {
+                theme::surface_raised()
+            },
+        )
         .when(creating, |card| {
             card.border_dashed().border_color(if selected {
                 theme::accent()
@@ -452,6 +464,7 @@ fn card_view(
             style.border_color(theme::mix(theme::accent(), theme::border_strong(), 0.45))
         })
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(10., 9., theme::accent())
         .flex()
         .flex_col()
         .gap(px(6.0))

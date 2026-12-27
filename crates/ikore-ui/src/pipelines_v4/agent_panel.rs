@@ -16,6 +16,7 @@ use super::{
     check_instructions_utf8_limits,
 };
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{ButtonVariant, icon, info_tip, small_btn, switch, text_tooltip};
@@ -176,8 +177,10 @@ fn identity(
                 .px(px(10.0))
                 .py(px(7.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface_raised())
                 .text_size(px(12.0))
                 .text_color(theme::text_muted())
@@ -268,8 +271,10 @@ fn model_field(
         .debug_selector(|| "work-agent-models".into())
         .p(px(4.0))
         .rounded(px(8.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -293,6 +298,7 @@ fn model_field(
                         .h(px(26.0))
                         .px(px(8.0))
                         .rounded(px(6.0))
+                        .control_corners()
                         .flex()
                         .items_center()
                         .justify_between()
@@ -535,7 +541,7 @@ fn permission_row(label: &'static str, held: Option<bool>) -> gpui::Div {
                     .justify_center()
                     .text_size(px(10.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
+                    .text_color(theme::words(ink))
                     .child(letter),
             )
         })
@@ -615,7 +621,7 @@ fn note(text: impl Into<SharedString>, ink: gpui::Rgba) -> gpui::Div {
     div()
         .min_w_0()
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(text.into())
 }
 
@@ -871,8 +877,10 @@ fn drawer(id: &'static str) -> gpui::Div {
         .debug_selector(move || id.into())
         .p(px(10.0))
         .rounded(px(8.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -941,12 +949,14 @@ fn skill_card(
         .debug_selector(move || selector.clone())
         .p(px(9.0))
         .rounded(px(7.0))
+        .card_corners()
         .border_1()
         .border_color(if deleting {
             theme::danger()
         } else {
             theme::border()
         })
+        .frame()
         .bg(theme::surface())
         .flex()
         .flex_col()

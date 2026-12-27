@@ -9,6 +9,7 @@ use ikore_core::chat_service::{ChatExecutionTargetRequest, ConversationMark};
 use ikore_core::companion_reach::Evidence;
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::companion_hub::CompanionPanelTab;
 use crate::icons::Icon;
 use crate::theme;
@@ -33,8 +34,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .h(px(38.0))
                 .pl(px(6.0))
                 .pr(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .child(tab_button(
@@ -84,8 +84,7 @@ fn section(
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(11.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -325,6 +324,7 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     .rounded(px(4.0))
                     .border_1()
                     .border_color(theme::border())
+                    .frame()
                     .bg(theme::surface_raised())
                     .text_size(px(10.5))
                     .line_height(px(16.0))
@@ -421,6 +421,7 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 .px(px(10.0))
                 .py(px(8.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .bg(theme::danger_soft())
                 .flex()
                 .flex_col()
@@ -474,6 +475,7 @@ fn switch_row(
         .px(px(7.0))
         .py(px(5.0))
         .rounded(px(7.0))
+        .row_corners()
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -578,9 +580,9 @@ fn scope_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     .mt(px(10.0))
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(8.0)).card_corners()
                     .border_1()
-                    .border_color(theme::warning())
+                    .border_color(theme::warning()).frame()
                     .bg(theme::warning_soft())
                     .flex()
                     .flex_col()

@@ -41,7 +41,7 @@ pub(crate) fn capacity(
                 .text_color(if ink == theme::running() {
                     theme::text()
                 } else {
-                    ink
+                    theme::words(ink)
                 })
                 .child(value.into()),
         )

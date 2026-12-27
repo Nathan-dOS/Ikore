@@ -1174,6 +1174,18 @@ pub(crate) fn small_icon_button(
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
+    small_icon_control(id, glyph, tooltip, enabled, cx, handler).into_any_element()
+}
+
+/// An icon that can also be revealed when its row is hovered or the icon receives Tab.
+pub(crate) fn small_icon_control(
+    id: impl Into<SharedString>,
+    glyph: Icon,
+    tooltip: impl Into<Tooltip>,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
     let id = id.into();
     let selector = id.clone();
     let tooltip = tooltip.into();
@@ -1209,7 +1221,6 @@ pub(crate) fn small_icon_button(
                 }))
         })
         .child(icon(glyph, px(14.0), theme::text_muted()))
-        .into_any_element()
 }
 
 /// The compact button of panels, cards and floating bars: 26 px tall, where the 36 px [`btn`] of

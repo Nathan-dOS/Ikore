@@ -14,6 +14,7 @@ use ikore_core::pipeline_files::registry::{DefinitionChangeOutcome, NotRunnable}
 use super::notices::{dialog, dialog_title, footer};
 use super::{GridTileKind, PipelineTileEntry, PreflightSeverity};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::text_input::NativeTextInput;
 use crate::theme;
@@ -147,8 +148,10 @@ fn access(changes: &[AccessChange]) -> AnyElement {
         .debug_selector(|| "pipelines-run-access".into())
         .p(px(10.0))
         .rounded(px(8.0))
+        .card_corners()
         .border_1()
         .border_color(theme::mix(theme::warning(), theme::border(), 0.5))
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()

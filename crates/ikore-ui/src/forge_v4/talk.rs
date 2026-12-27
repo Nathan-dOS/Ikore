@@ -11,6 +11,7 @@ use super::steps::{self, AMBER, Standing};
 use super::view::{button, chip, note, placed, surface, tag};
 use super::{Asking, section_key};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{ButtonVariant, icon};
@@ -228,6 +229,7 @@ fn said_by_you(model: &AppModel, key: &str, words: String) -> Div {
             .px(px(13.0))
             .py(px(8.0))
             .rounded(px(12.0))
+            .card_corners()
             .bg(theme::accent_soft())
             .text_size(px(13.5))
             .line_height(px(20.0))
@@ -279,12 +281,14 @@ fn options(read: &CreationReading, cx: &mut Context<AppModel>) -> Div {
                         .px(px(12.0))
                         .py(px(5.0))
                         .rounded(px(9.0))
+                        .row_corners()
                         .border_1()
                         .border_color(if option.recommended {
                             theme::mix(theme::accent(), theme::border_strong(), 0.55)
                         } else {
                             theme::border_strong()
                         })
+                        .control_edge(None)
                         .bg(theme::surface())
                         .flex()
                         .items_center()
@@ -380,9 +384,7 @@ fn assumptions(model: &AppModel, read: &CreationReading, cx: &mut Context<AppMod
         div()
             .px(px(14.0))
             .py(px(10.0))
-            .when(index > 0, |row| {
-                row.border_t_1().border_color(theme::border())
-            })
+            .when(index > 0, |row| row.divider(Side::Top))
             .child(
                 div()
                     .flex()

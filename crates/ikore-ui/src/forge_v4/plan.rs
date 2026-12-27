@@ -15,6 +15,7 @@ use super::journey::{ask_line, change_step, ending, group, heading, not_yet, wor
 use super::steps::{self, Answers, COMPASS, Mark, PRUMO, Standing};
 use super::view::{button, code, light, mono, note, placed, surface, tag};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words::count;
 use crate::theme;
@@ -523,7 +524,7 @@ fn card(
                     .gap(px(7.0))
                     .text_size(px(12.5))
                     .line_height(px(18.0))
-                    .text_color(theme::warning())
+                    .text_color(theme::words(theme::warning()))
                     .child(div().pt(px(3.0)).child(icon(
                         Icon::TriangleAlert,
                         px(12.0),
@@ -715,7 +716,7 @@ fn said(decision: CardDecision) -> Div {
         .flex()
         .items_center()
         .gap(px(5.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(icon(glyph, px(12.0), ink))
         .child(words)
 }
@@ -753,6 +754,7 @@ fn versions(
                 .h(px(24.0))
                 .px(px(9.0))
                 .rounded(px(7.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .text_size(px(12.5))
@@ -998,9 +1000,7 @@ fn migration(read: &CreationReading) -> Option<Div> {
                             .min_h(px(38.0))
                             .px(px(15.0))
                             .py(px(8.0))
-                            .when(index > 0, |row| {
-                                row.border_t_1().border_color(theme::border())
-                            })
+                            .when(index > 0, |row| row.divider(Side::Top))
                             .flex()
                             .items_center()
                             .gap(px(10.0))
@@ -1051,9 +1051,7 @@ fn checks(
             div()
                 .px(px(15.0))
                 .py(px(9.0))
-                .when(index > 0, |row| {
-                    row.border_t_1().border_color(theme::border())
-                })
+                .when(index > 0, |row| row.divider(Side::Top))
                 .child(
                     div()
                         .flex()
@@ -1184,12 +1182,7 @@ fn checks(
                         )),
                 )
                 .when(shown, |list| {
-                    list.child(
-                        div()
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .children(rows),
-                    )
+                    list.child(div().divider(Side::Top).children(rows))
                 }),
         ),
     )

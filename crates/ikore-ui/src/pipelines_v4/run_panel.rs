@@ -9,6 +9,7 @@ use super::{
     ExecutionTabItem, GridTileKind, IMPLEMENTATION, PipelineTileEntry, PipelinesTab, TileUrgency,
 };
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{ButtonVariant, icon, info_tip, small_btn, state_mark, text_tooltip};
@@ -69,7 +70,7 @@ pub(crate) fn state_chip(text: impl Into<SharedString>, urgency: TileUrgency) ->
         .items_center()
         .gap(px(5.0))
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(div().size(px(6.0)).rounded_full().bg(ink))
         .child(text.into())
         .into_any_element()
@@ -82,8 +83,7 @@ pub(crate) fn section(title: &'static str, tip: Option<&'static str>) -> gpui::D
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(11.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(7.0))
@@ -190,8 +190,7 @@ pub(crate) fn header(
         .px(px(14.0))
         .pt(px(12.0))
         .pb(px(11.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -581,8 +580,10 @@ fn next_step(model: &AppModel, shown: &ShownRun<'_>, cx: &mut Context<AppModel>)
         div()
             .p(px(10.0))
             .rounded(px(theme::RADIUS_CARD))
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .flex()
             .flex_col()
@@ -663,6 +664,7 @@ pub(crate) fn execution(
             .px(px(6.0))
             .h(px(28.0))
             .rounded(px(6.0))
+            .row_corners()
             .flex()
             .items_center()
             .gap(px(8.0))

@@ -12,6 +12,7 @@ use super::acts::Act;
 use super::steps::{self, Halt, Standing};
 use super::view::{BAR, back, button, note, sidled};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words::count;
 use crate::theme;
@@ -182,8 +183,7 @@ fn bar(
         .flex_shrink_0()
         .h(px(BAR + 6.0))
         .px(px(14.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(theme::surface())
         .flex()
         .items_center()
@@ -264,11 +264,12 @@ fn step_bar(
                 .h(px(28.0))
                 .px(px(if named { 6.0 } else { 3.0 }))
                 .rounded(px(7.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
                 .text_size(px(12.5))
-                .text_color(ink)
+                .text_color(theme::words(ink))
                 .when(here, |step| step.font_weight(FontWeight::MEDIUM))
                 .when(read.is_some(), |step| {
                     step.cursor_pointer()
@@ -326,6 +327,7 @@ fn modes(model: &AppModel, begun: bool, cx: &mut Context<AppModel>) -> Div {
                 .tab_index(0)
                 .size(px(24.0))
                 .rounded(px(6.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -354,8 +356,10 @@ fn modes(model: &AppModel, begun: bool, cx: &mut Context<AppModel>) -> Div {
         .gap(px(2.0))
         .p(px(2.0))
         .rounded(px(8.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .child(mode(
             "forge-mode:steps",
             Icon::Route,
@@ -478,17 +482,15 @@ pub(crate) fn working(
     });
     super::view::surface()
         .debug_selector(|| "forge-working".into())
-        .children(rows.enumerate().map(|(index, row)| {
-            row.when(index > 0, |row| {
-                row.border_t_1().border_color(theme::border())
-            })
-        }))
+        .children(
+            rows.enumerate()
+                .map(|(index, row)| row.when(index > 0, |row| row.divider(Side::Top))),
+        )
         .child(
             div()
                 .px(px(14.0))
                 .py(px(10.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .text_size(px(12.0))
                 .text_color(theme::text_subtle())
                 .child("You can leave: it goes on by itself, and calls you when it needs you."),

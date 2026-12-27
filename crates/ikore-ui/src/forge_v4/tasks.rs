@@ -10,6 +10,7 @@ use super::desk::{Batch, TaskFilter, TaskRow, TaskState, kind_words};
 use super::view::{PAD, button, mono, task_chip};
 use super::{Look, Tab};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words::count;
 use crate::pipelines_v4::thumb::faded;
@@ -133,6 +134,7 @@ fn filters(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 .h(px(26.0))
                 .px(px(9.0))
                 .rounded(px(7.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -197,8 +199,7 @@ fn names(wide: bool) -> Div {
         .h(px(26.0))
         .pl(px(PAD + 28.0))
         .pr(px(PAD))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -229,8 +230,7 @@ fn row(model: &AppModel, task: &TaskRow, wide: bool, cx: &mut Context<AppModel>)
         .w_full()
         .h(px(ROW))
         .px(px(PAD))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .when(picked, |row| row.bg(theme::surface_hover()))
         .when(chosen, |row| row.bg(theme::accent_soft()))
         .when(lit > 0.0, |row| row.bg(faded(theme::success(), 0.22 * lit)))
@@ -254,6 +254,7 @@ fn row(model: &AppModel, task: &TaskRow, wide: bool, cx: &mut Context<AppModel>)
                 .flex_shrink_0()
                 .size(px(16.0))
                 .rounded(px(4.0))
+                .row_corners()
                 .border(px(1.5))
                 .border_color(if chosen {
                     theme::accent()
@@ -328,7 +329,7 @@ fn row(model: &AppModel, task: &TaskRow, wide: bool, cx: &mut Context<AppModel>)
                     .items_center()
                     .gap(px(5.0))
                     .text_size(px(12.0))
-                    .text_color(theme::amber())
+                    .text_color(theme::words(theme::amber()))
                     .children(waits.map(|waits| {
                         div()
                             .min_w_0()

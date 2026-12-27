@@ -20,6 +20,7 @@ use super::steps::{self, ConflictState, SEXTANT, Standing};
 use super::talk::suggested;
 use super::view::{button, chip, code, mono, note, placed, surface};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words::count;
 use crate::pipelines_v4::world::Rect;
@@ -279,9 +280,7 @@ fn grades(
             div()
                 .px(px(15.0))
                 .py(px(9.0))
-                .when(place > 0, |row| {
-                    row.border_t_1().border_color(theme::border())
-                })
+                .when(place > 0, |row| row.divider(Side::Top))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -319,6 +318,7 @@ fn grades(
                                     .h(px(28.0))
                                     .px(px(if narrow { 5.0 } else { 11.0 }))
                                     .rounded(px(7.0))
+                                    .control_corners()
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -593,7 +593,7 @@ fn conflicts(
                         .child(
                             div()
                                 .font_weight(theme::strong())
-                                .text_color(ink)
+                                .text_color(theme::words(ink))
                                 .child(words),
                         )
                         .child(div().text_color(theme::text_muted()).child(about))
@@ -629,7 +629,7 @@ pub(crate) fn rule_line(read: &CreationReading, rule: &str, tone: gpui::Rgba) ->
                 .font_family(theme::code_font())
                 .text_size(px(12.0))
                 .font_weight(theme::strong())
-                .text_color(tone)
+                .text_color(theme::words(tone))
                 .child(rule.to_owned()),
         )
         .child(
@@ -720,8 +720,7 @@ fn conflict(
     let row = div()
         .debug_selector(move || selector.clone())
         .relative()
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .px(px(15.0))
         .py(px(12.0))
         .flex()
@@ -770,7 +769,7 @@ fn conflict(
             .items_center()
             .gap(px(7.0))
             .text_size(px(12.5))
-            .text_color(ink)
+            .text_color(theme::words(ink))
             .child(icon(glyph, px(12.0), ink))
             .child(div().flex_1().min_w_0().child(words))
     };
@@ -1251,7 +1250,7 @@ fn dependency(
                             .items_center()
                             .gap(px(6.0))
                             .text_size(px(12.0))
-                            .text_color(ink)
+                            .text_color(theme::words(ink))
                             .child(icon(
                                 if accepted { Icon::Check } else { Icon::X },
                                 px(12.0),
@@ -1374,9 +1373,7 @@ fn another(
                                     .tab_index(0)
                                     .h(px(34.0))
                                     .px(px(15.0))
-                                    .when(index > 0, |row| {
-                                        row.border_t_1().border_color(theme::border())
-                                    })
+                                    .when(index > 0, |row| row.divider(Side::Top))
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
@@ -1402,8 +1399,7 @@ fn another(
                                     div()
                                         .px(px(15.0))
                                         .py(px(8.0))
-                                        .border_t_1()
-                                        .border_color(theme::border())
+                                        .divider(Side::Top)
                                         .text_size(px(12.0))
                                         .text_color(theme::text_subtle())
                                         .child(format!(
@@ -1629,9 +1625,7 @@ pub(crate) fn wave(model: &AppModel, read: &CreationReading, cx: &mut Context<Ap
                 .min_h(px(150.0))
                 .px(px(14.0))
                 .py(px(12.0))
-                .when(index > 0, |column| {
-                    column.border_l_1().border_color(theme::border())
-                })
+                .when(index > 0, |column| column.divider(Side::Left))
                 .when(on, |column| column.bg(theme::accent_soft()))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover_bg()))
@@ -2031,9 +2025,7 @@ fn review_row(
     div()
         .px(px(15.0))
         .py(px(9.0))
-        .when(index > 0, |row| {
-            row.border_t_1().border_color(theme::border())
-        })
+        .when(index > 0, |row| row.divider(Side::Top))
         .flex()
         .items_start()
         .gap(px(12.0))
@@ -2050,7 +2042,9 @@ fn review_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .when(missing, |cell| cell.text_color(theme::amber()))
+                .when(missing, |cell| {
+                    cell.text_color(theme::words(theme::amber()))
+                })
                 .child(words.unwrap_or_else(|| "missing".into())),
         )
         .child(

@@ -11,6 +11,7 @@ use super::{
     when_words,
 };
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::forge_v4::view::button;
 use crate::icons::Icon;
 use crate::motion;
@@ -47,15 +48,18 @@ fn glow(model: &AppModel, id: &str, at: Instant) -> Option<f32> {
     (left > 0.0).then_some(left)
 }
 
-const RADIUS: f32 = 11.0;
+fn radius() -> f32 {
+    crate::appearance::geometry::card_radius(11.0)
+}
 
 fn frame() -> Div {
     div()
         .relative()
         .w_full()
-        .rounded(px(RADIUS))
+        .rounded(px(radius()))
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .px(px(12.0))
         .pt(px(11.0))
@@ -103,6 +107,7 @@ pub(crate) fn tag_chip(label: &'static str, lit: bool) -> Div {
         .rounded(px(5.0))
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(if lit {
             theme::accent_soft()
         } else {
@@ -123,6 +128,7 @@ pub(crate) fn project_pill(name: String) -> Div {
         .rounded(px(4.0))
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .items_center()
@@ -216,7 +222,7 @@ fn footer(model: &AppModel, note: &CompanionNote) -> Div {
                 .items_center()
                 .gap(px(4.0))
                 .min_w_0()
-                .text_color(theme::purple())
+                .text_color(theme::words(theme::purple()))
                 .child(icon(Icon::Hammer, px(12.0), theme::purple()))
                 .child(div().min_w_0().truncate().child(feature.title.clone())),
         );
@@ -256,6 +262,7 @@ fn actions(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -
             .debug_selector(move || selector.clone())
             .size(px(24.0))
             .rounded(px(5.0))
+            .control_corners()
             .flex()
             .items_center()
             .justify_center()
@@ -263,6 +270,7 @@ fn actions(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -
             .cursor_pointer()
             .hover(|style| style.bg(theme::surface_raised()))
             .focus_visible(|style| style.bg(theme::surface_raised()))
+            .reveal_action(group.clone())
             .tooltip(crate::widgets::text_tooltip(tip))
             .on_click(cx.listener(move |model, _, _, cx| {
                 cx.stop_propagation();
@@ -276,13 +284,23 @@ fn actions(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -
         .right(px(6.0))
         .p(px(1.0))
         .rounded(px(7.0))
+        .control_corners()
         .border_1()
-        .border_color(theme::border_strong())
-        .bg(theme::surface_hover())
+        .when(crate::appearance::profiles::active().is_v4(), |bar| {
+            bar.border_color(theme::border_strong())
+                .bg(theme::surface_hover())
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+        })
+        .when(!crate::appearance::profiles::active().is_v4(), |bar| {
+            bar.border_color(gpui::transparent_black())
+                .group_hover(group.clone(), |s| {
+                    s.border_color(theme::border_strong())
+                        .bg(theme::surface_hover())
+                })
+        })
         .flex()
         .gap(px(1.0))
-        .invisible()
-        .group_hover(group, |bar| bar.visible())
         .child(action(
             Icon::Pin,
             "pin",
@@ -399,7 +417,7 @@ pub(crate) fn card(
                     gpui::Hsla::from(theme::accent()).opacity(left),
                     3.0,
                     1.0,
-                    RADIUS,
+                    radius(),
                 ))
         })
         .cursor_pointer()
@@ -433,7 +451,7 @@ pub(crate) fn card(
                 div()
                     .absolute()
                     .inset(px(-1.0))
-                    .rounded(px(RADIUS))
+                    .rounded(px(radius()))
                     .border_l_3()
                     .border_color(theme::danger()),
             )

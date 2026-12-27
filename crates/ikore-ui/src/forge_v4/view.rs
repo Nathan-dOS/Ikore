@@ -12,6 +12,7 @@ use super::desk::{CardState, Found, Health, TaskState};
 use super::glide::{self, between, flight};
 use super::{Look, Place, section_key};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::home_v4::part;
 use crate::icons::Icon;
 use crate::motion::{ease_page, reduced_motion};
@@ -85,7 +86,7 @@ pub(crate) fn chip(words: impl Into<SharedString>, ink: Rgba, soft: Rgba) -> Div
         .items_center()
         .gap(px(5.0))
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(words.into())
 }
 
@@ -101,7 +102,7 @@ pub(crate) fn tag(words: impl Into<SharedString>, ink: Rgba) -> Div {
         .flex()
         .items_center()
         .text_size(px(11.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(words.into())
 }
 
@@ -143,7 +144,7 @@ pub(crate) fn health_words(health: Health) -> Div {
         .items_center()
         .gap(px(6.0))
         .text_size(px(12.5))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(div().size(px(7.0)).rounded_full().bg(ink))
         .child(health.words())
 }
@@ -208,8 +209,10 @@ pub(crate) fn note(words: impl Into<SharedString>) -> Div {
 pub(crate) fn surface() -> Div {
     div()
         .rounded(px(12.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .overflow_hidden()
         .flex()
@@ -260,6 +263,7 @@ pub(crate) fn light(model: &AppModel, key: &str, tone: Rgba, at: Instant) -> Opt
             .absolute()
             .inset_0()
             .rounded(px(8.0))
+            .control_corners()
             .bg(faded(tone, 0.2 * left))
     })
 }
@@ -430,11 +434,12 @@ fn segment(
         .h(px(24.0))
         .px(px(9.0))
         .rounded(px(6.0))
+        .control_corners()
         .flex()
         .items_center()
         .gap(px(6.0))
         .text_size(px(12.5))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .cursor_pointer()
         .when(selected, |segment| {
             segment
@@ -470,8 +475,7 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
         .flex_shrink_0()
         .h(px(BAR))
         .px(px(PAD))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(theme::surface())
         .flex()
         .items_center()
@@ -484,8 +488,10 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 .gap(px(2.0))
                 .p(px(2.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .child(segment(
                     Look::Board,
                     Icon::Grid,
@@ -522,7 +528,7 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                         div()
                             .debug_selector(|| "forge-now-count".into())
                             .font_weight(theme::strong())
-                            .text_color(limit_ink(model))
+                            .text_color(theme::words(limit_ink(model)))
                             .child(format!("{} of {}", desk.in_now(), desk.limit)),
                     )
                     .child("·")
@@ -582,8 +588,7 @@ fn older(model: &AppModel, id: &str, cx: &mut Context<AppModel>) -> AnyElement {
                 .flex_shrink_0()
                 .h(px(BAR))
                 .px(px(PAD))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .bg(theme::surface())
                 .flex()
                 .items_center()
@@ -671,8 +676,10 @@ fn moving(model: &AppModel, at: Instant) -> Vec<AnyElement> {
                     over(between(zoom.from, to, grown), frame.origin, 1.0 - gone)
                         .debug_selector(|| "forge-zoom".into())
                         .rounded(px(10.0))
+                        .card_corners()
                         .border_1()
                         .border_color(theme::accent())
+                        .frame()
                         .bg(theme::surface()),
                 )
                 .into_any_element(),
@@ -697,8 +704,10 @@ fn moving(model: &AppModel, at: Instant) -> Vec<AnyElement> {
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::accent())
+                .frame()
                 .bg(theme::surface_raised())
                 .shadow(theme::floating_shadow())
                 .opacity(shown)
@@ -922,6 +931,7 @@ pub(crate) fn line(id: String) -> gpui::Stateful<Div> {
         .px(px(7.0))
         .py(px(5.0))
         .rounded(px(7.0))
+        .row_corners()
         .flex()
         .items_center()
         .gap(px(9.0))

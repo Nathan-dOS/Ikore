@@ -13,6 +13,7 @@ use ikore_core::persistence_service::{Need, NeedsYouItem, ReviewSize};
 use super::words::{self, Act, Choice, Writing, choices};
 use super::{GLOW, NeedsYouState};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::component_tree::{TreeAction, TreeStyle, option_row, path_text, render_tree};
 use crate::icons::Icon;
 use crate::shell_commands::UiCommand;
@@ -48,8 +49,8 @@ pub(crate) fn counter(model: &AppModel, count: usize, cx: &mut Context<AppModel>
         .tab_index(0)
         .flex_shrink_0()
         .h(px(28.0))
-        .px(px(10.0))
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .border_1()
         .border_color(match (done, open) {
             (true, _) => theme::border_strong(),
@@ -62,10 +63,11 @@ pub(crate) fn counter(model: &AppModel, count: usize, cx: &mut Context<AppModel>
             theme::needs_soft()
         })
         .text_size(px(13.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .cursor_pointer()
         .hover(move |pill| pill.border_color(ink))
         .focus_visible(|pill| pill.border_color(theme::accent()))
+        .button_space(10., 0.)
         .flex()
         .items_center()
         .gap(px(7.0))
@@ -306,8 +308,7 @@ pub(crate) fn unread(model: &AppModel) -> Option<Div> {
             .flex_shrink_0()
             .px(px(16.0))
             .py(px(9.0))
-            .border_t_1()
-            .border_color(theme::border())
+            .divider(Side::Top)
             .flex()
             .items_center()
             .gap(px(7.0))
@@ -370,24 +371,30 @@ fn entry(
         .pr(px(PAD_R))
         .pt(px(if lit { 13.0 } else { 11.0 }))
         .pb(px(if lit { 14.0 } else { 11.0 }))
-        .when(!last, |row| row.border_b_1().border_color(theme::border()))
+        .when(!last, |row| row.divider(Side::Bottom))
         .when(lit, |row| {
-            row.bg(theme::mix(
-                theme::surface_hover(),
-                theme::surface_raised(),
-                if theme::is_dark() { 0.55 } else { 0.4 },
-            ))
+            row.bg(if crate::appearance::profiles::active().is_v4() {
+                theme::mix(
+                    theme::surface_hover(),
+                    theme::surface_raised(),
+                    if theme::is_dark() { 0.55 } else { 0.4 },
+                )
+            } else {
+                theme::accent_soft()
+            })
         })
         // The ground of the last one follows the corners of the sheet.
-        .when(last, |row| row.rounded_b(px(13.0)))
+        .when(last, |row| {
+            row.rounded_b(px(crate::appearance::geometry::sheet_radius() - 1.0))
+        })
         .when(!lit, |row| {
             row.cursor_pointer()
                 .hover(|row| {
-                    row.bg(theme::mix(
-                        theme::surface_hover(),
-                        theme::surface_raised(),
-                        0.5,
-                    ))
+                    row.bg(if crate::appearance::profiles::active().is_v4() {
+                        theme::mix(theme::surface_hover(), theme::surface_raised(), 0.5)
+                    } else {
+                        theme::surface_hover()
+                    })
                 })
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.light_need(&hovered, cx);
@@ -442,7 +449,7 @@ pub(crate) fn fresh(row: gpui::Stateful<Div>, id: &str, ground: gpui::Rgba) -> A
     row.with_animation(
         SharedString::from(format!("need-fresh:{id}")),
         gpui::Animation::new(super::FRESH).with_easing(crate::motion::ease_out_cubic),
-        move |row, part| row.bg(theme::mix(theme::needs(), ground, 0.18 * (1.0 - part))),
+        move |row, part| row.bg(fresh_ground(ground, part)),
     )
     .into_any_element()
 }
@@ -759,7 +766,7 @@ fn small_diff(size: &ReviewSize) -> Div {
             .text_right()
             .font_family(theme::code_font())
             .text_size(px(11.5))
-            .text_color(color)
+            .text_color(theme::words(color))
             .child(text)
     };
     let row = |name: Div, added: usize, removed: usize, uncounted: bool| {
@@ -1081,4 +1088,14 @@ fn written(draft: &super::Draft, cx: &mut Context<AppModel>) -> AnyElement {
                 })),
         )
         .into_any_element()
+}
+
+pub(crate) fn fresh_ground(ground: gpui::Rgba, part: f32) -> gpui::Rgba {
+    // A direct mix with the decision mark washes out dates and branches.
+    // Start within the approved soft surface and keep the existing easing.
+    if crate::appearance::profiles::active().is_v4() {
+        theme::mix(theme::needs(), ground, 0.18 * (1.0 - part))
+    } else {
+        theme::mix(theme::needs_soft(), ground, 0.8 * (1.0 - part))
+    }
 }

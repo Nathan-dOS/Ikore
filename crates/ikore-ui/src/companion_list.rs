@@ -2,6 +2,7 @@
 //! yesterday, this week, earlier and the folded archive, with what each is about, the projects it
 //! read, its time and its state. Actions show on hover.
 
+use crate::appearance::geometry::{Side, Surface};
 use chrono::Local;
 use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText, div,
@@ -53,8 +54,7 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         .min_h_0()
         .flex()
         .flex_col()
-        .border_r_1()
-        .border_color(theme::border())
+        .divider(Side::Right)
         .bg(theme::surface())
         .child(
             div()
@@ -68,8 +68,7 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .child(
                     div()
                         .flex()
@@ -181,6 +180,7 @@ fn filter_chip(filter: AttachmentFilter, on: bool, cx: &mut Context<AppModel>) -
         .cursor_pointer()
         .hover(|chip| chip.bg(theme::surface_hover()))
         .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(8., 0., theme::accent())
         .on_click(cx.listener(move |model, _, _, cx| model.set_companion_filter(filter, cx)))
         .when_some(glyph, |chip, glyph| {
             chip.child(icon(
@@ -259,6 +259,7 @@ fn group_header(
         .pt(px(12.0))
         .pb(px(4.0))
         .rounded(px(6.0))
+        .row_corners()
         .text_size(px(11.5))
         .line_height(px(16.0))
         .text_color(theme::text_subtle())
@@ -344,6 +345,7 @@ fn project_tag(name: &str) -> gpui::Div {
         .bg(theme::surface_raised())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .text_size(px(10.5))
         .line_height(px(15.0))
         .text_color(theme::text_muted())
@@ -403,6 +405,7 @@ fn conversation_row(
                 .pr(px(8.0))
                 .py(px(7.0))
                 .rounded(px(7.0))
+                .row_corners()
                 .tab_index(0)
                 .cursor_pointer()
                 .when(selected, |row| row.bg(surface))
@@ -460,7 +463,7 @@ fn conversation_row(
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
-                                .text_color(theme::warning())
+                                .text_color(theme::words(theme::warning()))
                                 .child(icon(glyph, px(11.0), theme::warning()))
                                 .child(div().min_w_0().truncate().child(label)),
                             None => div()
@@ -499,61 +502,77 @@ fn row_actions(
         .top(px(4.0))
         .p(px(1.0))
         .rounded(px(6.0))
-        .bg(theme::surface_hover())
+        .control_corners()
         .flex()
         .gap(px(1.0))
-        .opacity(0.0)
-        .group_hover(group, |actions| actions.opacity(1.0))
-        .child(crate::chat_view::compact_icon_action(
-            SharedString::from(format!("chat-pin:{pin_id}")),
-            Icon::Pin,
-            if pinned {
-                "Unpin conversation"
-            } else {
-                "Pin conversation to the top"
-            },
-            if pinned {
-                theme::accent()
-            } else {
-                theme::text_muted()
-            },
-            true,
-            cx,
-            move |model, cx| {
-                model.mark_companion(pin_id.clone(), ConversationMark::Pinned, !pinned, cx)
-            },
-        ))
+        .when(crate::appearance::profiles::active().is_v4(), |actions| {
+            actions
+                .bg(theme::surface_hover())
+                .opacity(0.0)
+                .group_hover(group.clone(), |s| s.opacity(1.0))
+        })
+        .when(!crate::appearance::profiles::active().is_v4(), |actions| {
+            actions.group_hover(group.clone(), |s| s.bg(theme::surface_hover()))
+        })
+        .child(
+            crate::chat_view::compact_icon_action(
+                SharedString::from(format!("chat-pin:{pin_id}")),
+                Icon::Pin,
+                if pinned {
+                    "Unpin conversation"
+                } else {
+                    "Pin conversation to the top"
+                },
+                if pinned {
+                    theme::accent()
+                } else {
+                    theme::text_muted()
+                },
+                true,
+                cx,
+                move |model, cx| {
+                    model.mark_companion(pin_id.clone(), ConversationMark::Pinned, !pinned, cx)
+                },
+            )
+            .reveal_action(group.clone()),
+        )
         .when(!floating, |actions| {
-            actions.child(crate::chat_view::compact_icon_action(
-                SharedString::from(format!("companion-take:{take_id}")),
-                Icon::Maximize,
-                "Take with me",
+            actions.child(
+                crate::chat_view::compact_icon_action(
+                    SharedString::from(format!("companion-take:{take_id}")),
+                    Icon::Maximize,
+                    "Take with me",
+                    theme::text_muted(),
+                    true,
+                    cx,
+                    move |model, cx| model.take_companion_with_me(take_id.clone(), cx),
+                )
+                .reveal_action(group.clone()),
+            )
+        })
+        .child(
+            crate::chat_view::compact_icon_action(
+                SharedString::from(format!("chat-archive:{archive_id}")),
+                Icon::Archive,
+                if archived {
+                    "Restore conversation from the archive"
+                } else {
+                    "Archive conversation"
+                },
                 theme::text_muted(),
                 true,
                 cx,
-                move |model, cx| model.take_companion_with_me(take_id.clone(), cx),
-            ))
-        })
-        .child(crate::chat_view::compact_icon_action(
-            SharedString::from(format!("chat-archive:{archive_id}")),
-            Icon::Archive,
-            if archived {
-                "Restore conversation from the archive"
-            } else {
-                "Archive conversation"
-            },
-            theme::text_muted(),
-            true,
-            cx,
-            move |model, cx| {
-                model.mark_companion(
-                    archive_id.clone(),
-                    ConversationMark::Archived,
-                    !archived,
-                    cx,
-                )
-            },
-        ))
+                move |model, cx| {
+                    model.mark_companion(
+                        archive_id.clone(),
+                        ConversationMark::Archived,
+                        !archived,
+                        cx,
+                    )
+                },
+            )
+            .reveal_action(group.clone()),
+        )
         .into_any_element()
 }
 
@@ -604,6 +623,7 @@ fn match_row(model: &AppModel, found: &MessageMatch, cx: &mut Context<AppModel>)
                 .px(px(9.0))
                 .py(px(7.0))
                 .rounded(px(7.0))
+                .row_corners()
                 .cursor_pointer()
                 .relative()
                 .when(open, |row| {

@@ -956,3 +956,41 @@ fn appearance_shell_keeps_the_footer_in_all_432_preview_states(cx: &mut TestAppC
     }
     assert_eq!(seen, 432);
 }
+
+#[gpui::test]
+fn appearance_demo_opens_populated_reading_screens_after_apply(cx: &mut TestAppContext) {
+    use crate::app_model::AppView;
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let (model, store, visual) = window(cx, &[], true);
+    visual.update(|window, cx| {
+        model.update(cx, |m, cx| {
+            crate::visual_qa::seed_offline_shell_fixture(m, cx);
+            m.open_appearance_shot(crate::appearance::shots::Shot::Demo, window, cx)
+        });
+    });
+    visual.run_until_parked();
+    click(visual, TILES[2]);
+    click(visual, "appearance-apply");
+    assert_eq!(store.writes(), 1);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    for view in [
+        AppView::Home,
+        AppView::Forge,
+        AppView::Agents,
+        AppView::Notes,
+        AppView::Chat,
+    ] {
+        model.update(visual, |m, cx| m.select_view(view, cx));
+        visual.run_until_parked();
+        model.read_with(visual, |m, _| {
+            assert_eq!(m.active_view(), view);
+            assert!(m.home_v4.loaded && m.home_v4.demo);
+            assert!(m.forge_v4.loaded && m.forge_v4.demo);
+            assert!(m.notes.loaded && m.notes.demo);
+            assert!(!m.companion.conversations.is_empty());
+            assert!(!m.pipelines_v4.tiles.is_empty());
+            assert_eq!(profiles::active().profile.id(), "modern");
+        });
+    }
+}

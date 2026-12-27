@@ -8,6 +8,7 @@ use ikore_core::companion_notes::{CompanionNote, NoteSource, NoteStatus, NoteTag
 
 use super::{NOTES_PIPELINE, NotesAction, PanelTab, TAB_COMES, TAB_STEP, count, when_long};
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface};
 use crate::forge_v4::view::button;
 use crate::icons::Icon;
 use crate::motion;
@@ -70,8 +71,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .flex_shrink_0()
                 .h(px(38.0))
                 .px(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -101,8 +101,7 @@ fn section(name: &'static str, about: Option<(&'static str, &'static str)>) -> D
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -327,8 +326,10 @@ fn note_tab(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) 
             .px(px(10.0))
             .py(px(8.0))
             .rounded(px(8.0))
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised()),
     );
     if note.raw_redactions > 0 {

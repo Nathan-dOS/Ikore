@@ -14,6 +14,7 @@ use ikore_core::persistence_service::{CheckpointDecision, CheckpointNoteView};
 use super::lines::{Body, FileDiff, Line, Row, Side, author_detail, author_name};
 use super::{CheckpointReview, ReviewAsk, earlier_notes, has_diff};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side as Join, Surface};
 use crate::component_tree::{TreeAction, TreeStyle, path_text, render_tree};
 use crate::icons::Icon;
 use crate::needs_you::words;
@@ -31,20 +32,33 @@ const LINE_HEIGHT: f32 = 19.0;
 /// How long the page takes to come up.
 pub(super) const ARRIVES: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The colour of who wrote a line. The developer has the colour of what is theirs to answer.
+fn author_role(id: &str, name: &str) -> ikore_core::llm::AgentRole {
+    use crate::pipelines_v4::blocks::role_of;
+    let by_id = role_of(id);
+    // An agent whose id says nothing of its role may say it in its name.
+    if by_id == role_of("") {
+        role_of(name)
+    } else {
+        by_id
+    }
+}
+
 pub(crate) fn author_color(author: &Author) -> Rgba {
     match author {
         Author::Before => theme::border_strong(),
         Author::Developer => theme::needs(),
-        Author::Agent { id, name, .. } => {
-            let by_id = crate::pipelines_v4::blocks::role_color(id);
-            // An agent whose id says nothing of its role may say it in its name.
-            if by_id == crate::pipelines_v4::blocks::role_color("") {
-                crate::pipelines_v4::blocks::role_color(name)
-            } else {
-                by_id
-            }
-        }
+        Author::Agent { id, name, .. } => theme::agent_color(author_role(id, name)),
+    }
+}
+
+fn author_words(who: &Author) -> Rgba {
+    if crate::appearance::profiles::active().is_v4() {
+        return theme::mix(author_color(who), theme::text_muted(), 0.6);
+    }
+    match who {
+        Author::Before => theme::text_muted(),
+        Author::Developer => theme::words(theme::needs()),
+        Author::Agent { id, name, .. } => theme::agent_words(author_role(id, name)),
     }
 }
 
@@ -72,8 +86,7 @@ pub(crate) fn page(
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .border_l_1()
-                .border_color(theme::border())
+                .divider(Join::Left)
                 .child(main_part(review, cx)),
         );
     let page = div()
@@ -85,8 +98,10 @@ pub(crate) fn page(
         .inset_0()
         .occlude()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .overflow_hidden()
         .flex()
@@ -172,8 +187,7 @@ fn top_line(
         .h(px(44.0))
         .pl(px(10.0))
         .pr(px(8.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Join::Bottom)
         .flex()
         .items_center()
         .gap(px(7.0))
@@ -190,6 +204,7 @@ fn top_line(
                 .rounded_full()
                 .border_1()
                 .border_color(theme::border())
+                .control_edge(None)
                 .bg(theme::surface_raised())
                 .text_size(px(12.5))
                 .text_color(theme::text_muted())
@@ -228,7 +243,7 @@ fn top_line(
                 .max_w(px(180.0))
                 .truncate()
                 .text_color(if visiting {
-                    theme::needs()
+                    theme::words(theme::needs())
                 } else {
                     theme::text_muted()
                 })
@@ -331,6 +346,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                 .gap(px(4.0))
                 .child(
                     div()
+                        .debug_selector(||"review-title".into())
                         .text_size(px(15.5))
                         .line_height(px(21.0))
                         .font_weight(theme::strong())
@@ -342,7 +358,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                         .text_size(px(12.5))
                         .line_height(px(18.0))
                         .text_color(theme::text_muted())
-                        .children(words::summary(item))
+                        .debug_selector(||"review-summary".into()).children(words::summary(item))
                         .children(held.map(|held| {
                             div().text_color(theme::text()).child(format!("It {held}."))
                         })),
@@ -356,7 +372,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                 .mx(px(SIDE_PAD))
                 .py(px(14.0))
                 .when(!review.files.is_empty(), |part| {
-                    part.border_t_1().border_color(theme::border())
+                    part.divider(Join::Top)
                 })
                 .child(render_tree(&tree, &style("review-host"), cx))
         }))
@@ -364,8 +380,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
             let part = div()
                 .mx(px(SIDE_PAD))
                 .py(px(14.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Join::Top)
                 .child(render_tree(tree, &style("review-agent"), cx));
             // It joins below what is already read, once, and moves nothing.
             if crate::motion::reduced_motion() {
@@ -385,8 +400,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                     .debug_selector(|| "review-writing".into())
                     .mx(px(SIDE_PAD))
                     .py(px(12.0))
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Join::Top)
                     .flex()
                     .items_center()
                     .gap(px(7.0))
@@ -407,8 +421,7 @@ fn side(model: &AppModel, review: &CheckpointReview, cx: &mut Context<AppModel>)
                     .debug_selector(|| "review-earlier-notes".into())
                     .mx(px(SIDE_PAD))
                     .py(px(14.0))
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Join::Top)
                     .flex()
                     .flex_col()
                     .gap(px(9.0))
@@ -511,7 +524,7 @@ fn files(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
                     .flex_shrink_0()
                     .font_family(theme::code_font())
                     .text_size(px(11.0))
-                    .text_color(color)
+                    .text_color(theme::words(color))
                     .child(text)
             };
             div()
@@ -521,10 +534,23 @@ fn files(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
                 .h(px(28.0))
                 .px(px(8.0))
                 .rounded(px(7.0))
+                .row_corners()
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(|row| row.bg(theme::surface_hover()))
-                .when(selected, |row| row.bg(theme::surface_hover()))
+                .focus_visible(|row| {
+                    if crate::appearance::profiles::active().is_v4() {
+                        row.bg(theme::surface_hover())
+                    } else {
+                        row.border_2().border_color(theme::accent()).px(px(6.0))
+                    }
+                })
+                .when(selected, |row| {
+                    row.bg(if crate::appearance::profiles::active().is_v4() {
+                        theme::surface_hover()
+                    } else {
+                        theme::accent_soft()
+                    })
+                })
                 .hover(|row| row.bg(theme::surface_hover()))
                 .tooltip(text_tooltip(file.path.clone()))
                 .on_click(cx.listener(move |model, _, _, cx| {
@@ -555,7 +581,7 @@ fn files(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
                             .px(px(4.0))
                             .rounded_full()
                             .bg(theme::needs_soft())
-                            .text_color(theme::needs())
+                            .text_color(theme::words(theme::needs()))
                             .text_size(px(10.5))
                             .flex()
                             .items_center()
@@ -777,8 +803,7 @@ fn file_header(file: &FileDiff) -> Div {
         .flex_shrink_0()
         .h(px(38.0))
         .px(px(14.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Join::Bottom)
         .flex()
         .items_center()
         .gap(px(9.0))
@@ -795,7 +820,7 @@ fn file_header(file: &FileDiff) -> Div {
             div()
                 .flex_shrink_0()
                 .text_size(px(11.5))
-                .text_color(color)
+                .text_color(theme::words(color))
                 .child(text)
         }))
         .child(div().flex_1())
@@ -899,7 +924,15 @@ fn code(
             Some(theme::mix(theme::danger(), theme::surface(), 0.085)),
         ),
     };
-    let ground = if held {
+    let look = crate::appearance::profiles::active();
+    let ground = if !look.is_v4() {
+        match side {
+            _ if held => Some(theme::accent_soft()),
+            Side::Added => Some(gpui::rgb(look.palette().added)),
+            Side::Removed => Some(gpui::rgb(look.palette().removed)),
+            Side::Context => None,
+        }
+    } else if held {
         Some(theme::mix(
             theme::accent(),
             ground.unwrap_or_else(theme::surface),
@@ -926,6 +959,7 @@ fn code(
             div()
                 .id(SharedString::from(format!("review-strip:{index}")))
                 .w(px(3.0 + NAME_WIDTH))
+                .when(!look.is_v4(), |s| s.bg(theme::surface()))
                 .flex_shrink_0()
                 .flex()
                 .tooltip(text_tooltip(author_detail(who)))
@@ -944,7 +978,7 @@ fn code(
                             .truncate()
                             .font_family(theme::ui_font())
                             .text_size(px(11.5))
-                            .text_color(theme::mix(author_color(who), theme::text_muted(), 0.6))
+                            .text_color(author_words(who))
                             .child(author_name(who)),
                     )
                 }),
@@ -993,6 +1027,7 @@ fn code(
                 .w(px(SIGN_WIDTH))
                 .flex_shrink_0()
                 .text_color(sign_color)
+                .when(held && !look.is_v4(), |s| s.font_weight(theme::strong()))
                 .child(sign),
         )
         .child(
@@ -1073,29 +1108,38 @@ fn note_row(
                         div()
                             .flex_shrink_0()
                             .flex()
-                            .opacity(0.0)
-                            .group_hover(group, |actions| actions.opacity(1.0))
-                            .child(small_icon_button(
-                                format!("review-note-edit:{edit}"),
-                                Icon::Pencil,
-                                if note.sent {
-                                    "Change it and send it again"
-                                } else {
-                                    "Change it"
-                                },
-                                true,
-                                cx,
-                                move |model, _, cx| model.edit_review_note(&edit, cx),
-                            ))
-                            .when(!note.sent, |actions| {
-                                actions.child(small_icon_button(
-                                    format!("review-note-remove:{remove}"),
-                                    Icon::Trash,
-                                    "Take it back",
+                            .when(crate::appearance::profiles::active().is_v4(), |actions| {
+                                actions
+                                    .opacity(0.0)
+                                    .group_hover(group.clone(), |actions| actions.opacity(1.0))
+                            })
+                            .child(
+                                crate::widgets::small_icon_control(
+                                    format!("review-note-edit:{edit}"),
+                                    Icon::Pencil,
+                                    if note.sent {
+                                        "Change it and send it again"
+                                    } else {
+                                        "Change it"
+                                    },
                                     true,
                                     cx,
-                                    move |model, _, cx| model.remove_review_note(&remove, cx),
-                                ))
+                                    move |model, _, cx| model.edit_review_note(&edit, cx),
+                                )
+                                .reveal_action(group.clone()),
+                            )
+                            .when(!note.sent, |actions| {
+                                actions.child(
+                                    crate::widgets::small_icon_control(
+                                        format!("review-note-remove:{remove}"),
+                                        Icon::Trash,
+                                        "Take it back",
+                                        true,
+                                        cx,
+                                        move |model, _, cx| model.remove_review_note(&remove, cx),
+                                    )
+                                    .reveal_action(group.clone()),
+                                )
                             }),
                     )
                 }),
@@ -1152,8 +1196,7 @@ fn bar() -> Div {
         .min_h(px(54.0))
         .px(px(14.0))
         .py(px(10.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Join::Top)
         .bg(theme::surface())
         .flex()
         .items_center()
@@ -1348,4 +1391,33 @@ fn answer_bar(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
             cx,
             |model, _, cx| model.approve_review(cx),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    #[test]
+    fn appearance_review_reads_the_agent_role_even_when_marks_coincide() {
+        let _guard = ThemeTestGuard::new();
+        profiles::set_active(Look {
+            profile: &PROFILES[1],
+            mode: ThemeMode::Light,
+        });
+        let agent = |id: &str, name: &str| Author::Agent {
+            id: id.into(),
+            name: name.into(),
+            version: "v1".into(),
+        };
+        let reviewer = agent("contract", "Contract");
+        let tester = agent("a-9", "Tests");
+        assert_eq!(author_color(&reviewer), theme::warning());
+        assert_eq!(author_color(&tester), theme::needs());
+        assert_eq!(author_words(&reviewer), gpui::rgb(0x805a00));
+        assert_eq!(author_words(&tester), gpui::rgb(0xa14500));
+        assert_eq!(author_words(&Author::Developer), gpui::rgb(0xa14600));
+        assert_ne!(author_words(&reviewer), theme::words(theme::warning()));
+    }
 }
