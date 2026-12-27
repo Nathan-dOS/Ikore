@@ -55,3 +55,13 @@ was seen and how it is known. Remove an item when it is handled.
   is no installer yet, and nothing in the app shows the notices.
 - **Note for the fix**: ship the files beside the binary, or add a page of licenses to the app, before
   the first release that hands over the executable alone. The Lucide icons need the same.
+
+## Found on 2026-12-26, with the profiles in Settings (4G)
+
+### 6. A screen reader gets nothing from the window
+
+- **Where**: the vendored GPUI has no accessibility tree on Windows, so no control has a name or a
+  state outside the screen. It is so in the whole app, not only in Settings.
+- **What it leaves out**: the plan of the 4G asks for the name and the state of each profile, and for
+  the result of a save to be announced. Both are on screen, and the keyboard reaches everything.
+- **Note for the fix**: it needs a change in `third_party/gpui`, or a newer GPUI.
