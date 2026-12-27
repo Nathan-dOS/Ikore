@@ -26,6 +26,7 @@ mod choices;
 mod cli_connections;
 mod coded_text;
 mod command_palette;
+#[cfg(any(test, feature = "visual-qa"))]
 mod companion_demo;
 mod companion_dock;
 mod companion_dock_view;
@@ -83,21 +84,37 @@ mod notifications;
 mod observatory_v4;
 #[cfg(test)]
 mod observatory_v4_tests;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_agent_dock;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_agents_canvas;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_appearance;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_companion;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_forge;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_home;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_logs;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_notes;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_observatory;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_pipelines_v4;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_pulsations;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_rail;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_review;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_shell;
+#[cfg(any(test, feature = "visual-qa"))]
 mod performance_workspace;
 mod pipeline_status;
 mod pipelines_v4;
@@ -158,6 +175,7 @@ mod usage;
 mod vault;
 mod vault_view;
 mod views;
+#[cfg(any(test, feature = "visual-qa"))]
 mod visual_qa;
 mod voice_ui;
 mod widgets;

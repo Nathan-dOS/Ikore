@@ -14,7 +14,9 @@ pub(crate) mod profiles;
 pub(crate) mod service;
 #[cfg(test)]
 pub(crate) mod service_tests;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod shots;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod specimen;
 pub(crate) mod typography;
 

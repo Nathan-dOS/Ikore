@@ -27,7 +27,9 @@ use crate::pulsations::PulsationDetailSection;
 use crate::screen_focus::ScreenFocus;
 use crate::text_input::NativeTextInput;
 
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo_review;
 pub(crate) mod grid;
 pub(crate) mod history;

@@ -373,8 +373,11 @@ impl AppModel {
         };
         let id = review.item.id.clone();
         let Some(core) = self.core.clone() else {
-            let loaded = crate::needs_you::demo::review(&review.item);
-            review.take_loaded(loaded);
+            #[cfg(any(test, feature = "visual-qa"))]
+            {
+                let loaded = crate::needs_you::demo::review(&review.item);
+                review.take_loaded(loaded);
+            }
             return;
         };
         let (project, checkpoint, execution) = {

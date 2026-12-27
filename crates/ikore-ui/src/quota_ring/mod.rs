@@ -7,6 +7,7 @@
 mod card;
 mod draw;
 mod face;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod gallery;
 mod reading;
 mod rows;
@@ -20,6 +21,7 @@ pub(crate) use reading::{Account, Bar, Reading};
 pub(crate) use rows::parts;
 
 /// How many frames the rings and bars have asked for. At rest they ask for none.
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) fn frames_asked() -> u64 {
     draw::frames_asked()
 }

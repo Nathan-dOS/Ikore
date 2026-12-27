@@ -33,12 +33,14 @@ use crate::text_input::NativeTextInput;
 pub(crate) mod backend;
 pub(crate) mod charge;
 pub(crate) mod chart;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
 pub(crate) mod flight;
 pub(crate) mod land;
 pub(crate) mod nav;
 pub(crate) mod paint;
 pub(crate) mod panel;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod shots;
 pub(crate) mod view;
 
@@ -229,6 +231,7 @@ type Before = (Bounds<Pixels>, Instant);
 pub(crate) struct ObservatoryV4 {
     pub(crate) backend: Option<Arc<dyn backend::ObservatoryBackend>>,
     /// The offline demonstration: nothing is read from the core.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) demo: Option<demo::Demo>,
     pub(crate) project_id: Option<String>,
     /// The Sky on screen: of the project, on its branch or on the one looked at.
@@ -330,6 +333,7 @@ impl Default for ObservatoryV4 {
     fn default() -> Self {
         Self {
             backend: None,
+            #[cfg(any(test, feature = "visual-qa"))]
             demo: None,
             project_id: None,
             galaxy: None,

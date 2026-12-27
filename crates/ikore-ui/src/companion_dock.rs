@@ -257,6 +257,7 @@ fn save_layout_verified(
 }
 
 impl CompanionDockUi {
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn prepare_benchmark(&mut self) {
         self.project_id = Some("benchmark-project".into());
         self.open = true;

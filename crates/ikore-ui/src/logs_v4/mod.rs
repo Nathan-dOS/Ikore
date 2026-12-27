@@ -19,6 +19,7 @@ use gpui::{
     Bounds, Entity, ListAlignment, ListState, Pixels, Point, ScrollHandle, Subscription, Task,
     UniformListScrollHandle, px,
 };
+#[cfg(any(test, feature = "visual-qa"))]
 use ikore_core::persistence_service::LogsReading;
 
 use self::data::{Book, Bucket, Filters, Pattern, Spot};
@@ -28,11 +29,13 @@ use crate::screen_focus::ScreenFocus;
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod data;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
 pub(crate) mod explore;
 pub(crate) mod nav;
 pub(crate) mod panel;
 pub(crate) mod run;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod shots;
 pub(crate) mod tape;
 pub(crate) mod term;
@@ -260,6 +263,7 @@ pub(crate) type Places = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
 pub(crate) struct LogsV4 {
     pub(crate) book: Rc<Book>,
     /// The demonstration keeps what it "read", to read one run whole.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) read: Option<Rc<LogsReading>>,
     /// The offline demonstration: nothing is read from the core.
     pub(crate) demo: bool,
@@ -356,6 +360,7 @@ impl Default for LogsV4 {
     fn default() -> Self {
         Self {
             book: Rc::default(),
+            #[cfg(any(test, feature = "visual-qa"))]
             read: None,
             demo: false,
             project_id: None,

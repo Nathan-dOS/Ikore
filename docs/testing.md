@@ -1448,6 +1448,8 @@ The opt-in binary `f28_bench` (`crates/ikore-test-support/src/bin/f28_bench.rs`)
 
 ## Feature 28 Layer 4A common shell, themes, motion, and visual QA
 
+Offline visual QA scenarios, interactive demo fixtures, and `ADR-039` frame-latency benchmark harnesses are gated behind the opt-in `visual-qa` Cargo feature (off by default so shipped release builds exclude demo assets and harnesses, while unit/GPUI tests keep them enabled via `#[cfg(any(test, feature = "visual-qa"))]`). Build with `cargo build --release -p ikore-app --features visual-qa` before running `scripts/capture-ui-visual.ps1`, `scripts/open-visual-demo.ps1`, or `scripts/benchmark-ui-latency.ps1`.
+
 Run `cargo nextest run --locked --workspace -E 'package(ikore-ui)' --retries 0` for the UI suite, including `shell_v4_tests`, `command_palette`, `motion`, `theme`, `projects_sidebar`, `work_panel`, and `shell_commands`.
 
 - **Offline Visual QA Driver ([scripts/capture-ui-visual.ps1](../scripts/capture-ui-visual.ps1))**: Launches a compiled `ikore.exe` against a disposable `IKORE_DATA_DIR` with env-gated offline scenarios (`4a-shell`, `4a-learning`, `4a-palette`, `4a-collapsed`, `4a-home`), zero external LLM/provider calls, and Per-Monitor DPI-aware Win32 window capture across all 4 quadrants (`dark-normal`, `dark-reduced`, `light-normal`, `light-reduced`) and target sizes (`1440x900`, `1280x800`). Pass `-PrototypeHtml <path>` to capture matching Dark/Light headless browser reference PNGs alongside the GPUI captures.

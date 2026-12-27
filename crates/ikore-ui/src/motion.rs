@@ -44,6 +44,7 @@ pub(crate) fn set_app_reduced_motion(enabled: bool) {
 }
 
 /// Sets a deterministic override used only by offline visual QA scenarios (`4.6.7`).
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) fn set_qa_motion_override(reduced: Option<bool>) {
     let encoded = match reduced {
         None => 0,

@@ -414,6 +414,7 @@ pub(crate) fn waiting_buttons(
         .pulsations
         .iter()
         .any(|pulsation| pulsation.id == run);
+    #[cfg(any(test, feature = "visual-qa"))]
     if model.pulsations_v4.demo {
         let id = run.to_owned();
         row = row.child(small_btn(
@@ -1347,6 +1348,7 @@ fn agent_tab(model: &AppModel, index: usize, id: &str, cx: &mut Context<AppModel
 
 impl AppModel {
     /// The demonstration has no host to answer to: the approval only makes its pulse go on.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn approve_in_demo(&mut self, run: &str, cx: &mut Context<Self>) {
         let state = &mut self.pulsations_v4;
         let now = state.now();

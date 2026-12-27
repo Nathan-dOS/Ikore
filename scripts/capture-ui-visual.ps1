@@ -4,6 +4,8 @@ Captures deterministic offline GPUI screenshots of Ikore across themes, motion m
 
 .DESCRIPTION
 Feature 28 Layer 4 visual QA driver (`01-4A` §5, `F28-C4-D01`).
+Requires a binary built with `--features visual-qa`
+(`cargo build --release -p ikore-app --features visual-qa`).
 Launches `ikore.exe` against a disposable `IKORE_DATA_DIR`, drives env-gated offline scenarios
 without touching production data or external LLM providers, waits for the GPUI ready handshake,
 captures the real rendered window via Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`, validates
@@ -281,7 +283,7 @@ try {
                         Start-Sleep -Milliseconds 120
                         $proc.Refresh()
                         if ($proc.HasExited) {
-                            throw "ikore.exe exited prematurely (code $($proc.ExitCode)) during $pngName"
+                            throw "ikore.exe exited prematurely (code $($proc.ExitCode)) during $pngName. Ensure it was built with `--features visual-qa`."
                         }
                         if (Test-Path -LiteralPath $readyFile -PathType Leaf) {
                             try {
@@ -293,7 +295,7 @@ try {
                         }
                     }
                     if ($null -eq $readyPayload) {
-                        throw "Timed out waiting for GPUI ready handshake for $pngName"
+                        throw "Timed out waiting for GPUI ready handshake for $pngName. Ensure ikore.exe was built with: cargo build --release -p ikore-app --features visual-qa"
                     }
                     # A binary from before the profiles says nothing of them, and draws the v4.
                     $drawnLook = if ($readyPayload.PSObject.Properties['profile']) { $readyPayload.profile } else { 'v4' }

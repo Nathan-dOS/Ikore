@@ -1209,6 +1209,7 @@ impl AppModel {
             self.forge_v4.journey.old_plan = None;
             return;
         };
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.forge_v4.demo {
             let plan = super::demo::old_plan(&self.forge_v4, creation, version);
             self.forge_v4.journey.old_plan = plan.map(|plan| (version, Rc::new(plan)));

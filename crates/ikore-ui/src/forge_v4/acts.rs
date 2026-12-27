@@ -503,6 +503,7 @@ impl AppModel {
             return;
         }
         self.forge_v4.error = None;
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.forge_v4.demo {
             self.forge_v4.serial += 1;
             let here = self.still_here(&act);

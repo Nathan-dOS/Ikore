@@ -702,7 +702,16 @@ impl AppModel {
     /// Loads the saved appearance and reduced-motion preference once on startup (unless
     /// overridden by QA env flags).
     pub(crate) fn hydrate_ui_preferences(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "visual-qa"))]
         crate::visual_qa::start_appearance(self.core.clone(), cx);
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        crate::appearance::service::start(
+            self.core
+                .clone()
+                .map(|core| core as std::sync::Arc<dyn crate::appearance::service::Store>),
+            false,
+            cx,
+        );
         if let Some(raw_rm) = self.read_ui_preference("ui.reduced_motion") {
             let enabled = matches!(raw_rm.as_str(), "1" | "true" | "on");
             self.app_reduced_motion = enabled;

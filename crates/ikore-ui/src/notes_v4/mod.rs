@@ -14,7 +14,9 @@ mod review;
 mod view;
 pub(crate) mod wall;
 
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod shots;
 
 use std::cell::RefCell;
@@ -216,6 +218,7 @@ pub(crate) struct NotesUi {
     pub wants_focus: bool,
     /// The demonstration: every act stays in memory.
     pub demo: bool,
+    #[cfg(any(test, feature = "visual-qa"))]
     pub demo_history: HashMap<String, Vec<NoteTurn>>,
     pub fixed_now: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -309,6 +312,7 @@ impl NotesUi {
             error: None,
             wants_focus: false,
             demo: false,
+            #[cfg(any(test, feature = "visual-qa"))]
             demo_history: HashMap::new(),
             fixed_now: None,
         }
@@ -1250,6 +1254,7 @@ impl AppModel {
     }
 
     fn run_notes(&mut self, op: Op, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.notes.demo {
             demo::carry_out(self, op, cx);
             return;

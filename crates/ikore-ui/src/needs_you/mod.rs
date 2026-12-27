@@ -5,6 +5,7 @@
 //! command that guards it, the first answer wins, and one given somewhere else is said so.
 
 pub(crate) mod card;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
 pub(crate) mod words;
 
@@ -289,6 +290,7 @@ impl NeedsYouState {
     }
 
     /// Shows a list that no core stands behind.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn seed(&mut self, items: Vec<NeedsYouItem>) {
         self.loaded = false;
         let _ = self.take_items(items);
@@ -545,7 +547,10 @@ impl AppModel {
         #[cfg(test)]
         self.needs_you.played.push(sound);
         // The demonstration puts the core aside, and its sounds can still be heard.
+        #[cfg(any(test, feature = "visual-qa"))]
         let aside = self.visual_qa.as_ref().and_then(|demo| demo.core.as_ref());
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        let aside: Option<&Arc<AppCore>> = None;
         if let Some(core) = self.core.as_ref().or(aside) {
             core.voice()
                 .play_app_sound(sound, self.needs_you.sounds.volume);
@@ -890,6 +895,7 @@ impl AppModel {
             return;
         }
         self.leave_the_queue(id);
+        #[cfg(any(test, feature = "visual-qa"))]
         if let Some(item) = self.needs_you.item(id).cloned() {
             crate::home_v4::demo::answered(self, &item, &choice.act, cx);
         }

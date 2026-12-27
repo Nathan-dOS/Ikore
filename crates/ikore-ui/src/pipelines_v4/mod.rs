@@ -30,6 +30,7 @@ pub(crate) mod actions;
 pub(crate) mod agent_panel;
 pub(crate) mod blocks;
 pub(crate) mod canvas_view;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
 pub(crate) mod load;
 pub(crate) mod nav;
@@ -1236,6 +1237,7 @@ pub(crate) struct PipelinesV4State {
     pub(crate) demo: bool,
     pub(crate) demo_candidate: Vec<StagedCandidateFile>,
     /// The demonstration shows another branch, so leaving it brings its own tiles back.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) demo_on_branch: bool,
     pub(crate) load_task: Option<Task<()>>,
     pub(crate) loaded_at: Option<Instant>,
@@ -1303,6 +1305,7 @@ impl PipelinesV4State {
             unsaved_files: HashMap::new(),
             demo: false,
             demo_candidate: Vec::new(),
+            #[cfg(any(test, feature = "visual-qa"))]
             demo_on_branch: false,
             load_task: None,
             loaded_at: None,

@@ -209,7 +209,7 @@ try {
         $sampledAt = [DateTime]::UtcNow
         $process.Refresh()
         if ($process.HasExited) {
-            throw "O binário encerrou antes de produzir o relatório de latência (exit code $($process.ExitCode))."
+            throw "O binário encerrou antes de produzir o relatório de latência (exit code $($process.ExitCode)). Confirme o build com `--features visual-qa`: cargo build --release -p ikore-app --features visual-qa"
         }
         $elapsedMilliseconds = ($sampledAt - $lastSampleAt).TotalMilliseconds
         $cpuMilliseconds = ($process.TotalProcessorTime - $lastCpu).TotalMilliseconds
@@ -239,7 +239,7 @@ try {
     }
     if ($null -eq $report -or $report.status -ne 'completed') {
         $lastStatus = if ($null -eq $report) { 'ausente' } else { $report.status }
-        throw "O relatório de latência não foi concluído em $TimeoutSeconds segundos (status: $lastStatus)."
+        throw "O relatório de latência não foi concluído em $TimeoutSeconds segundos (status: $lastStatus). Confirme o build com `--features visual-qa`: cargo build --release -p ikore-app --features visual-qa"
     }
 
     $displayRefreshRates = try {

@@ -27,7 +27,9 @@ use ikore_core::workspace_reading::{
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod backend;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo_files;
 pub(crate) mod edit;
 pub(crate) mod files;
@@ -44,6 +46,7 @@ pub(crate) mod read_code;
 pub(crate) mod read_other;
 pub(crate) mod read_page;
 pub(crate) mod search;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod shots;
 pub(crate) mod tasks;
 pub(crate) mod tree;

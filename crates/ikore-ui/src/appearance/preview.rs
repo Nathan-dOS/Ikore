@@ -33,6 +33,7 @@ impl Scene {
         }
     }
 
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Runs => "runs",

@@ -580,6 +580,7 @@ impl ObservatoryV4 {
     }
 
     /// Lands everything that is on its way, at once.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn settle(&mut self) {
         let long_ago = Duration::from_secs(60);
         if let Some(flight) = self.pilot.flight.take() {
@@ -649,9 +650,12 @@ impl AppModel {
             return;
         }
         let on_screen = self.active_view() == AppView::Vault;
+        #[cfg(any(test, feature = "visual-qa"))]
         let demo = project
             .as_deref()
             .and_then(|project| self.observatory_v4.demo.as_ref()?.galaxy(project, None));
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        let demo: Option<Arc<Galaxy>> = None;
         let at = Instant::now();
         let state = &mut self.observatory_v4;
         let before = std::mem::replace(&mut state.project_id, project.clone());
@@ -682,7 +686,14 @@ impl AppModel {
         state.code = None;
         state.branch = None;
         state.readers = Rc::default();
-        state.loaded = state.demo.is_some();
+        #[cfg(any(test, feature = "visual-qa"))]
+        {
+            state.loaded = state.demo.is_some();
+        }
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        {
+            state.loaded = false;
+        }
         state.error = None;
         state.load_task = None;
         state.readers_task = None;
@@ -690,6 +701,7 @@ impl AppModel {
         state.loaded_at = None;
         state.panel_tab = PanelTab::Sky;
         state.charge = Default::default();
+        #[cfg(any(test, feature = "visual-qa"))]
         if let (Some(demo), Some(project)) = (&state.demo, &project) {
             state.readers = Rc::new(demo.readers(project, state.now()));
         }
@@ -831,6 +843,7 @@ impl AppModel {
         self.own_observatory(cx);
         let name = self.observatory_project_name(cx);
         let state = &mut self.observatory_v4;
+        #[cfg(any(test, feature = "visual-qa"))]
         if state.demo.is_some() {
             return;
         }
@@ -929,11 +942,16 @@ impl AppModel {
         let recent = state
             .standings_at
             .is_some_and(|read| at.saturating_duration_since(read) < STALE_LIST);
-        if asked == state.standings_of && (recent || state.demo.is_some()) {
+        #[cfg(any(test, feature = "visual-qa"))]
+        let in_demo = state.demo.is_some();
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        let in_demo = false;
+        if asked == state.standings_of && (recent || in_demo) {
             return;
         }
         state.standings_at = Some(at);
         state.standings_of = asked.clone();
+        #[cfg(any(test, feature = "visual-qa"))]
         if let Some(demo) = &state.demo {
             state.standings = asked
                 .into_iter()
@@ -984,7 +1002,11 @@ impl AppModel {
     /// Reads what the agents read again. The notes are not: the app is told when they change.
     fn refresh_sky_readers(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.observatory_v4;
-        if state.demo.is_some() || state.readers_task.is_some() {
+        #[cfg(any(test, feature = "visual-qa"))]
+        if state.demo.is_some() {
+            return;
+        }
+        if state.readers_task.is_some() {
             return;
         }
         let (Some(project), Some(backend)) = (state.project_id.clone(), state.backend.clone())
@@ -1145,17 +1167,20 @@ impl AppModel {
 
     /// In the demonstration, the agent at work goes from one note to the next.
     fn go_on_with_demo(&mut self) {
-        let state = &mut self.observatory_v4;
-        let now = state.now();
-        if state.fixed_now.is_some() || state.branch.is_some() || state.travel.is_some() {
-            return;
-        }
-        let (Some(demo), Some(project)) = (&mut state.demo, &state.project_id) else {
-            return;
-        };
-        if demo.go_on(now) {
-            state.readers = Rc::new(demo.readers(project, now));
-            state.read_again();
+        #[cfg(any(test, feature = "visual-qa"))]
+        {
+            let state = &mut self.observatory_v4;
+            let now = state.now();
+            if state.fixed_now.is_some() || state.branch.is_some() || state.travel.is_some() {
+                return;
+            }
+            let (Some(demo), Some(project)) = (&mut state.demo, &state.project_id) else {
+                return;
+            };
+            if demo.go_on(now) {
+                state.readers = Rc::new(demo.readers(project, now));
+                state.read_again();
+            }
         }
     }
 
@@ -1198,11 +1223,17 @@ impl AppModel {
         state.branch.clone_from(&wanted);
         state.load_task = None;
         // Coming back, the Sky of the project is known.
+        #[cfg(any(test, feature = "visual-qa"))]
         let known = project.as_deref().and_then(|project| match &state.demo {
             Some(demo) => demo.galaxy(project, wanted.as_deref()),
             None if wanted.is_none() => state.known.get(project).cloned(),
             None => None,
         });
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        let known = project
+            .as_deref()
+            .filter(|_| wanted.is_none())
+            .and_then(|project| state.known.get(project).cloned());
         if let Some(galaxy) = known {
             state.focus = None;
             state.show(galaxy);
@@ -1264,9 +1295,12 @@ impl AppModel {
             return;
         }
         // It may have begun after what is known was read.
-        let fresh = state.demo.is_some()
-            || state.backend.is_none()
-            || state.loaded_at.is_some_and(|read| read > asked);
+        #[cfg(any(test, feature = "visual-qa"))]
+        let in_demo = state.demo.is_some();
+        #[cfg(not(any(test, feature = "visual-qa")))]
+        let in_demo = false;
+        let fresh =
+            in_demo || state.backend.is_none() || state.loaded_at.is_some_and(|read| read > asked);
         if !state.loaded || (!fresh && asked.elapsed() < WANTED_FOR) {
             state.wanted = Some((wanted, asked));
             if state.loaded && state.load_task.is_none() {
@@ -1401,6 +1435,7 @@ impl AppModel {
         } else {
             state.record = None;
         }
+        #[cfg(any(test, feature = "visual-qa"))]
         if let Some(demo) = &state.demo {
             state.record = Some((id, demo.record(note)));
             return;
@@ -1430,7 +1465,7 @@ impl AppModel {
     /// The code of the Star that is open.
     fn read_open_star(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.observatory_v4;
-        let Some((note, star)) = state
+        let Some((_note, star)) = state
             .galaxy
             .as_ref()
             .zip(state.open_note())
@@ -1448,8 +1483,9 @@ impl AppModel {
         let Some(path) = star.path.clone() else {
             return;
         };
+        #[cfg(any(test, feature = "visual-qa"))]
         if let Some(demo) = &state.demo {
-            state.code = Some((star.id.clone(), demo.code(&note, &star)));
+            state.code = Some((star.id.clone(), demo.code(&_note, &star)));
             return;
         }
         // On another branch, the file of the checkout is another one.

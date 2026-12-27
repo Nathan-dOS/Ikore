@@ -69,8 +69,10 @@ jobs:
         if: ${{ needs.dependency-preflight.result != 'success' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Run each package in isolation because workspace features enable collectors.
-      - name: Desktop without credential collectors
-        run: cargo check --locked -p ikore-app --no-default-features --bins
+      - name: Desktop without credential collectors or visual QA
+        run: cargo clippy --locked -p ikore-app --no-default-features --bins -- -D warnings
+      - name: Desktop with visual QA and benchmarks
+        run: cargo clippy --locked -p ikore-app --features visual-qa --bins -- -D warnings
       - name: Terminal without credential collectors
         run: cargo test --locked -p ikore-terminal --lib --no-default-features -- --test-threads=2
 

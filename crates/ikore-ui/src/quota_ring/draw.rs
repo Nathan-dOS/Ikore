@@ -214,6 +214,7 @@ thread_local! {
 }
 
 /// How many frames the rings and bars have asked for. At rest they ask for none.
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) fn frames_asked() -> u64 {
     FRAMES_ASKED.get()
 }

@@ -10,6 +10,10 @@ description = "GPUI views and native design system for Ikore"
 # ADR-028 G10: off by default since 2026-11-10; see the ikore-core manifest.
 default = []
 quota-credential-collectors = ["ikore-core/quota-credential-collectors"]
+# Offline visual QA scenarios, demo fixtures, and frame-latency benchmarks.
+# Off by default so shipped release builds exclude demo assets and harnesses;
+# unit and GPUI tests always compile them via `#[cfg(any(test, feature = "visual-qa"))]`.
+visual-qa = []
 
 [dependencies]
 uuid = { version = "1", features = ["v4"] }

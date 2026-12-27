@@ -24,12 +24,14 @@ use serde_json::{Value, json};
 use self::story::{Aim, Expected, Found, Line, Project, Week};
 use self::trip::{Came, Trip};
 use crate::app_model::{AppModel, AppView};
+#[cfg(any(test, feature = "visual-qa"))]
 use crate::needs_you::words;
 use crate::pulsations_v4::history::{HOUR, MINUTE, Ms, Pulses};
 use crate::pulsations_v4::timeline::midnight;
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod charts;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
 pub(crate) mod panel;
 pub(crate) mod story;
@@ -904,6 +906,7 @@ impl AppModel {
     }
 
     /// The latency gate answers the open one, as a click on its first answer would.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn answer_first_for_benchmark(&mut self, cx: &mut Context<Self>) {
         let first = self
             .needs_you

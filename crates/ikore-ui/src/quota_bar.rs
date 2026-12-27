@@ -168,11 +168,11 @@ impl AppModel {
     }
 
     pub(crate) fn refresh_quota(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.is_disposed()
-            || self.quota.measured
-            || self.quota.loading
-            || (force && self.refresh_quota_demo(cx))
-        {
+        if self.is_disposed() || self.quota.measured || self.quota.loading {
+            return;
+        }
+        #[cfg(any(test, feature = "visual-qa"))]
+        if force && self.refresh_quota_demo(cx) {
             return;
         }
         let Some(backend) = self.settings_backend.clone() else {

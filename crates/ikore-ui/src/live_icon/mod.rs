@@ -9,6 +9,7 @@
 //! prototype `Prototipo-v4-Icones-e-Cota.html`.
 
 mod area;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod gallery;
 #[rustfmt::skip]
 mod scenes;

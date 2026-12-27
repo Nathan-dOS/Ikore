@@ -580,6 +580,7 @@ impl PipelinesV4State {
     }
 
     /// Lands an ongoing flight at once: captures and tests look at the resting screen.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn finish_flight(&mut self) {
         self.stage.flight = None;
         self.stage.next_flight = None;

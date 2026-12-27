@@ -449,6 +449,7 @@ impl AppModel {
     }
 
     /// Shows the demonstration of another branch (`N49`), or of the active one.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn show_demo_branch(&mut self) {
         let branch = self.inspected_branch.clone();
         if branch.is_none() && !self.pipelines_v4.demo_on_branch {
@@ -472,6 +473,7 @@ impl AppModel {
     }
 
     /// The runs of the demonstration, open in the dock.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn show_demo_runs_in_dock(&mut self, runs: &[TerminalRun], cx: &mut Context<Self>) {
         for run in runs {
             if let Some(agent) = AgentIdentifier::from_automation_slot(&run.slot_id) {
@@ -1167,11 +1169,14 @@ impl AppModel {
                 self.persist_pipelines_local_layout(cx);
                 restored = builtin;
             }
-        } else if self.pipelines_v4.demo {
-            file = super::demo::tiles()
-                .into_iter()
-                .find(|tile| tile.id == pipeline_id)
-                .and_then(|tile| tile.file);
+        } else {
+            #[cfg(any(test, feature = "visual-qa"))]
+            if self.pipelines_v4.demo {
+                file = super::demo::tiles()
+                    .into_iter()
+                    .find(|tile| tile.id == pipeline_id)
+                    .and_then(|tile| tile.file);
+            }
         }
         self.pipelines_v4.unsaved_files.remove(pipeline_id);
         let mut title = restored.clone();

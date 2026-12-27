@@ -9,6 +9,7 @@ use gpui::{
     AppContext as _, Context, Focusable as _, KeyDownEvent, ListOffset, Pixels, ScrollStrategy,
     Window, px,
 };
+#[cfg(any(test, feature = "visual-qa"))]
 use ikore_core::persistence_service::LogsReading;
 
 use super::data::{self, Book, Facet, Kind, Level, Scope, Spot};
@@ -167,11 +168,13 @@ impl AppModel {
     }
 
     /// The week of the prototype in place of a project.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn seed_logs_demo(&mut self, many: bool, cx: &mut Context<Self>) {
         let reading = super::demo::reading(now_ms(), many);
         self.load_logs_demo(reading, cx);
     }
 
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn load_logs_demo(&mut self, reading: LogsReading, cx: &mut Context<Self>) {
         self.ensure_logs_search(cx);
         let book = Book::new(&reading);
@@ -243,6 +246,7 @@ impl AppModel {
         let Some(id) = self.logs_v4.open.clone() else {
             return;
         };
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.logs_v4.demo {
             let Some(read) = self.logs_v4.read.clone() else {
                 return;
@@ -327,6 +331,7 @@ impl AppModel {
         }
         self.logs_v4.recording_stale = false;
         self.logs_v4.recording_at = Some(Instant::now());
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.logs_v4.demo {
             let Some(read) = self.logs_v4.read.clone() else {
                 return;

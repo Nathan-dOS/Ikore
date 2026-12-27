@@ -269,8 +269,8 @@ impl AppModel {
     }
 
     fn arrive_from_home(&mut self, go: Go, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let demo = self.home_v4.demo;
-        if demo {
+        #[cfg(any(test, feature = "visual-qa"))]
+        if self.home_v4.demo {
             super::demo::open_project(self, cx);
         }
         self.leave_checkpoint_review(cx);
@@ -420,6 +420,7 @@ impl AppModel {
     }
 
     /// The latency gate folds a screen into the open thing of the queue.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn fold_for_benchmark(&mut self, cx: &mut Context<Self>) {
         let state = &self.home_v4;
         let key = state.open.as_deref().map(super::queue_key);

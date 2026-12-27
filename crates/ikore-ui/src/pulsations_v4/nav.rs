@@ -445,6 +445,7 @@ impl PulsationsV4 {
     }
 
     /// The latency gate moves the pointer without a hand.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn point_for_benchmark(&mut self, hover: Hover, at: Instant) {
         if let Hover::Run(run) = &hover {
             self.hover_pulse = Some((self.pulses.runs[*run].pulse, at));
@@ -456,6 +457,7 @@ impl PulsationsV4 {
     }
 
     /// And opens a pulse where it is, to measure the pulses that turn into the map.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn open_for_benchmark(&mut self, id: String, at: Instant) {
         if let Some(run) = self.pulses.run_by_id(&id) {
             let (now, pulse) = (self.now(), self.pulses.pulse_of(run));
@@ -1740,6 +1742,7 @@ impl AppModel {
     }
 
     /// Opens the offline demonstration: the week of the prototype, or the load of the gate.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn seed_pulsations_demo(&mut self, large: bool, cx: &mut Context<Self>) {
         let (tiles, arrows, layout) = super::demo::tiles(large);
         self.pipelines_v4.demo = true;

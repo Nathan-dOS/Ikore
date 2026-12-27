@@ -34,6 +34,7 @@ use crate::text_input::{NativeTextInput, Submit};
 pub(crate) mod acts;
 pub(crate) mod board;
 pub(crate) mod capture;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod demo;
 pub(crate) mod desk;
 pub(crate) mod folio;
@@ -44,6 +45,7 @@ pub(crate) mod page;
 pub(crate) mod panel;
 pub(crate) mod plan;
 pub(crate) mod rupture;
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) mod shots;
 pub(crate) mod steps;
 pub(crate) mod talk;
@@ -241,6 +243,7 @@ pub(crate) struct ForgeV4 {
     /// The offline demonstration: nothing is read from the core.
     pub(crate) demo: bool,
     /// The plans the demonstration left behind, by creation and version.
+    #[cfg(any(test, feature = "visual-qa"))]
     demo_plans: Vec<(String, u32, ikore_contracts::forge::FeaturePlanV1)>,
 
     pub(crate) look: Look,
@@ -336,6 +339,7 @@ impl Default for ForgeV4 {
             busy: None,
             serial: 0,
             demo: false,
+            #[cfg(any(test, feature = "visual-qa"))]
             demo_plans: Vec::new(),
             look: Look::default(),
             place: Place::default(),
@@ -579,6 +583,7 @@ impl ForgeV4 {
 
 impl AppModel {
     /// The Forge was opened.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn open_forge_v4(&mut self, cx: &mut Context<Self>) {
         self.ensure_forge_inputs(cx);
         self.refresh_forge_v4(cx);

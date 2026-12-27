@@ -65,6 +65,7 @@ impl AppModel {
     /// for while one runs is done once, after it.
     pub(crate) fn refresh_pipelines_v4(&mut self, cx: &mut Context<Self>) {
         self.hydrate_pipelines_v4_local_state(cx);
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.pipelines_v4.demo {
             self.show_demo_branch();
             return;

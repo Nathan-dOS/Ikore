@@ -376,11 +376,13 @@ pub(crate) fn read_again(cx: &mut App) {
 }
 
 /// Shows a look for the session, saving nothing: the visual QA and the measures.
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) fn show_for_qa(look: Look, cx: &mut App) {
     show(look, cx);
 }
 
 /// Says something else of the saved choice, or that a save is on its way, for the captures.
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) fn pretend_for_qa(kept: Kept, saving: bool, cx: &mut App) {
     if cx.has_global::<Service>() {
         cx.update_global(|service: &mut Service, _| {
@@ -396,6 +398,7 @@ pub(crate) fn pretend_for_qa(kept: Kept, saving: bool, cx: &mut App) {
 
 /// Forgets where choices are kept: a demonstration writes nothing, except the one that offers
 /// the profiles, in a folder of its own.
+#[cfg(any(test, feature = "visual-qa"))]
 pub(crate) fn detach(cx: &mut App) {
     if cx
         .try_global::<Service>()

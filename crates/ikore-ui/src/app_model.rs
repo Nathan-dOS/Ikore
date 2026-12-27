@@ -568,6 +568,7 @@ pub struct AppModel {
     chat_target_task: Option<Task<()>>,
     chat_resync_tasks: HashMap<String, Task<()>>,
     session_task: Option<Task<()>>,
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) performance_probe: Option<crate::performance::FrameLatencyProbe>,
     pub(crate) confirm_workspace_overwrite: Option<String>,
     pub(crate) confirm_hitl_reject: bool,
@@ -600,6 +601,7 @@ pub struct AppModel {
     /// Recent named command receipts (`N157`).
     pub(crate) command_history: Vec<crate::shell_commands::UiCommandReceipt>,
     /// Env-gated offline visual QA driver (`4A.5`).
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) visual_qa: Option<crate::visual_qa::VisualQaSession>,
     /// Unified v4 `Pipelines` screen state (`4B`: Canvas, Terminals, Resources, Prompt Editor, Skills Chest).
     pub(crate) pipelines_v4: crate::pipelines_v4::PipelinesV4State,
@@ -678,9 +680,12 @@ impl AppModel {
         model.restore_last_session(cx);
         model.hydrate_ui_preferences(cx);
         model.hydrate_pipelines_v4_local_state(cx);
-        model.performance_probe = crate::performance::start_probe();
-        model.quota.measured = model.performance_probe.is_some();
-        model.visual_qa = crate::visual_qa::VisualQaSession::from_environment();
+        #[cfg(any(test, feature = "visual-qa"))]
+        {
+            model.performance_probe = crate::performance::start_probe();
+            model.quota.measured = model.performance_probe.is_some();
+            model.visual_qa = crate::visual_qa::VisualQaSession::from_environment();
+        }
         model
     }
 
@@ -1189,6 +1194,7 @@ impl AppModel {
             chat_target_task: None,
             chat_resync_tasks: HashMap::new(),
             session_task: None,
+            #[cfg(any(test, feature = "visual-qa"))]
             performance_probe: None,
             confirm_workspace_overwrite: None,
             confirm_hitl_reject: false,
@@ -1209,6 +1215,7 @@ impl AppModel {
             inspected_branch: None,
             project_places: HashMap::new(),
             command_history: Vec::new(),
+            #[cfg(any(test, feature = "visual-qa"))]
             visual_qa: None,
             pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
             pulsations_v4: crate::pulsations_v4::PulsationsV4::default(),
@@ -1231,6 +1238,7 @@ impl AppModel {
 
     /// The UI latency probe's workloads show a view with their own data:
     /// nothing is loaded, so nothing replaces it.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn show_view_for_benchmark(&mut self, view: AppView, cx: &mut Context<Self>) {
         self.active_view = view;
         self.navigation
@@ -1310,6 +1318,7 @@ impl AppModel {
     }
 
     /// Puts the core and every backend aside, so the demonstration reads and writes nothing.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn detach_core(&mut self, cx: &mut Context<Self>) -> Option<Arc<AppCore>> {
         crate::appearance::service::detach(cx);
         self.workspace_backend = None;
@@ -1348,6 +1357,7 @@ impl AppModel {
         self.model_pull_status.as_ref()
     }
 
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn observe_performance_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(frame) = self
             .performance_probe
@@ -4297,6 +4307,7 @@ impl AppModel {
         self.confirm_hitl_reject = false;
         self.confirm_stage_reject = false;
         self.confirm_failure_abort = false;
+        #[cfg(any(test, feature = "visual-qa"))]
         if self.pulsations_v4.demo {
             // There is no host behind the demonstration: only an approval shows something.
             if decision == HitlDecision::Approve {
@@ -9578,6 +9589,7 @@ impl AppModel {
         self.resolution_action_task.take();
         self.resolution_turn_task.take();
         self.session_task.take();
+        #[cfg(any(test, feature = "visual-qa"))]
         self.performance_probe.take();
         self.notifications.wake.take();
         self.session_generation = self.session_generation.saturating_add(1);

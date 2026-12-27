@@ -14,6 +14,7 @@ path = "src/main.rs"
 # ADR-028 G10: off by default since 2026-11-10; see the ikore-core manifest.
 default = []
 quota-credential-collectors = ["ikore-ui/quota-credential-collectors"]
+visual-qa = ["ikore-ui/visual-qa"]
 
 [dependencies]
 anyhow.workspace = true

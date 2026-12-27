@@ -251,6 +251,7 @@ impl AgentsCanvas {
 
     /// Grabs a node and moves the grip, as a pointer would; the benchmark's
     /// scripted drag.
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn script_drag(&self, key: &str, by: (f32, f32)) {
         let mut scene = self.scene.borrow_mut();
         let Some(index) = scene.layout.index_of(key) else {
@@ -263,6 +264,7 @@ impl AgentsCanvas {
         scene.physics.drag_to(home + Vec2::new(by.0, by.1));
     }
 
+    #[cfg(any(test, feature = "visual-qa"))]
     pub(crate) fn script_release(&self) {
         self.scene.borrow_mut().physics.end_drag();
     }

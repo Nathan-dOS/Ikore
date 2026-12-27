@@ -3,6 +3,9 @@
     Opens Ikore on offline demonstration data, for a person to look at.
 
 .DESCRIPTION
+    Requires a binary compiled with the `visual-qa` feature:
+    `cargo build --release -p ikore-app --features visual-qa`.
+
     Every run gets a new data folder under target\visual-demo, so the database of the
     installed app is never read. The demonstration puts the core aside: no agent runs,
     no model is called and nothing the developer does is written.
@@ -49,7 +52,7 @@ if ([string]::IsNullOrWhiteSpace($BinaryPath)) {
     $BinaryPath = Join-Path $repositoryRoot 'target\release\ikore.exe'
 }
 if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
-    throw "Build it first: cargo build --release -p ikore-app (missing $BinaryPath)"
+    throw "Build it first: cargo build --release -p ikore-app --features visual-qa (missing $BinaryPath)"
 }
 
 $offersProfiles = $Scenario -eq 'demo-4g' -or ($Scenario -like '4g-*' -and $Scenario -ne '4g-fonts')

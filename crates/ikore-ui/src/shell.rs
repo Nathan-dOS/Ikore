@@ -156,6 +156,15 @@ fn section_keybindings(mapper: &dyn gpui::PlatformKeyboardMapper) -> [KeyBinding
 }
 
 pub fn open_main_window(core: Arc<AppCore>, cx: &mut App) -> anyhow::Result<()> {
+    #[cfg(not(any(test, feature = "visual-qa")))]
+    if std::env::var_os("IKORE_VISUAL_QA_SCENARIO").is_some_and(|v| !v.is_empty())
+        || ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some_and(|v| !v.is_empty())
+    {
+        anyhow::bail!(
+            "This ikore binary was built without the `visual-qa` feature. \
+             Rebuild with: cargo build --release -p ikore-app --features visual-qa"
+        );
+    }
     crate::appearance::load_fonts(cx);
     register_editor_keybindings(cx);
     register_text_input_keybindings(cx);
@@ -201,14 +210,17 @@ pub fn open_main_window(core: Arc<AppCore>, cx: &mut App) -> anyhow::Result<()> 
 }
 
 fn initial_window_size() -> (f32, f32) {
-    if let Some(size) = crate::visual_qa::VisualQaSession::window_size_from_env() {
-        return size;
-    }
-    if ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some()
-        && let Ok(size_str) = ikore_contracts::var_with_legacy("BENCHMARK_UI_WINDOW_SIZE")
-        && let Some(size) = parse_qa_window_size(&size_str)
+    #[cfg(any(test, feature = "visual-qa"))]
     {
-        return size;
+        if let Some(size) = crate::visual_qa::VisualQaSession::window_size_from_env() {
+            return size;
+        }
+        if ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some()
+            && let Ok(size_str) = ikore_contracts::var_with_legacy("BENCHMARK_UI_WINDOW_SIZE")
+            && let Some(size) = parse_qa_window_size(&size_str)
+        {
+            return size;
+        }
     }
     #[cfg(debug_assertions)]
     if let Ok(size_str) = ikore_contracts::var_with_legacy("QA_WINDOW_SIZE")
@@ -219,6 +231,7 @@ fn initial_window_size() -> (f32, f32) {
     (1280.0, 820.0)
 }
 
+#[cfg(any(test, debug_assertions, feature = "visual-qa"))]
 fn parse_qa_window_size(value: &str) -> Option<(f32, f32)> {
     let (width, height) = value.trim().split_once(['x', 'X'])?;
     let width = width.trim().parse::<f32>().ok()?;
@@ -382,8 +395,10 @@ impl Render for AppModel {
                 self.shell_focus.focus(window);
             }
         }
+        #[cfg(any(test, feature = "visual-qa"))]
         self.observe_visual_qa(window, cx);
         self.observe_canvas_focus(window, cx);
+        #[cfg(any(test, feature = "visual-qa"))]
         self.observe_performance_frame(window, cx);
         self.note_window_activation(window.is_window_active(), cx);
         self.follow_quota_accounts(false, cx);
@@ -898,10 +913,32 @@ impl Render for AppModel {
                 self.safety_surface(cx)
                     .map(|surface| gpui::deferred(surface).with_priority(40)),
             )
-            .children(crate::visual_qa::component_gallery(self, cx))
-            .children(crate::visual_qa::icon_gallery(self, window))
-            .children(crate::visual_qa::ring_gallery(self))
-            .children(crate::visual_qa::font_specimen(self, window, cx))
+            .children(self.visual_qa_overlays(window, cx))
+    }
+}
+
+impl AppModel {
+    #[cfg(any(test, feature = "visual-qa"))]
+    fn visual_qa_overlays(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut overlays = Vec::new();
+        if let Some(el) = crate::visual_qa::component_gallery(self, cx) {
+            overlays.push(el.into_any_element());
+        }
+        if let Some(el) = crate::visual_qa::icon_gallery(self, window) {
+            overlays.push(el.into_any_element());
+        }
+        if let Some(el) = crate::visual_qa::ring_gallery(self) {
+            overlays.push(el.into_any_element());
+        }
+        if let Some(el) = crate::visual_qa::font_specimen(self, window, cx) {
+            overlays.push(el.into_any_element());
+        }
+        overlays
+    }
+
+    #[cfg(not(any(test, feature = "visual-qa")))]
+    fn visual_qa_overlays(&self, _window: &mut Window, _cx: &mut Context<Self>) -> [AnyElement; 0] {
+        []
     }
 }
 
