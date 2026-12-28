@@ -14,7 +14,7 @@ use crate::app_model::AppModel;
 use crate::appearance::geometry::{Side, Surface};
 use crate::appearance::profiles;
 use crate::icons::Icon;
-use crate::pipelines_v4::blocks::{readable_id, role_color};
+use crate::pipelines_v4::blocks::{readable_id, role_color, role_of};
 use crate::theme;
 use crate::widgets::{small_icon_button, state_mark};
 
@@ -285,6 +285,32 @@ pub(crate) fn future_moment_opacity() -> f32 {
     }
 }
 
+pub(crate) fn moment_avatar_colors(
+    yours: bool,
+    agent_id: Option<&str>,
+    future: bool,
+) -> (gpui::Rgba, gpui::Rgba) {
+    let v4 = profiles::active().is_v4();
+    if v4 {
+        let color = match (yours, agent_id) {
+            (true, _) => theme::accent(),
+            (false, Some(id)) => role_color(id),
+            (false, None) => theme::border_strong(),
+        };
+        return (color, theme::surface());
+    }
+    if future {
+        (theme::surface_raised(), theme::text_subtle())
+    } else if yours {
+        (theme::accent(), theme::on_accent())
+    } else if let Some(id) = agent_id {
+        let role = role_of(id);
+        (theme::agent_soft_color(role), theme::agent_words(role))
+    } else {
+        (theme::surface_raised(), theme::text_muted())
+    }
+}
+
 fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.pulsations_v4;
     let run = &state.pulses.runs[index];
@@ -299,18 +325,15 @@ fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
             let agent = moment.agent.as_deref().and_then(|id| run.agent(id));
             let yours = matches!(moment.kind, MomentKind::You);
             let future = current.is_none_or(|current| place > current);
-            let (color, letter) = match (yours, agent) {
-                (true, _) => (theme::accent(), "✓".to_owned()),
-                (false, Some(agent)) => (
-                    role_color(&agent.agent_id),
-                    agent
-                        .name
-                        .chars()
-                        .next()
-                        .map(String::from)
-                        .unwrap_or_default(),
-                ),
-                (false, None) => (theme::border_strong(), "·".to_owned()),
+            let letter = match (yours, agent) {
+                (true, _) => "✓".to_owned(),
+                (false, Some(agent)) => agent
+                    .name
+                    .chars()
+                    .next()
+                    .map(String::from)
+                    .unwrap_or_default(),
+                (false, None) => "·".to_owned(),
             };
             let ink = if future && !v4 {
                 theme::text_subtle()
@@ -320,13 +343,8 @@ fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
                     _ => theme::text(),
                 }
             };
-            let (avatar_bg, avatar_ink) = if future && !v4 {
-                (theme::surface_raised(), theme::text_subtle())
-            } else if yours && !v4 {
-                (color, theme::on_accent())
-            } else {
-                (color, theme::surface())
-            };
+            let (avatar_bg, avatar_ink) =
+                moment_avatar_colors(yours, agent.map(|agent| agent.agent_id.as_str()), future);
             let when_it_was = moment.at;
             let selector = format!("pulse-moment:{place}");
             div()

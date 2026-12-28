@@ -7,6 +7,7 @@ use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use ikore_core::orchestration::layers::{LayerItemV1, LayerKind, LayerState, LayerV1};
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::icon;
@@ -33,7 +34,12 @@ pub(crate) fn state_badge(state: LayerState) -> AnyElement {
         .items_center()
         .gap_1()
         .child(icon(glyph, px(12.0), color))
-        .child(div().text_xs().text_color(color).child(state.label()))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::words(color))
+                .child(state.label()),
+        )
         .into_any_element()
 }
 
@@ -50,8 +56,10 @@ pub(crate) fn layers_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .min_w_0()
         .debug_selector(|| "layers-panel".into())
         .child(
@@ -91,6 +99,7 @@ fn layer_row(layer: &LayerV1, open: bool, cx: &mut Context<AppModel>) -> AnyElem
         .mt_1()
         .min_w_0()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface_raised())
         .child(
             div()
@@ -151,12 +160,12 @@ fn layer_details(layer: &LayerV1) -> AnyElement {
         .flex()
         .flex_col()
         .gap_1()
-        .children(
-            layer
-                .reasons
-                .iter()
-                .map(|reason| div().text_xs().text_color(color).child(reason.clone())),
-        )
+        .children(layer.reasons.iter().map(|reason| {
+            div()
+                .text_xs()
+                .text_color(theme::words(color))
+                .child(reason.clone())
+        }))
         .children(
             layer
                 .items
@@ -178,7 +187,7 @@ fn layer_details(layer: &LayerV1) -> AnyElement {
 
 fn item_row(kind: LayerKind, index: usize, item: &LayerItemV1) -> AnyElement {
     let color = if item.state.is_flagged() {
-        state_style(item.state).1
+        theme::words(state_style(item.state).1)
     } else {
         theme::text_muted()
     };

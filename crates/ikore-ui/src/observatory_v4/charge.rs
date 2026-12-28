@@ -743,6 +743,14 @@ fn layers(layer: Option<Layer>, committed: &[u8]) -> AnyElement {
         .into_any_element()
 }
 
+pub(crate) fn onboarding_row_opacity(busy: bool) -> f32 {
+    if busy && crate::appearance::profiles::active().is_v4() {
+        0.5
+    } else {
+        1.0
+    }
+}
+
 /// The three ways to begin, one under the other, each with what it means (`N260`).
 pub(crate) fn onboarding(
     model: &AppModel,
@@ -808,7 +816,7 @@ pub(crate) fn onboarding(
                         .flex()
                         .items_start()
                         .gap(px(10.0))
-                        .opacity(if busy { 0.5 } else { 1.0 })
+                        .opacity(onboarding_row_opacity(busy))
                         .when(!busy, |way| {
                             way.cursor_pointer()
                                 .hover(|style| style.bg(theme::surface_hover()))
@@ -823,12 +831,20 @@ pub(crate) fn onboarding(
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .border_1()
-                                .border_color(if suggested {
+                                .border_color(if busy && !v4 {
+                                    theme::text_subtle()
+                                } else if suggested {
                                     theme::accent()
                                 } else {
                                     theme::border_strong()
                                 })
-                                .when(suggested, |dot| dot.bg(theme::accent())),
+                                .when(suggested, |dot| {
+                                    dot.bg(if busy && !v4 {
+                                        theme::text_subtle()
+                                    } else {
+                                        theme::accent()
+                                    })
+                                }),
                         )
                         .child(
                             div()
@@ -841,6 +857,9 @@ pub(crate) fn onboarding(
                                         .gap(px(8.0))
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
+                                        .when(busy && !v4, |line| {
+                                            line.text_color(theme::text_subtle())
+                                        })
                                         .child(title)
                                         .when(suggested, |line| {
                                             line.child(

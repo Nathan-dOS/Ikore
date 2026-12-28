@@ -908,6 +908,18 @@ impl Render for AppModel {
     }
 }
 
+pub(crate) fn topline_show_panel_opacity(forced_collapsed: bool, reveal_opacity: f32) -> f32 {
+    if forced_collapsed {
+        if crate::appearance::profiles::active().is_v4() {
+            0.55
+        } else {
+            1.0
+        }
+    } else {
+        reveal_opacity
+    }
+}
+
 /// Top breadcrumb line inside `#shell-frame` (`N304`, `R144`, `4.6.6`, `N211`, `N238`):
 /// `[Back to Home]? · [Repo] project › [Branch] branch › Screen [› sub-item]    [Search] [Show panel]?`
 fn top_breadcrumb_line(
@@ -1419,11 +1431,7 @@ fn top_breadcrumb_line(
                             } else {
                                 theme::text_muted()
                             })
-                            .opacity(if forced_collapsed {
-                                0.55
-                            } else {
-                                reveal_opacity
-                            })
+                            .opacity(topline_show_panel_opacity(forced_collapsed, reveal_opacity))
                             .when(!forced_collapsed, |btn| {
                                 btn.cursor_pointer()
                                     .hover(|s| {

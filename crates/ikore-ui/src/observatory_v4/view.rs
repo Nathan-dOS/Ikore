@@ -295,26 +295,17 @@ fn pill(
         .tab_index(0)
         .occlude()
         .h(px(30.0))
-        .pl(px(9.0))
-        .pr(px(12.0))
         .rounded_full()
+        .control_insets(9.0, 12.0, 0.0, focus_ink)
+        .when(v4, |style| {
+            style.focus_visible(|style| style.border_color(theme::accent()))
+        })
         .flex()
         .items_center()
         .gap(px(6.0))
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|style| style.bg(night::hover()))
-        .focus_visible(move |style| {
-            if v4 {
-                style.border_color(theme::accent())
-            } else {
-                style
-                    .border_2()
-                    .border_color(focus_ink)
-                    .pl(px(8.0))
-                    .pr(px(11.0))
-            }
-        })
         .on_click(cx.listener(move |model, _, window, cx| pick(model, window, cx)))
         .child(icon(Icon::ChevronLeft, px(13.0), night::text_muted()))
         .child(label.into())
@@ -556,26 +547,17 @@ fn aside(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
         .tab_index(0)
         .occlude()
         .h(px(30.0))
-        .pl(px(12.0))
-        .pr(px(9.0))
         .rounded_full()
+        .control_insets(12.0, 9.0, 0.0, focus_ink)
+        .when(v4, |style| {
+            style.focus_visible(|style| style.border_color(theme::accent()))
+        })
         .flex()
         .items_center()
         .gap(px(7.0))
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|style| style.bg(night::hover()))
-        .focus_visible(move |style| {
-            if v4 {
-                style.border_color(theme::accent())
-            } else {
-                style
-                    .border_2()
-                    .border_color(focus_ink)
-                    .pl(px(11.0))
-                    .pr(px(8.0))
-            }
-        })
         .on_click(cx.listener(|model, _, _, cx| {
             model.observatory_v4.aside = !model.observatory_v4.aside;
             cx.notify();
@@ -649,21 +631,17 @@ fn reading_now(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElemen
             .top(px(12.0))
             .max_w(px(300.0))
             .h(px(30.0))
-            .px(px(11.0))
             .rounded_full()
+            .control_space(11.0, 0.0, focus_ink)
+            .when(v4, |style| {
+                style.focus_visible(|style| style.border_color(theme::accent()))
+            })
             .flex()
             .items_center()
             .gap(px(7.0))
             .text_size(px(12.5))
             .cursor_pointer()
             .hover(|style| style.bg(night::hover()))
-            .focus_visible(move |style| {
-                if v4 {
-                    style.border_color(theme::accent())
-                } else {
-                    style.border_2().border_color(focus_ink).px(px(10.0))
-                }
-            })
             .on_click(cx.listener(move |model, _, _, cx| model.open_sky_note(note, cx)))
             .child(
                 div()

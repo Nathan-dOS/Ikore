@@ -111,7 +111,7 @@ pub(crate) fn risk_panel(status: &CheckpointRiskStatus) -> Option<AnyElement> {
                     div()
                         .debug_selector(|| "review-risk-missing".into())
                         .text_xs()
-                        .text_color(theme::warning())
+                        .text_color(theme::words(theme::warning()))
                         .child(format!(
                             "Required at this level but not configured: {}",
                             missing.join(", ")
@@ -150,7 +150,7 @@ pub(crate) fn risk_panel(status: &CheckpointRiskStatus) -> Option<AnyElement> {
                     div()
                         .debug_selector(|| "review-risk-acknowledgement".into())
                         .text_xs()
-                        .text_color(theme::warning())
+                        .text_color(theme::words(theme::warning()))
                         .child(format!(
                             "High risk with {} unverified or unrun item(s): approving needs a reason in the feedback box.",
                             matrix.map(|matrix| matrix.pending()).unwrap_or_default()

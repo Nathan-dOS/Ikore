@@ -366,7 +366,7 @@ pub(crate) fn voice_page(
                         .child(readout(runtime_line))
                         .child(div().flex().child(control))
                         .when_some(progress, |body, (color, text)| {
-                            body.child(div().text_sm().text_color(color).child(text))
+                            body.child(div().text_sm().text_color(theme::words(color)).child(text))
                         }),
                 ),
             ],
@@ -412,7 +412,7 @@ pub(crate) fn voice_page(
                     .debug_selector(|| "settings-voice-status".into())
                     .py(gpui::px(9.0))
                     .text_sm()
-                    .text_color(line_color)
+                    .text_color(theme::words(line_color))
                     .child(line)
                     .into_any_element(),
             ],

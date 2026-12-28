@@ -4,6 +4,8 @@ use ikore_core::orchestration::brownfield::BrownfieldCoverageMetrics;
 use ikore_core::persistence_service::{Pulsation, PulsationStatus};
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
+use crate::appearance::profiles;
 use crate::pulsations::{stage_label, status_label};
 use crate::pulsations_v4::SheetTab;
 use crate::sizing::StyledExt;
@@ -165,8 +167,10 @@ fn detail_artifacts(
                         .mt_2()
                         .p_3()
                         .rounded_md()
+                        .row_corners()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .bg(theme::surface_raised())
                         .cursor_pointer()
                         .on_click(cx.listener(move |model, _, _, cx| {
@@ -261,7 +265,7 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         let mut desc_card = prep_card("REQUEST REVIEW");
         if description_pending {
             desc_card = desc_card.child(
-                div().text_sm().text_color(theme::warning()).child(
+                div().text_sm().text_color(theme::words(theme::warning())).child(
                     "Awaiting your review: edit the request or confirm to proceed. This does not approve the specification.",
                 ),
             );
@@ -368,29 +372,47 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 m.apply_hitl_decision(HitlDecision::RequestRevision, cx);
             },
         ))
-        .child(
+        .child({
+            let v4 = profiles::active().is_v4();
             div()
                 .id("artifact-reject")
                 .debug_selector(|| "artifact-reject".into())
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .tab_index(0)
-                .bg(if confirm_stage_reject {
+                .bg(if review_busy && !v4 {
+                    theme::surface_raised()
+                } else if confirm_stage_reject {
                     theme::danger()
                 } else {
                     theme::danger_soft()
                 })
-                .text_color(if confirm_stage_reject {
-                    theme::canvas()
+                .text_color(if review_busy && !v4 {
+                    theme::text_subtle()
+                } else if confirm_stage_reject {
+                    if v4 {
+                        theme::canvas()
+                    } else {
+                        theme::on_accent()
+                    }
                 } else {
-                    theme::danger()
+                    theme::words(theme::danger())
                 })
                 .text_sm()
-                .opacity(if !review_busy { 1.0 } else { 0.5 })
+                .when(review_busy && v4, |button| button.opacity(0.5))
                 .when(!review_busy, |button| {
                     button
                         .cursor_pointer()
-                        .hover(|style| style.opacity(theme::HOVER_OPACITY))
+                        .hover(move |style| {
+                            if v4 {
+                                style.opacity(theme::HOVER_OPACITY)
+                            } else if confirm_stage_reject {
+                                style.bg(theme::danger())
+                            } else {
+                                style.bg(theme::surface_hover())
+                            }
+                        })
                         .on_click(cx.listener(move |m, _, _, cx| {
                             if confirm_stage_reject {
                                 m.apply_hitl_decision(HitlDecision::Reject, cx);
@@ -403,8 +425,8 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                     "Confirm stage rejection"
                 } else {
                     "Reject stage"
-                }),
-        );
+                })
+        });
         panel = panel.child(artifact_card);
     }
 
@@ -516,8 +538,10 @@ fn prep_card_frame() -> gpui::Div {
     div()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -566,8 +590,10 @@ fn artifact_preview_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .mt_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -577,7 +603,7 @@ fn artifact_preview_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
             page + 1,
             pages
         ))
-        .when(sanitized, |panel| panel.child(div().text_xs().text_color(theme::warning())
+        .when(sanitized, |panel| panel.child(div().text_xs().text_color(theme::words(theme::warning()))
             .child("Protected regions are masked in this preview and its copy. Original artifact bytes are preserved locally.")))
         .child(div().id("artifact-preview-scroll").text_sm().child(text))
         .child(preparation_button(
@@ -637,8 +663,10 @@ fn brownfield_progress_panel(coverage: BrownfieldCoverageMetrics) -> impl IntoEl
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .child(
             div()
@@ -748,7 +776,7 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
         .iter()
         .filter_map(|id| state.pulsations.iter().find(|p| &p.id == id).cloned())
         .collect();
-    div().mb_3().p_3().rounded_md().border_1().border_color(if blocked {theme::warning()} else {theme::border()})
+    div().mb_3().p_3().rounded_md().card_corners().border_1().border_color(if blocked {theme::warning()} else {theme::border()}).frame()
         .child(div().text_sm().child(format!("Base #{} · {} · owner: {}",snapshot.pipeline.base_epoch,
             match snapshot.pipeline.base_state {BaseState::Ready=>"consistent",BaseState::Publishing=>"publishing in progress",BaseState::NeedsReview=>"review required"},
             snapshot.pipeline.active_pulsation_id.as_deref().unwrap_or("idle"))))
@@ -758,11 +786,11 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             if protection.categories.is_empty() { String::new() } else { format!(" · {}", protection.categories.join(", ")) }
         )))
         .when(blocked, |panel| panel
-            .child(div().mt_2().text_color(theme::warning()).child(snapshot.pipeline.blocking_reason.unwrap_or_default()))
+            .child(div().mt_2().text_color(theme::words(theme::warning())).child(snapshot.pipeline.blocking_reason.unwrap_or_default()))
             .child(div().mt_2().text_sm().child("Inspect files in your external editor; the app editor opens .md/.txt. Adopting the current base does not undo changes or declare success. Choose which work to resume; others will remain preserved and blocked."))
             .children(candidates.into_iter().map(|p| {
                 let id=p.id.clone();
-                div().id(gpui::SharedString::from(format!("resume:{}",p.id))).mt_2().p_2().rounded_md()
+                div().id(gpui::SharedString::from(format!("resume:{}",p.id))).mt_2().p_2().rounded_md().row_corners()
                     .bg(if active.as_deref()==Some(p.id.as_str()) {theme::accent_soft()} else {theme::surface_raised()})
                     .cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.choose_run_to_resume(id.clone(),cx)))
                     .child(format!("Resume: {} · {}",p.feature_name,stage_label(p.stage)))
@@ -770,7 +798,7 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             .children(snapshot.publications.into_iter().map(|p| {
                 let path=p.relative_path.clone();
                 let openable=path.to_ascii_lowercase().ends_with(".md") || path.to_ascii_lowercase().ends_with(".txt");
-                div().id(gpui::SharedString::from(format!("review:{}",p.artifact_id))).mt_2().p_2().bg(theme::surface_raised())
+                div().id(gpui::SharedString::from(format!("review:{}",p.artifact_id))).mt_2().p_2().row_corners().bg(theme::surface_raised())
                     .when(openable,|row|row.cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.open_workspace_file(path.clone(),cx))))
                     .child(div().text_sm().child(format!("{} · {}",p.relative_path,p.state)))
                     .child(div().text_xs().child(format!("Desired hash: {}",p.desired_sha256.unwrap_or_else(||"unavailable".into()))))
@@ -780,9 +808,9 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             }))
             .child(crate::sizing::text_area(input).mt_2())
             .child(div().mt_2().flex().gap_2()
-                .child(div().id("refresh-base-review").p_2().cursor_pointer().bg(theme::surface_raised())
+                .child(div().id("refresh-base-review").p_2().rounded_md().control_corners().cursor_pointer().bg(theme::surface_raised())
                     .on_click(cx.listener(|m,_,_,cx|m.refresh_pulsations(cx))).child("Refresh review"))
-                .child(div().id("confirm-base-review").p_2().bg(if can_confirm {theme::accent_soft()} else {theme::surface_raised()})
+                .child(div().id("confirm-base-review").p_2().rounded_md().control_corners().bg(if can_confirm {theme::accent_soft()} else {theme::surface_raised()})
                     .when(can_confirm,|b|b.cursor_pointer().on_click(cx.listener(|m,_,_,cx|m.reconcile_project_base(cx))))
                     .child("Reviewed: adopt current base"))))
         .into_any_element()
@@ -830,8 +858,10 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -868,13 +898,14 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .px_2()
                     .py_1()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::surface_raised())
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_x_2()
                     .child(div().text_sm().child(entry.relative_path))
-                    .child(div().text_xs().text_color(color).child(label))
+                    .child(div().text_xs().text_color(theme::words(color)).child(label))
                     .when_some(entry.detail, |row, detail| {
                         row.child(div().text_xs().text_color(theme::text_muted()).child(detail))
                     })
@@ -955,8 +986,10 @@ fn report_panel(model: &AppModel, active: &Pulsation, cx: &mut Context<AppModel>
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -1102,14 +1135,14 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         UsageCompleteness::Unavailable => "unavailable",
     };
     let budget = snapshot.remaining_budget.clone();
-    div().mb_3().p_3().rounded_md().border_1().border_color(theme::border())
+    div().mb_3().p_3().rounded_md().card_corners().border_1().border_color(theme::border()).frame()
         .debug_selector(|| "composition-panel".into())
         .child(div().text_sm().child(format!(
             "Composed stage (v4) · {} · {status} · generation {} · execution v{}",
             snapshot.stage.as_str(), snapshot.parent_generation, snapshot.execution_version
         )))
         .when_some(snapshot.blocked_reason.clone(), |panel, reason| panel
-            .child(div().mt_1().text_xs().text_color(theme::warning()).child(reason)))
+            .child(div().mt_1().text_xs().text_color(theme::words(theme::warning())).child(reason)))
         .child(div().mt_2().text_xs().text_color(theme::text_muted()).child(format!(
             "Usage ({completeness}): input {} · output {} · reasoning {} · cached {} — from the ledger, never an estimate.",
             tokens(snapshot.usage.input_tokens), tokens(snapshot.usage.output_tokens),
@@ -1139,7 +1172,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 ""
             };
             let selector = format!("composition-unit-{}", unit.logical_unit_key.as_str());
-            div().mt_1().p_2().rounded_md().bg(theme::surface_raised())
+            div().mt_1().p_2().rounded_md().row_corners().bg(theme::surface_raised())
                 .debug_selector(move || selector.clone())
                 .child(div().text_sm().child(format!(
                     "`{}` · {} · gen {} · {unit_state}{origin}",
@@ -1181,7 +1214,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                     CheckStatus::Pending => ("pending", theme::text_muted()),
                     CheckStatus::Running => ("running", theme::text_muted()),
                 };
-                div().mt_1().text_xs().text_color(color).child(format!(
+                div().mt_1().text_xs().text_color(theme::words(color)).child(format!(
                     "`{}` · {} · {label}{}",
                     check.check_ref.as_str(),
                     if check.required { "required" } else { "optional" },
@@ -1224,9 +1257,9 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 ValidationPhase::Execution => "execution",
             };
             let count = |value: Option<u64>| value.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
-            div().mt_2().p_2().rounded_md().bg(theme::surface_raised())
+            div().mt_2().p_2().rounded_md().row_corners().bg(theme::surface_raised())
                 .flex().flex_col().gap_1()
-                .child(div().text_xs().text_color(if details.qualifies() { theme::success() } else { theme::warning() })
+                .child(div().text_xs().text_color(theme::words(if details.qualifies() { theme::success() } else { theme::warning() }))
                     .child(format!("Cargo evidence · receipt {} · {phase} · result {result} · interpretation {interpretation}",
                         details.receipt_id.as_str().chars().take(8).collect::<String>())))
                 .child(div().text_xs().text_color(theme::text_muted()).child(format!(
@@ -1236,7 +1269,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 )))
                 .children(details.tool_versions.iter().map(|tool| div().text_xs().text_color(theme::text_muted())
                     .child(format!("{}: {}", tool.tool, tool.version.as_deref().unwrap_or("version unavailable")))))
-                .children(details.limitations.iter().cloned().map(|limitation| div().text_xs().text_color(theme::warning()).child(limitation)))
+                .children(details.limitations.iter().cloned().map(|limitation| div().text_xs().text_color(theme::words(theme::warning())).child(limitation)))
         }))
         .into_any_element()
 }
@@ -1397,6 +1430,7 @@ fn pulsation_detail_header(
                     .gap_2()
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::warning_soft())
                     .debug_selector(|| "pulsation-backend-override".into())
                     .child(
@@ -1405,10 +1439,15 @@ fn pulsation_detail_header(
                             .flex_col()
                             .gap_1()
                             .min_w_0()
-                            .child(div().text_sm().text_color(theme::warning()).child(format!(
-                                "Running on {} (automatic failover)",
-                                backend_override.backend.label()
-                            )))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::words(theme::warning()))
+                                    .child(format!(
+                                        "Running on {} (automatic failover)",
+                                        backend_override.backend.label()
+                                    )),
+                            )
                             .when_some(backend_override.reason.clone(), |col, reason| {
                                 col.child(
                                     div()
@@ -1465,7 +1504,7 @@ fn status_pill(status: PulsationStatus, terminal_reason: Option<&str>) -> impl I
         .bg(status_soft_color(status))
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(pulsation_status_glyph("pulse-pill", status))
         .child(status_label(status, terminal_reason))
 }
@@ -1502,6 +1541,7 @@ fn fact(label: &'static str, value: impl Into<String>) -> impl IntoElement {
         .mt_2()
         .p_3()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface_raised())
         .child(div().text_xs().text_color(theme::text_muted()).child(label))
         .child(div().mt_1().child(value.into()))

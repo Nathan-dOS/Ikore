@@ -217,7 +217,8 @@ fn the_search_finds_the_profiles_and_escape_leaves_it_first(cx: &mut TestAppCont
     assert_eq!(draft(&model, visual).profile.id(), "modern");
 }
 
-/// Until 12H the app shows Dark and Light, as before.
+/// Compatibility path (§7.4): when profiles are not offered (`offered = false`), the app
+/// shows legacy Dark/Light and writes `ui.theme` without touching `ui.appearance`.
 #[gpui::test]
 fn the_app_of_today_does_not_offer_the_profiles(cx: &mut TestAppContext) {
     let (model, store, visual) = window(cx, &[], false);
@@ -1046,4 +1047,54 @@ fn appearance_settings_segments_keep_exact_width_when_keyboard_focused(cx: &mut 
         visual.update(|window, _| window.blur());
         visual.run_until_parked();
     }
+}
+
+/// Normal boot through `visual_qa::start_appearance` (without `IKORE_VISUAL_QA_OFFER_PROFILES`)
+/// exposes the Appearance profile picker in Settings, opens in Ikore Default, and persists Apply.
+#[gpui::test]
+fn appearance_normal_boot_shows_profiles_in_settings_and_persists_apply(cx: &mut TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let _env = crate::visual_qa::QaEnvGuard::set(&[]);
+    let folder = ikore_test_support::IsolatedTestEnvironment::new();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let core = ikore_test_support::open_isolated_core(&folder, &runtime);
+    cx.update(|cx| {
+        crate::shell::register_navigation_keybindings(cx);
+        crate::text_input::register_text_input_keybindings(cx);
+        cx.set_global(crate::appearance::font_catalog::Fonts {
+            missing: Vec::new(),
+        });
+        crate::visual_qa::start_appearance(Some(core.clone()), cx);
+    });
+    let (model, visual) = cx.add_window_view(|_, cx| crate::layout_tests::fixture(cx));
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    open_general(&model, visual);
+
+    assert_eq!(profiles::active(), default());
+    assert!(visual.debug_bounds(TILES[0]).is_some());
+    assert!(visual.debug_bounds("appearance-apply").is_some());
+
+    click(visual, TILES[1]);
+    click(visual, "appearance-apply");
+    let expected = look(1, ThemeMode::Dark);
+    assert_eq!(profiles::active(), expected);
+    assert_eq!(
+        core.persistence().get_ui_preference(KEY).unwrap(),
+        Some(write(expected))
+    );
+    assert_eq!(
+        core.persistence().get_ui_preference(LEGACY_KEY).unwrap(),
+        None
+    );
+
+    visual.update(|window, _| window.remove_window());
+    drop(model);
+    cx.run_until_parked();
+    cx.quit();
+    cx.update(|cx| cx.remove_global::<Service>());
+    runtime.block_on(core.shutdown());
 }

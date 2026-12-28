@@ -347,27 +347,29 @@ fn number_right(tile: Rect, k: f32) -> f32 {
     tile.x + 20.0 * k + (10.0 * k).max(6.5) + 6.0
 }
 
+pub(crate) fn order_disc_colors(reached: bool) -> (gpui::Rgba, gpui::Rgba) {
+    let v4 = profiles::active().is_v4();
+    if v4 {
+        let fill = if reached {
+            theme::accent()
+        } else {
+            faded(theme::text_muted(), 0.6)
+        };
+        return (fill, theme::surface());
+    }
+    if reached {
+        (theme::accent(), theme::on_accent())
+    } else {
+        (theme::text_muted(), theme::surface())
+    }
+}
+
 fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state: State, beat: f32) {
     let middle = tile.y + 22.0 * k;
     let number = [tile.x + 20.0 * k, middle];
-    pen.disc(
-        number,
-        (10.0 * k).max(6.5),
-        if state == State::Idle {
-            faded(theme::text_muted(), 0.6)
-        } else {
-            theme::accent()
-        },
-    );
-    let ink = Ink::new(
-        letters(11.0 * k),
-        if state != State::Idle && !profiles::active().is_v4() {
-            theme::on_accent()
-        } else {
-            theme::surface()
-        },
-    )
-    .strong();
+    let (disc_fill, disc_ink) = order_disc_colors(state != State::Idle);
+    pen.disc(number, (10.0 * k).max(6.5), disc_fill);
+    let ink = Ink::new(letters(11.0 * k), disc_ink).strong();
     pen.write(
         &run.order.to_string(),
         [number[0], middle + ink.size * 0.36],

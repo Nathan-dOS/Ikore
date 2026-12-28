@@ -941,7 +941,7 @@ fn page_haystacks() -> &'static [String] {
 
 /// `None` when the query is blank (not searching); otherwise the matching pages in sidebar
 /// order, possibly empty.
-/// The profiles are left out where the app does not offer them yet (`4G`, until 12H).
+/// When `profiles` is `false` (legacy v4 compatibility path), the profile picker entry is omitted.
 pub(crate) fn search(raw: &str, profiles: bool) -> Option<Vec<SearchHit>> {
     let query = normalize(raw);
     if query.is_empty() {

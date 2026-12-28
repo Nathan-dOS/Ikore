@@ -12,6 +12,7 @@ use ikore_core::orchestration::composition::{ExecutorKind, ValidationCommandProf
 use ikore_core::terminals::{AgentExecutionMode, CliBackend, SpecialtyOverride, ThinkingLevel};
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::settings::{CompositionProjectSettings, SettingsPage};
 use crate::settings_ui::{
     PageContent, hint, note, readout, row, row_with, section, select, stacked_row, switch,
@@ -811,6 +812,7 @@ fn list_line(text: String) -> gpui::Div {
     div()
         .p_2()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface_raised())
         .flex()
         .flex_wrap()

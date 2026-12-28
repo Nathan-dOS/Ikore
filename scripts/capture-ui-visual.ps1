@@ -23,9 +23,9 @@ param(
     [string]$Workspace = '',
     # Rests the pointer on this pixel of the capture (`x,y`) before it is taken, for cards and tooltips.
     [string]$PointerAt = '',
-    # Draws the scenario with a profile, such as `compact` (4G): its typefaces, colours and shadows.
+    # Draws the scenario with a profile, such as `compact` (4G), or `v4` for legacy comparison.
     [Alias('Fonts')]
-    [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
+    [ValidateSet('', 'v4', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
     [string]$Look = '',
     # Exercise a change of monitor on the QA client only. Zero uses the physical display.
     [ValidateSet('0', '100', '125', '150', '200')]
@@ -71,10 +71,11 @@ $scenarioAliases = @{
 
 # Compare the actual left rail against the approved canvas for modal captures.
 # A busy compositor can present the screen *behind* the modal on the first print.
+$effectiveLook = if ($Look) { $Look } else { 'ikore-default' }
 $palettes = $null
-if ($Look) {
+if ($effectiveLook -ne 'v4') {
     $palettePath = Join-Path $repositoryRoot 'crates/ikore-ui/src/appearance/approved_colors.json'
-    $palettes = (Get-Content -LiteralPath $palettePath -Raw -Encoding utf8 | ConvertFrom-Json).profiles.$Look
+    $palettes = (Get-Content -LiteralPath $palettePath -Raw -Encoding utf8 | ConvertFrom-Json).profiles.$effectiveLook
 }
 
 $quadrantSpecs = @(
@@ -323,9 +324,7 @@ try {
                     $env:IKORE_VISUAL_QA_READY_FILE = $readyFile
                     $env:IKORE_VISUAL_QA_WORKSPACE = $Workspace
                     $env:IKORE_VISUAL_QA_PROFILE = $Look
-                    # The profiles are offered only in their own demonstration, until 12H.
-                    $offers = $scenario -eq 'demo-4g' -or ($scenario -like '4g-*' -and $scenario -ne '4g-fonts')
-                    $env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($offers) { '1' } else { '' }
+                    $env:IKORE_VISUAL_QA_OFFER_PROFILES = ''
                     $env:IKORE_VISUAL_QA_FAIL_SAVES = if ($scenario -eq '4g-failed') { '1' } else { '' }
                     $env:IKORE_VISUAL_QA_EXIT_AFTER_MS = (($TimeoutSeconds + 5) * 1000).ToString()
 
@@ -350,9 +349,9 @@ try {
                     if ($null -eq $readyPayload) {
                         throw "Timed out waiting for GPUI ready handshake for $pngName"
                     }
-                    # A binary from before the profiles says nothing of them, and draws the v4.
+                    # From 12H on, binaries open in `ikore-default` unless `-Look` (including `v4`) overrides it.
                     $drawnLook = if ($readyPayload.PSObject.Properties['profile']) { $readyPayload.profile } else { 'v4' }
-                    $wantedLook = if ($Look) { $Look } elseif ($offers) { 'ikore-default' } else { 'v4' }
+                    $wantedLook = if ($Look) { $Look } else { 'ikore-default' }
                     if ($drawnLook -ne $wantedLook) {
                         throw "$pngName was drawn with the look of $drawnLook, not $wantedLook"
                     }

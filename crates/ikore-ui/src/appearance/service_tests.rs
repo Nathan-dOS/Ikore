@@ -636,3 +636,234 @@ fn an_older_ikore_and_back_finds_the_choice_again(
     open(again, &store, true);
     assert_eq!(profiles::active(), look(COMPACT, ThemeMode::Dark));
 }
+
+use crate::visual_qa::QaEnvGuard;
+
+/// Normal launch (no QA env vars): offers profiles in `Ikore Default`, preserves legacy `ui.theme`
+/// without writing, persists `ui.appearance` on Apply, recovers from future/invalid records, and
+/// falls back safely to v4 when default typefaces are missing (T05 / T16 / §7.4).
+#[gpui::test]
+fn appearance_normal_boot_offers_profiles_in_ikore_default_and_preserves_legacy_theme(
+    empty_cx: &mut TestAppContext,
+    legacy_cx: &mut TestAppContext,
+    reopen_cx: &mut TestAppContext,
+    future_cx: &mut TestAppContext,
+    missing_cx: &mut TestAppContext,
+) {
+    let _theme = theme::ThemeTestGuard::new();
+    let _env = QaEnvGuard::set(&[]);
+    let runtime = runtime();
+
+    // 1. Fresh database: Ikore Default Dark, profiles offered, zero writes.
+    {
+        let folder = IsolatedTestEnvironment::new();
+        let core = open_isolated_core(&folder, &runtime);
+        forget_the_look();
+        empty_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert!(now(empty_cx, Service::offered));
+        assert_eq!(profiles::active(), Look::standard(ThemeMode::Dark));
+        assert_eq!(now(empty_cx, Service::kept), Kept::Nothing);
+        assert_eq!(Store::read(&*core, KEY).unwrap(), None);
+        assert_eq!(Store::read(&*core, LEGACY_KEY).unwrap(), None);
+        close(empty_cx, &runtime, core);
+    }
+
+    // 2. Legacy `ui.theme = light`: opens in Ikore Default Light without writing; Apply writes
+    // only `ui.appearance` and persists across restart while keeping `ui.theme` intact.
+    let folder = IsolatedTestEnvironment::new();
+    let industrial = look(INDUSTRIAL, ThemeMode::Light);
+    {
+        let core = open_isolated_core(&folder, &runtime);
+        Store::write(&*core, LEGACY_KEY, "light").unwrap();
+        forget_the_look();
+        legacy_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert!(now(legacy_cx, Service::offered));
+        assert_eq!(profiles::active(), Look::standard(ThemeMode::Light));
+        assert_eq!(now(legacy_cx, Service::kept), Kept::Nothing);
+        assert_eq!(Store::read(&*core, KEY).unwrap(), None);
+
+        apply(legacy_cx, industrial, false).unwrap();
+        legacy_cx.run_until_parked();
+        assert_eq!(profiles::active(), industrial);
+        assert_eq!(Store::read(&*core, KEY).unwrap(), Some(write(industrial)));
+        assert_eq!(
+            Store::read(&*core, LEGACY_KEY).unwrap().as_deref(),
+            Some("light")
+        );
+        close(legacy_cx, &runtime, core);
+    }
+    forget_the_look();
+    {
+        let core = open_isolated_core(&folder, &runtime);
+        reopen_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert!(now(reopen_cx, Service::offered));
+        assert_eq!(profiles::active(), industrial);
+        assert_eq!(now(reopen_cx, Service::kept), Kept::Saved);
+        close(reopen_cx, &runtime, core);
+    }
+
+    // 3. Future schema record: preserves raw bytes, falls back to Ikore Default Light from legacy
+    // `ui.theme`, requires explicit replace to restore defaults (`Ikore Default Dark`).
+    let newer = r#"{"schemaVersion":99,"mode":"dark"}"#;
+    {
+        let core = open_isolated_core(&folder, &runtime);
+        Store::write(&*core, KEY, newer).unwrap();
+        forget_the_look();
+        future_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert_eq!(profiles::active(), Look::standard(ThemeMode::Light));
+        assert_eq!(
+            now(future_cx, Service::kept),
+            Kept::Unusable(Why::Record(Unusable::Newer))
+        );
+        assert_eq!(Store::read(&*core, KEY).unwrap().as_deref(), Some(newer));
+        let restored = Look::standard(ThemeMode::Dark);
+        assert_eq!(apply(future_cx, restored, false), Err(Refusal::Replaces));
+        apply(future_cx, restored, true).unwrap();
+        future_cx.run_until_parked();
+        assert_eq!(profiles::active(), restored);
+        assert_eq!(Store::read(&*core, KEY).unwrap(), Some(write(restored)));
+        close(future_cx, &runtime, core);
+    }
+
+    // 4. Missing default typefaces: falls back to v4 preserving legacy mode without writing.
+    {
+        let missing_folder = IsolatedTestEnvironment::new();
+        let core = open_isolated_core(&missing_folder, &runtime);
+        Store::write(&*core, LEGACY_KEY, "light").unwrap();
+        forget_the_look();
+        missing_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: vec!["Space Grotesk"],
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert!(now(missing_cx, Service::offered));
+        assert_eq!(
+            profiles::active(),
+            Look {
+                profile: &V4,
+                mode: ThemeMode::Light,
+            }
+        );
+        assert_eq!(Store::read(&*core, KEY).unwrap(), None);
+        close(missing_cx, &runtime, core);
+    }
+}
+
+/// Security contract: `IKORE_VISUAL_QA_FAIL_SAVES` must never induce artificial write failures
+/// outside a QA/demo session, and remains active inside QA/demo (`VisualQaSession::under_qa`).
+#[gpui::test]
+fn appearance_fail_saves_env_is_ignored_outside_qa_and_active_under_qa(
+    normal_cx: &mut TestAppContext,
+    qa_cx: &mut TestAppContext,
+) {
+    let _theme = theme::ThemeTestGuard::new();
+    let runtime = runtime();
+    let chosen = look(INDUSTRIAL, ThemeMode::Light);
+
+    // Outside QA: `IKORE_VISUAL_QA_FAIL_SAVES=1` is completely ignored.
+    {
+        let _env = QaEnvGuard::set(&[("IKORE_VISUAL_QA_FAIL_SAVES", "1")]);
+        let folder = IsolatedTestEnvironment::new();
+        let core = open_isolated_core(&folder, &runtime);
+        forget_the_look();
+        normal_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert!(now(normal_cx, Service::offered));
+        let attempt = apply(normal_cx, chosen, false).unwrap();
+        normal_cx.run_until_parked();
+        assert_eq!(now(normal_cx, Service::outcome), Some((attempt, true)));
+        assert_eq!(profiles::active(), chosen);
+        assert_eq!(Store::read(&*core, KEY).unwrap(), Some(write(chosen)));
+        close(normal_cx, &runtime, core);
+    }
+
+    // Inside QA/demo (`IKORE_VISUAL_QA_SCENARIO=demo-4g`): first save fails, second succeeds.
+    {
+        let _env = QaEnvGuard::set(&[
+            ("IKORE_VISUAL_QA_SCENARIO", "demo-4g"),
+            ("IKORE_VISUAL_QA_FAIL_SAVES", "1"),
+        ]);
+        let folder = IsolatedTestEnvironment::new();
+        let core = open_isolated_core(&folder, &runtime);
+        forget_the_look();
+        qa_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(Some(core.clone()), cx);
+        });
+        assert!(now(qa_cx, Service::offered));
+        let first_attempt = apply(qa_cx, chosen, false).unwrap();
+        qa_cx.run_until_parked();
+        assert_eq!(now(qa_cx, Service::outcome), Some((first_attempt, false)));
+        assert_eq!(profiles::active(), Look::standard(ThemeMode::Dark));
+        assert_eq!(Store::read(&*core, KEY).unwrap(), None);
+
+        let second_attempt = apply(qa_cx, chosen, false).unwrap();
+        qa_cx.run_until_parked();
+        assert_eq!(now(qa_cx, Service::outcome), Some((second_attempt, true)));
+        assert_eq!(profiles::active(), chosen);
+        assert_eq!(Store::read(&*core, KEY).unwrap(), Some(write(chosen)));
+        close(qa_cx, &runtime, core);
+    }
+}
+
+/// Historical `v4` comparison via `IKORE_VISUAL_QA_PROFILE=v4` works only under QA; normal boot
+/// ignores the env var and opens in `Ikore Default`.
+#[gpui::test]
+fn appearance_qa_profile_env_accepts_v4_only_under_qa(
+    normal_cx: &mut TestAppContext,
+    qa_cx: &mut TestAppContext,
+) {
+    let _theme = theme::ThemeTestGuard::new();
+    {
+        let _env = QaEnvGuard::set(&[("IKORE_VISUAL_QA_PROFILE", "v4")]);
+        forget_the_look();
+        normal_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(None, cx);
+        });
+        assert_eq!(profiles::active(), Look::standard(ThemeMode::Dark));
+    }
+    {
+        let _env = QaEnvGuard::set(&[
+            ("IKORE_VISUAL_QA_SCENARIO", "4a-shell"),
+            ("IKORE_VISUAL_QA_PROFILE", "v4"),
+        ]);
+        forget_the_look();
+        qa_cx.update(|cx| {
+            cx.set_global(Fonts {
+                missing: Vec::new(),
+            });
+            crate::visual_qa::start_appearance(None, cx);
+        });
+        assert!(profiles::active().is_v4());
+    }
+}

@@ -7,6 +7,7 @@ mod waves;
 
 use crate::{
     AppModel,
+    appearance::geometry::Surface,
     forge::{FEATURE_STATE_GROUPS, ForgeAction, ForgeSection, feature_state_group_id},
     icons::Icon,
     sizing::{INPUT_LONG, INPUT_MEDIUM, StyledExt, sized_input},
@@ -48,9 +49,11 @@ pub(super) fn user_message_card(id: String, message: &str) -> Div {
         .gap_2()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .min_w_0()
         .child(
             div()
@@ -79,9 +82,11 @@ pub(super) fn agent_message_card(id: String, message: &str) -> Div {
         .gap_2()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface_raised())
         .border_1()
         .border_color(theme::border_strong())
+        .frame()
         .min_w_0()
         .child(
             div()
@@ -110,6 +115,7 @@ pub(super) fn card() -> Div {
         .gap_3()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface_raised())
         .min_w_0()
 }
@@ -121,9 +127,11 @@ pub(super) fn recessed_box() -> Div {
         .gap_2()
         .p_2()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .min_w_0()
 }
 
@@ -779,6 +787,10 @@ pub(super) fn task_state_badge(task_state: &str) -> (Rgba, Rgba) {
     }
 }
 
+pub(crate) fn turn_notice_heading_ink() -> Rgba {
+    theme::words(theme::warning())
+}
+
 /// What the host changed in an accepted reply (a suggestion it repaired or
 /// dropped), so the developer sees the difference between what the agent said
 /// and what was applied.
@@ -793,15 +805,17 @@ pub(super) fn turn_notices(turn: &FeatureTurn) -> Option<AnyElement> {
         .px_3()
         .py_2()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .min_w_0()
         .child(
             div()
                 .text_xs()
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme::warning())
+                .text_color(turn_notice_heading_ink())
                 .child("Host adjustment"),
         );
     for (index, note) in turn.notices.iter().enumerate() {
@@ -852,7 +866,7 @@ pub(super) fn turn_failure_notice(
             .gap_2()
             .text_sm()
             .font_weight(theme::strong())
-            .text_color(theme::danger())
+            .text_color(theme::words(theme::danger()))
             .child(div().mt(px(2.0)).child(widgets::icon(
                 Icon::TriangleAlert,
                 px(14.0),
@@ -878,9 +892,11 @@ pub(super) fn turn_failure_notice(
         .gap_2()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .bg(theme::danger_soft())
         .border_1()
         .border_color(theme::danger())
+        .frame()
         .min_w_0()
         .child(summary)
         .child(
@@ -954,6 +970,10 @@ pub(super) fn turn_failure_notice(
 pub(crate) fn capture_overlay(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let mut content = card()
         .debug_selector(|| "forge-capture-content".into())
+        .border_1()
+        .border_color(theme::border())
+        .frame()
+        .shadow(theme::floating_shadow())
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .w(px(720.0))
         .max_w(relative(0.9))

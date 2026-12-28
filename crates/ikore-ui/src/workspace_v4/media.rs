@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use super::view_bars::action;
 use super::{FileKey, Root, files};
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{icon, text_tooltip};
@@ -602,6 +603,7 @@ pub(crate) fn player(
                     .min_h_0()
                     .m(px(12.0))
                     .rounded(px(10.0))
+                    .card_corners()
                     .overflow_hidden()
                     .bg(theme::canvas())
                     .cursor_pointer()
@@ -681,6 +683,7 @@ pub(crate) fn player(
                                 .size(px(48.0))
                                 .flex_shrink_0()
                                 .rounded(px(12.0))
+                                .card_corners()
                                 .bg(theme::accent_soft())
                                 .flex()
                                 .items_center()

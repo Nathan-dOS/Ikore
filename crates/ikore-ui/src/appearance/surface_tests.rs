@@ -748,3 +748,242 @@ fn appearance_lote4a_exceptions_keep_contrast_corners_and_full_opacity() {
     let v4_marker = style(shell::rail_marker_frame(0.0, px(48.0), px(20.0)));
     assert_eq!(v4_marker.corner_radii.top_left, px(theme::RADIUS_MD).into());
 }
+
+/// Lote 4B final live inventory: untouched live screens and overlays (`learning_view`,
+/// `scope_request_view`, `agents_view::fallback_panel`) must paint 2 px profile outlines in
+/// High Contrast rather than fixed 1 px v4 borders.
+#[gpui::test]
+fn appearance_lote4b_live_inventory_surfaces_paint_profile_frames(cx: &mut gpui::TestAppContext) {
+    use gpui::{Context, Render, Window, size};
+    use ikore_core::llm::AgentRole;
+    use ikore_core::orchestration::composition::Risk;
+    use ikore_core::persistence_service::{
+        CliFallbackCheckpoint, PulsationStage, ScopeRequestView,
+    };
+
+    let _guard = ThemeTestGuard::new();
+    let hc = Look {
+        profile: &PROFILES[5],
+        mode: ThemeMode::Light,
+    };
+    profiles::set_active(hc);
+
+    // 1. Learning view card must paint a 2 px profile frame in High Contrast.
+    let (model, visual) = cx.add_window_view(|_, cx| crate::layout_tests::fixture(cx));
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    model.update(visual, |m, cx| m.select_view(crate::AppView::Learning, cx));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("learning-panel").is_some());
+    // Render learning_panel standalone so shell-frame's outline cannot mask a missing card frame.
+    struct StandaloneLearning(gpui::Entity<crate::app_model::AppModel>);
+    impl Render for StandaloneLearning {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self
+                .0
+                .update(cx, |m, cx| crate::learning_view::learning_panel(m, cx));
+            div().size_full().child(panel)
+        }
+    }
+    let (_, learn_cx) = visual.add_window_view(|_, _| StandaloneLearning(model.clone()));
+    learn_cx.simulate_resize(size(px(960.0), px(640.0)));
+    learn_cx.run_until_parked();
+    assert!(
+        learn_cx.debug_bounds("outline").is_some(),
+        "learning_view card must call .frame() for 2 px profiles"
+    );
+    learn_cx.update(|window, _| window.remove_window());
+
+    // 2. Scope request card must paint a 2 px profile frame in High Contrast.
+    struct StandaloneScope(ScopeRequestView);
+    impl Render for StandaloneScope {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(crate::scope_request_view::scope_request_card(&self.0))
+        }
+    }
+    let scope = ScopeRequestView {
+        request_id: "req-1".into(),
+        checkpoint_id: "chk-1".into(),
+        stage: PulsationStage::Code,
+        unit_key: "code-1".into(),
+        state: "pending".into(),
+        accepted: Vec::new(),
+        refused: Vec::new(),
+        agent_message: None,
+        derivation_sha256: "0".repeat(64),
+        risk_before: Risk::Low,
+        risk_after: Risk::High,
+        remaining_extra_invocations: 1,
+    };
+    let (_, scope_cx) = visual.add_window_view(|_, _| StandaloneScope(scope));
+    scope_cx.simulate_resize(size(px(640.0), px(400.0)));
+    scope_cx.run_until_parked();
+    assert!(
+        scope_cx.debug_bounds("outline").is_some(),
+        "scope_request_view card must call .frame() for 2 px profiles"
+    );
+    scope_cx.update(|window, _| window.remove_window());
+
+    // 3. Fallback panel card (shown in Companion dock) must paint a 2 px profile frame.
+    struct StandaloneFallback {
+        model: gpui::Entity<crate::app_model::AppModel>,
+        fallback: CliFallbackCheckpoint,
+    }
+    impl Render for StandaloneFallback {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self.model.update(cx, |_, cx| {
+                crate::agents_view::fallback_panel(&self.fallback, false, false, cx)
+            });
+            div().size_full().child(panel)
+        }
+    }
+    let fallback = CliFallbackCheckpoint {
+        checkpoint_id: "chk-1".into(),
+        pulsation_id: "pulse-1".into(),
+        project_id: "proj-1".into(),
+        feature_name: "Feature".into(),
+        stage: PulsationStage::Code,
+        agent_role: AgentRole::BackendAgent,
+        terminal_run_id: None,
+        error_code: "cli_timeout".into(),
+        diagnostic: "Timed out".into(),
+        state_version: 1,
+        created_at: "2026-12-28T00:00:00Z".into(),
+    };
+    let (_, fb_cx) = visual.add_window_view(|_, _| StandaloneFallback {
+        model: model.clone(),
+        fallback,
+    });
+    fb_cx.simulate_resize(size(px(800.0), px(400.0)));
+    fb_cx.run_until_parked();
+    assert!(
+        fb_cx.debug_bounds("outline").is_some(),
+        "agents_view::fallback_panel must call .frame() for 2 px profiles"
+    );
+    fb_cx.update(|window, _| window.remove_window());
+}
+
+/// Clean-context Lot 4 review regressions: verifies History moment avatars, Map/Trace idle
+/// run-order discs, Observatory busy onboarding & floating pill borders, Forge host adjustment
+/// heading ink, Review failure choices frame contrast, and topline disabled opacity across all
+/// 12 profile/mode combinations.
+#[test]
+fn appearance_lote4_clean_review_contrast_and_opacity() {
+    let _guard = ThemeTestGuard::new();
+    let roles = [
+        "intake",
+        "specifier",
+        "contract",
+        "backend",
+        "test",
+        "integrator",
+        "feature",
+        "learning",
+        "visualizer",
+        "triage",
+        "dependencies",
+    ];
+    for profile in &PROFILES {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+            let min_text = if profile.id() == "high-contrast" {
+                7.0
+            } else {
+                4.5
+            };
+
+            // Finding #2: History tab agent, user, system, and future avatars.
+            for (yours, agent, future) in [
+                (true, None, false),
+                (false, None, false),
+                (false, None, true),
+                (false, Some("backend"), true),
+            ]
+            .into_iter()
+            .chain(roles.iter().map(|role| (false, Some(*role), false)))
+            {
+                let (bg, ink) =
+                    crate::pulsations_v4::sheet::moment_avatar_colors(yours, agent, future);
+                let ratio = contrast(ink, bg);
+                assert!(
+                    ratio >= min_text,
+                    "{} {:?} moment avatar (yours={yours}, agent={agent:?}, future={future}): {ratio:.2} < {min_text}",
+                    profile.id(),
+                    mode
+                );
+            }
+
+            // Finding #3: Map & Trace run-order discs (idle and reached) over surface().
+            for reached in [false, true] {
+                let (fill, ink) = crate::pulsations_v4::map::order_disc_colors(reached);
+                let painted = crate::theme::mix(fill, crate::theme::surface(), fill.a);
+                let ratio = contrast(ink, painted);
+                assert!(
+                    ratio >= min_text,
+                    "{} {:?} order disc (reached={reached}): {ratio:.2} < {min_text}",
+                    profile.id(),
+                    mode
+                );
+            }
+
+            // Finding #4: Observatory onboarding busy rows stay full opacity in profiles.
+            assert_eq!(
+                crate::observatory_v4::charge::onboarding_row_opacity(true),
+                1.0,
+                "{} {:?} onboarding busy row must stay full opacity",
+                profile.id(),
+                mode
+            );
+
+            // Finding #6: Forge turn_notices heading ink over surface().
+            let forge_ratio = contrast(
+                crate::forge_view::turn_notice_heading_ink(),
+                crate::theme::surface(),
+            );
+            assert!(
+                forge_ratio >= min_text,
+                "{} {:?} forge turn_notices heading: {forge_ratio:.2} < {min_text}",
+                profile.id(),
+                mode
+            );
+
+            // Finding #7: Review failure_choices_card border visible over surface() (>= 3:1).
+            let border_ratio = contrast(
+                crate::review_brief_view::failure_choices_border_color(),
+                crate::theme::surface(),
+            );
+            assert!(
+                border_ratio >= 3.0,
+                "{} {:?} failure_choices_card border: {border_ratio:.2} < 3.0",
+                profile.id(),
+                mode
+            );
+
+            // Finding #9 (shell.rs): disabled topline-show-panel keeps full opacity in profiles.
+            assert_eq!(
+                crate::shell::topline_show_panel_opacity(true, 1.0),
+                1.0,
+                "{} {:?} topline-show-panel must stay full opacity",
+                profile.id(),
+                mode
+            );
+        }
+    }
+
+    // Legacy v4 preserves original opacities and border tokens unchanged.
+    profiles::set_active(Look {
+        profile: &profiles::V4,
+        mode: ThemeMode::Dark,
+    });
+    assert_eq!(
+        crate::observatory_v4::charge::onboarding_row_opacity(true),
+        0.5
+    );
+    assert_eq!(crate::shell::topline_show_panel_opacity(true, 1.0), 0.55);
+    assert_eq!(
+        crate::review_brief_view::failure_choices_border_color(),
+        crate::theme::warning_soft()
+    );
+}

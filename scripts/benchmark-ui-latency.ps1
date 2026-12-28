@@ -15,8 +15,8 @@ param(
     [switch]$EnforceThresholds,
     # The idle report of this session. Left out, a scenario measures idle first.
     [string]$IdleReport = '',
-    # The profile the scenario is drawn with (4G). Left out, the look of the app.
-    [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
+    # The profile the scenario is drawn with (4G), including `v4` for legacy comparison. Left out, the look of the app.
+    [ValidateSet('', 'v4', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
     [string]$Look = ''
 )
 
@@ -187,7 +187,8 @@ try {
     $env:HVC_BENCHMARK_UI_WARMUP = $WarmupSamples.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     $env:IKORE_BENCHMARK_UI_SCENARIO = $Scenario
     $env:HVC_BENCHMARK_UI_SCENARIO = $Scenario
-    # The profiles are offered only where they are measured, until 12H.
+    # 12H+ binaries offer profiles by default and ignore IKORE_VISUAL_QA_OFFER_PROFILES;
+    # keep setting it on `appearance-*` so paired runs against pre-12H baseline binaries stay valid.
     # A demonstration opened from this shell may have left the first save failing.
     $env:IKORE_VISUAL_QA_FAIL_SAVES = ''
     $env:IKORE_VISUAL_QA_PROFILE = $Look

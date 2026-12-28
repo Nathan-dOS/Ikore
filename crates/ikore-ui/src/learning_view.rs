@@ -8,6 +8,7 @@
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
 
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::shell_commands::UiCommand;
 use crate::theme;
@@ -45,8 +46,10 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                 .max_w_full()
                 .p_6()
                 .rounded_lg()
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface_raised())
                 .shadow(theme::card_shadow())
                 .flex()
@@ -67,9 +70,11 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                                     div()
                                         .size(px(40.0))
                                         .rounded_lg()
+                                        .control_corners()
                                         .bg(theme::accent_soft())
                                         .border_1()
                                         .border_color(theme::border())
+                                        .frame()
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -112,6 +117,7 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                                 .rounded_full()
                                 .border_1()
                                 .border_color(theme::border())
+                                .frame()
                                 .bg(theme::surface())
                                 .text_xs()
                                 .text_color(theme::text_muted())
@@ -130,8 +136,10 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                     div()
                         .p_3()
                         .rounded_md()
+                        .row_corners()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .bg(theme::surface())
                         .flex()
                         .flex_col()

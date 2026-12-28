@@ -221,28 +221,12 @@ fn paint_row(
     let Some(index) = row.agent else {
         pen.fill(Rect::new(0.0, top, width, 1.0), faded(theme::border(), 0.7));
         let state = run.state_at(look.at);
-        let reached = state != State::Idle;
-        pen.disc(
-            [18.0 + inside, middle],
-            7.0,
-            if reached {
-                theme::accent()
-            } else {
-                faded(theme::text_muted(), 0.6)
-            },
-        );
+        let (disc_fill, disc_ink) = super::map::order_disc_colors(state != State::Idle);
+        pen.disc([18.0 + inside, middle], 7.0, disc_fill);
         pen.write(
             &run.order.to_string(),
             [18.0 + inside, middle + 3.4],
-            Ink::new(
-                9.5,
-                if reached && !profiles::active().is_v4() {
-                    theme::on_accent()
-                } else {
-                    theme::surface()
-                },
-            )
-            .strong(),
+            Ink::new(9.5, disc_ink).strong(),
             Align::Centre,
             None,
         );

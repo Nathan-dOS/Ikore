@@ -18,6 +18,8 @@ use crate::agent_dock::{
 };
 use crate::agents::AgentIdentifier;
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::theme;
 
@@ -220,6 +222,7 @@ pub(crate) fn run_chip(place: (usize, usize), cx: &mut Context<AppModel>) -> Any
         .rounded_full()
         .border_1()
         .border_color(theme::accent())
+        .control_edge(None)
         .text_xs()
         .text_color(theme::text())
         .cursor_pointer()
@@ -456,8 +459,10 @@ pub(crate) fn dock(
                     .flex_col()
                     .min_h_0()
                     .rounded_lg()
+                    .card_corners()
                     .border_1()
                     .border_color(theme::border())
+                    .frame()
                     .bg(theme::surface())
                     .overflow_hidden()
                     // Touching the dock holds back a switch for a moment (10.3, rule 4).
@@ -715,6 +720,7 @@ fn tab(
         .pl(px(6.0))
         .pr(if shown { px(3.0) } else { px(6.0) })
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .border_1()
         .border_color(if shown {
             theme::border_strong().into()
@@ -723,7 +729,9 @@ fn tab(
         })
         .text_size(px(12.5))
         .cursor_pointer()
-        .when(shown, |tab| tab.bg(theme::surface_raised()))
+        .when(shown, |tab| {
+            tab.control_edge(None).bg(theme::surface_raised())
+        })
         .hover(|style| style.bg(theme::surface_hover()))
         .tooltip(crate::widgets::text_tooltip(tip))
         .on_click(cx.listener(move |model, _, _, cx| model.pin_agent_dock(pin.clone(), cx)))
@@ -765,6 +773,7 @@ fn tab(
                 .flex_shrink_0()
                 .size(px(16.0))
                 .rounded(px(4.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -861,8 +870,7 @@ fn expanded_dock(
         .gap(px(4.0))
         .pl(px(12.0))
         .pr(px(4.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .when_some(title, |header, title| {
             header.child(
                 div()
@@ -1033,7 +1041,11 @@ pub(crate) fn switch_chip(id: &'static str, label: &str, cx: &mut Context<AppMod
         .rounded_full()
         .bg(theme::accent())
         .text_xs()
-        .text_color(theme::surface())
+        .text_color(if profiles::active().is_v4() {
+            theme::surface()
+        } else {
+            theme::on_accent()
+        })
         .cursor_pointer()
         .on_click(cx.listener(|model, _, _, cx| model.take_agent_dock_switch(cx)))
         .child(format!("Switch to {label} →"))
@@ -1056,6 +1068,7 @@ pub(crate) fn agent_follow_control(
         .h(px(26.0))
         .px(px(8.0))
         .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
         .text_size(px(12.5))
         .text_color(if following {
             theme::success()
@@ -1114,8 +1127,7 @@ pub(crate) fn api_lines(
                 .gap_2()
                 .px_2()
                 .py_1()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .text_xs()
                 .child(
                     div()

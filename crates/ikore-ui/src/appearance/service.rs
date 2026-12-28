@@ -85,8 +85,8 @@ struct Saving {
 
 pub(crate) struct Service {
     store: Option<Arc<dyn Store>>,
-    /// Whether the profiles can be chosen. Until 12H only the demonstration offers them, and the
-    /// app keeps the v4 and its `ui.theme`.
+    /// Whether the profiles can be chosen. Normal launches offer them from 12H on; passing
+    /// `false` preserves the legacy v4 and `ui.theme` compatibility path for tests.
     offered: bool,
     look: Look,
     kept: Kept,
