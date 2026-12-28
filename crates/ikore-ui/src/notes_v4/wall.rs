@@ -462,7 +462,7 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .h(px(28.0))
         .px(px(12.0))
         .rounded(px(14.0))
-        .card_corners()
+        .control_corners()
         .border_1()
         .flex()
         .items_center()
@@ -484,8 +484,22 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .text_color(theme::text_muted())
             }
         })
-        .control_space(12., 0., theme::accent())
-        .hover(|style| style.opacity(theme::HOVER_OPACITY))
+        .control_space(
+            12.,
+            0.,
+            if new > 0 {
+                theme::text()
+            } else {
+                theme::accent()
+            },
+        )
+        .hover(|style| {
+            if crate::appearance::profiles::active().is_v4() {
+                style.opacity(theme::HOVER_OPACITY)
+            } else {
+                style.bg(theme::surface_hover())
+            }
+        })
         .on_click(cx.listener(|model, _, _, cx| model.notes_action(NotesAction::StartReview, cx)))
         .child(icon(
             Icon::Layers,

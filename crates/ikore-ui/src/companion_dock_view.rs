@@ -38,7 +38,6 @@ fn button(
         .text_xs()
         .border_1()
         .border_color(theme::border())
-        .frame()
         .bg(theme::surface_raised())
         .text_color(if enabled {
             theme::text()
@@ -46,6 +45,7 @@ fn button(
             theme::text_subtle()
         })
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(8.0, 4.0, theme::accent())
         .when(enabled, |control| {
             control
                 .cursor_pointer()
@@ -394,12 +394,21 @@ fn launcher(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .occlude()
         .hover(|style| style.border_color(theme::accent()))
         .focus_visible(|style| style.border_color(theme::accent()))
-        .control_space(12., 0., theme::accent())
+        .control_insets(
+            12.0,
+            if minimized { 8.0 } else { 12.0 },
+            0.0,
+            theme::accent(),
+        )
         .on_click(cx.listener(|model, _, _, cx| {
             model.toggle_companion_dock(cx);
             cx.stop_propagation();
         }))
-        .child(companion_dot(8.0))
+        .child(
+            div()
+                .debug_selector(|| "companion-launcher-dot".into())
+                .child(companion_dot(8.0)),
+        )
         .child(label)
         .when_some(status, |button, (text, color)| {
             button.child(
@@ -411,9 +420,11 @@ fn launcher(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             )
         })
         .when(minimized, |button| {
-            button
-                .child(div().flex_1())
-                .child(icon(Icon::ChevronUp, px(13.0), theme::text_muted()))
+            button.child(div().flex_1()).child(
+                div()
+                    .debug_selector(|| "companion-launcher-chevron".into())
+                    .child(icon(Icon::ChevronUp, px(13.0), theme::text_muted())),
+            )
         })
         .into_any_element()
 }
@@ -1241,4 +1252,67 @@ pub(crate) fn frame_at(point: (f32, f32), viewport: (f32, f32)) -> CompanionFram
         },
         viewport,
     )
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+    use gpui::{Entity, Render, TestAppContext, Window};
+
+    struct Bar(Entity<AppModel>);
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .update(cx, |m, cx| div().p_4().child(launcher(m, cx)))
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_minimized_launcher_preserves_asymmetric_right_inset(cx: &mut TestAppContext) {
+        let _guard = ThemeTestGuard::new();
+        let (bar, visual) = cx.add_window_view(|_, cx| {
+            let model = cx.new(|cx| {
+                let mut m = AppModel::new_for_test(cx);
+                crate::companion_demo::seed(&mut m, 0, cx);
+                m.companion_dock.open = true;
+                m.companion_dock.collapsed = true;
+                m.companion_dock
+                    .windows
+                    .push(crate::companion_dock::DockWindow {
+                        key: "conv-1".into(),
+                        conversation_id: Some("conv-1".into()),
+                        decision_id: None,
+                        minimized: false,
+                    });
+                m
+            });
+            Bar(model)
+        });
+        let looks = std::iter::once(Look {
+            profile: &profiles::V4,
+            mode: ThemeMode::Dark,
+        })
+        .chain(PROFILES.iter().map(|profile| Look {
+            profile,
+            mode: ThemeMode::Light,
+        }));
+        for look in looks {
+            profiles::set_active(look);
+            bar.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+            let bar_bounds = visual.debug_bounds("dock-launcher").unwrap();
+            let dot = visual.debug_bounds("companion-launcher-dot").unwrap();
+            let chevron = visual.debug_bounds("companion-launcher-chevron").unwrap();
+            let left_gap = f32::from(dot.left() - bar_bounds.left());
+            let right_gap = f32::from(bar_bounds.right() - chevron.right());
+            assert!(
+                (left_gap - right_gap - 4.0).abs() < 0.25,
+                "{}: expected 4 px asymmetry (12 left vs 8 right), got left={left_gap}, right={right_gap}",
+                look.label()
+            );
+        }
+    }
 }

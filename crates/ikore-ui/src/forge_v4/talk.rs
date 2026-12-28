@@ -288,7 +288,6 @@ fn options(read: &CreationReading, cx: &mut Context<AppModel>) -> Div {
                         } else {
                             theme::border_strong()
                         })
-                        .control_edge(None)
                         .bg(theme::surface())
                         .flex()
                         .items_center()
@@ -297,6 +296,7 @@ fn options(read: &CreationReading, cx: &mut Context<AppModel>) -> Div {
                         .cursor_pointer()
                         .hover(|style| style.border_color(theme::accent()))
                         .focus_visible(|style| style.border_color(theme::accent()))
+                        .control_space(12.0, 5.0, theme::accent())
                         .on_click(cx.listener(move |model, _, _, cx| {
                             model.answer_amber(Some(words.clone()), cx);
                         }))

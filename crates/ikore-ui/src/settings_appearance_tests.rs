@@ -994,3 +994,56 @@ fn appearance_demo_opens_populated_reading_screens_after_apply(cx: &mut TestAppC
         });
     }
 }
+
+#[gpui::test]
+fn appearance_settings_segments_keep_exact_width_when_keyboard_focused(cx: &mut TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let (model, _, visual) = editor(cx, &[]);
+    for profile in &PROFILES {
+        visual.update(|_, cx| {
+            service::show_for_qa(
+                Look {
+                    profile,
+                    mode: ThemeMode::Dark,
+                },
+                cx,
+            )
+        });
+        model.update(visual, |_, cx| cx.notify());
+        visual.run_until_parked();
+
+        let dark_before = visual.debug_bounds("settings-theme-dark").unwrap();
+        let light_before = visual.debug_bounds("settings-theme-light").unwrap();
+        let dark_handle = model.read_with(visual, |m, _| {
+            m.appearance_editor.mode_focus(ThemeMode::Dark)
+        });
+
+        let mut reached = false;
+        for _ in 0..80 {
+            visual.update(|window, _| window.focus_next());
+            visual.run_until_parked();
+            if visual.update(|window, _| dark_handle.is_focused(window)) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach settings-theme-dark");
+        let dark_after = visual.debug_bounds("settings-theme-dark").unwrap();
+        let light_after = visual.debug_bounds("settings-theme-light").unwrap();
+        assert_eq!(
+            dark_after,
+            dark_before,
+            "{}: keyboard focus resized Dark segment",
+            profile.id()
+        );
+        assert_eq!(
+            light_after,
+            light_before,
+            "{}: keyboard focus shifted Light segment",
+            profile.id()
+        );
+        // Move focus away before the next profile.
+        visual.update(|window, _| window.blur());
+        visual.run_until_parked();
+    }
+}

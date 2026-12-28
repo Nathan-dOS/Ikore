@@ -288,6 +288,16 @@ pub fn needs_soft() -> Rgba {
     rgb(colors().needs_soft)
 }
 
+/// Foreground and background of a compact attention badge (for example the HITL counter in the
+/// status bar). Keeps v4's solid badge in v4 and guarantees readable contrast in all profiles.
+pub(crate) fn attention_badge() -> (Rgba, Rgba) {
+    if profiles::active().is_v4() {
+        (on_accent(), needs())
+    } else {
+        (words(needs()), needs_soft())
+    }
+}
+
 /// In-flight work (a running stage, a held runtime slot).
 pub fn running() -> Rgba {
     rgb(colors().running)

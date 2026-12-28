@@ -31,13 +31,14 @@ fn button(
         .text_xs()
         .border_1()
         .border_color(theme::border())
-        .frame()
         .bg(theme::surface_raised())
         .text_color(if enabled {
             theme::text()
         } else {
             theme::text_subtle()
         })
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(8.0, 4.0, theme::accent())
         .when(enabled, |control| {
             control
                 .cursor_pointer()

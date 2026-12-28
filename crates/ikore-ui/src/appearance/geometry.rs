@@ -68,39 +68,51 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
     where
         Self: gpui::InteractiveElement,
     {
+        self.control_insets(horizontal, horizontal, vertical, focus)
+    }
+
+    fn control_insets(mut self, left: f32, right: f32, vertical: f32, focus: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
         let look = super::profiles::active();
         if look.is_v4() {
-            return self.px(px(horizontal)).py(px(vertical));
+            return self.pl(px(left)).pr(px(right)).py(px(vertical));
         }
         let width = look.profile.shape.outline;
+        let focus = focus_ring_color(self.style().border_color, focus);
         self.border(px(width))
-            .px(px((horizontal + 1.0 - width).max(0.0)))
+            .pl(px((left + 1.0 - width).max(0.0)))
+            .pr(px((right + 1.0 - width).max(0.0)))
             .py(px((vertical + 1.0 - width).max(0.0)))
-            .focus_visible(|s| {
+            .focus_visible(move |s| {
                 s.border_2()
                     .border_color(focus)
-                    .px(px((horizontal - 1.0).max(0.0)))
+                    .pl(px((left - 1.0).max(0.0)))
+                    .pr(px((right - 1.0).max(0.0)))
                     .py(px((vertical - 1.0).max(0.0)))
             })
     }
 
     /// Do not hide a parent when Tab can reach its children. Give each action
     /// its own keyboard reveal. The existing row, button and hit area stay put.
-    fn reveal_action(self, group: impl Into<gpui::SharedString>) -> Self
+    fn reveal_action(mut self, group: impl Into<gpui::SharedString>) -> Self
     where
         Self: gpui::StatefulInteractiveElement,
     {
-        self.when(!super::profiles::active().is_v4(), |s| {
-            s.tab_index(0)
-                .opacity(0.0)
-                .group_hover(group, |s| s.opacity(1.0))
-                .focus_visible(|s| {
-                    s.opacity(1.0)
-                        .bg(crate::theme::surface_raised())
-                        .border_2()
-                        .border_color(crate::theme::accent())
-                })
-        })
+        if super::profiles::active().is_v4() {
+            return self;
+        }
+        let shown = revealed_opacity(self.style());
+        self.tab_index(0)
+            .opacity(0.0)
+            .group_hover(group, move |s| s.opacity(shown))
+            .focus_visible(move |s| {
+                s.opacity(shown)
+                    .bg(crate::theme::surface_raised())
+                    .border_2()
+                    .border_color(crate::theme::accent())
+            })
     }
 
     /// A card, track or frame. Its border already takes one pixel.
@@ -129,6 +141,7 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
             edge.group_hover(EDGE_GROUP, |s| s.border_color(ink))
         });
         edge.style().corner_radii = self.style().corner_radii.clone();
+        edge.style().border_style = self.style().border_style;
         self.child(edge)
     }
 
@@ -189,6 +202,23 @@ pub(crate) fn card_radius(original: f32) -> f32 {
     } else {
         look.profile.shape.card_radius
     }
+}
+
+/// When a 2 px profile already paints the resting border in the focus colour (for example a
+/// selected chip), keyboard focus switches to `theme::text()` so the ring stays visible.
+pub(crate) fn focus_ring_color(resting: Option<Hsla>, focus: gpui::Rgba) -> gpui::Rgba {
+    let width = super::profiles::active().profile.shape.outline;
+    if width >= 2.0 && resting == Some(focus.into()) {
+        crate::theme::text()
+    } else {
+        focus
+    }
+}
+
+/// Preserves an element's configured opacity (for example `0.45` on a disabled control) when
+/// [`Surface::reveal_action`] restores it on hover or keyboard focus.
+pub(crate) fn revealed_opacity(style: &gpui::StyleRefinement) -> f32 {
+    style.opacity.unwrap_or(1.0)
 }
 
 pub(crate) fn sheet_radius() -> f32 {

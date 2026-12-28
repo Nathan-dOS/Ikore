@@ -312,6 +312,16 @@ pub(crate) fn agent_block(
 
     let press = (pipeline.clone(), id.clone(), [node.rect.x, node.rect.y]);
     let open = (pipeline.clone(), id.clone());
+    let look = crate::appearance::profiles::active();
+    let v4 = look.is_v4();
+    let divider = look.profile.shape.divider;
+    let pad_x = (11.0 * frame.scale).max(1.0);
+    let pad_y = (9.0 * frame.scale).max(1.0);
+    let focus_border = if !v4 && border == theme::accent() {
+        theme::text()
+    } else {
+        theme::accent()
+    };
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
@@ -323,9 +333,8 @@ pub(crate) fn agent_block(
         .h(px(AGENT_HEIGHT * frame.scale))
         .opacity(frame.opacity)
         .rounded(s(crate::appearance::geometry::card_radius(10.0)))
-        .border_1()
+        .border(px(if v4 { 1.0 } else { divider }))
         .border_color(border)
-        .frame()
         .bg(theme::surface())
         .when(frame.dragging, |block| {
             block.shadow(theme::card_shadow()).cursor_grabbing()
@@ -342,12 +351,30 @@ pub(crate) fn agent_block(
         .when(!working && !frame.selected, |block| {
             block.hover(|style| style.border_color(theme::text_muted()))
         })
-        .px(s(11.0))
-        .py(s(9.0))
+        .px(px(if v4 {
+            pad_x
+        } else {
+            (pad_x + 1.0 - divider).max(0.0)
+        }))
+        .py(px(if v4 {
+            pad_y
+        } else {
+            (pad_y + 1.0 - divider).max(0.0)
+        }))
         .flex()
         .flex_col()
         .tab_index(0)
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(move |style| {
+            if v4 {
+                style.border_color(theme::accent())
+            } else {
+                style
+                    .border_2()
+                    .border_color(focus_border)
+                    .px(px((pad_x - 1.0).max(0.0)))
+                    .py(px((pad_y - 1.0).max(0.0)))
+            }
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |model, event: &MouseDownEvent, _, cx| {
@@ -594,15 +621,19 @@ fn jumps(
                 cx: &mut Context<AppModel>| {
         let selector = format!("node-jump-{name}:{block}");
         let (pipeline, block) = (pipeline.to_owned(), block.to_owned());
+        let look = crate::appearance::profiles::active();
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .size(px(24.0))
             .rounded(px(7.0))
             .control_corners()
-            .border_1()
+            .border(px(if look.is_v4() {
+                1.0
+            } else {
+                look.profile.shape.outline
+            }))
             .border_color(theme::border_strong())
-            .control_edge(None)
             .bg(theme::surface())
             .shadow(theme::card_shadow())
             .flex()
@@ -610,7 +641,6 @@ fn jumps(
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.border_color(theme::accent()))
-            .when(!selected, |s| s.reveal_action(group.clone()))
             .when(
                 selected && !crate::appearance::profiles::active().is_v4(),
                 |s| {
@@ -632,13 +662,10 @@ fn jumps(
         .right(px(8.0))
         .flex()
         .gap(px(3.0))
-        .when(
-            !selected && crate::appearance::profiles::active().is_v4(),
-            |row| {
-                row.invisible()
-                    .group_hover(group.clone(), |style| style.visible())
-            },
-        )
+        .when(!selected, |row| {
+            row.invisible()
+                .group_hover(group.clone(), |style| style.visible())
+        })
         .child(jump(
             "logs",
             Icon::ScrollText,

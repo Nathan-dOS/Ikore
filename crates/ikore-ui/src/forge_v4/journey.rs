@@ -331,14 +331,29 @@ fn modes(model: &AppModel, begun: bool, cx: &mut Context<AppModel>) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(on, |mode| mode.bg(theme::surface_hover()))
+                .when(on, |mode| {
+                    if crate::appearance::profiles::active().is_v4() {
+                        mode.bg(theme::surface_hover())
+                    } else {
+                        mode.bg(theme::accent_soft())
+                    }
+                })
                 .when(!begun, |mode| mode.opacity(0.45))
                 .when(begun, |mode| {
                     mode.cursor_pointer()
                         .hover(|style| style.bg(theme::hover_bg()))
                         .on_click(cx.listener(move |model, _, _, cx| model.set_whole_sheet(to, cx)))
                 })
-                .focus_visible(|style| style.bg(theme::hover_bg()))
+                .focus_visible(|style| {
+                    if crate::appearance::profiles::active().is_v4() {
+                        style.bg(theme::hover_bg())
+                    } else {
+                        style
+                            .bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                    }
+                })
                 .tooltip(text_tooltip(tip))
                 .child(icon(
                     glyph,

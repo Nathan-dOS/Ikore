@@ -210,3 +210,57 @@ fn appearance_canvas_keeps_the_camera_bounds_and_link_hit_area(cx: &mut gpui::Te
         }
     }
 }
+
+#[gpui::test]
+fn appearance_unselected_block_jumps_do_not_capture_ghost_clicks(cx: &mut gpui::TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let (model, visual) = demo(cx);
+    visual.update(|_, cx| {
+        crate::appearance::service::show_for_qa(
+            crate::appearance::profiles::Look {
+                profile: &crate::appearance::profiles::PROFILES[0],
+                mode: crate::theme::ThemeMode::Light,
+            },
+            cx,
+        );
+    });
+    model.update(visual, |m, cx| {
+        m.seed_pipelines_demo(false, cx);
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        m.pipelines_v4.finish_flight();
+    });
+    visual.run_until_parked();
+
+    let block = visual
+        .debug_bounds("pipeline-node:implementation:code")
+        .expect("pipeline-node:implementation:code");
+    // The jump strip sits 21 px above the top-right edge of the block, outside the block's group.
+    let above_block = visual
+        .debug_bounds("node-jump-logs:code")
+        .map(|b| b.center())
+        .unwrap_or_else(|| point(block.right() - px(68.0), block.top() - px(12.0)));
+
+    // Clicking above an unselected, unhovered block must NOT ghost-jump to Logs.
+    visual.simulate_click(above_block, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        model.read_with(visual, |m, _| m.active_view()),
+        AppView::Agents,
+        "invisible jump button above unselected block captured a ghost click"
+    );
+
+    // Selecting the block makes its jump controls visible and clickable.
+    model.update(visual, |m, cx| {
+        m.open_v4_agent_inspector("implementation".into(), "code".into(), None, cx);
+    });
+    visual.run_until_parked();
+    let jump = visual
+        .debug_bounds("node-jump-logs:code")
+        .expect("selected block should show its jump button");
+    visual.simulate_click(jump.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        model.read_with(visual, |m, _| m.active_view()),
+        AppView::Logs
+    );
+}

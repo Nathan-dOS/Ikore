@@ -86,7 +86,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                 hl,
                 crate::widgets::segment_track(div())
                     .child(
-                        crate::widgets::ringed(
+                        crate::settings_modal::ringed(
                             div()
                                 .id("settings-theme-dark")
                                 .debug_selector(|| "settings-theme-dark".into()),
@@ -103,7 +103,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                         .child("Dark"),
                     )
                     .child(
-                        crate::widgets::ringed(
+                        crate::settings_modal::ringed(
                             div()
                                 .id("settings-theme-light")
                                 .debug_selector(|| "settings-theme-light".into()),
@@ -260,7 +260,7 @@ fn sounds_section(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>
             SoundVolume::Medium => "settings-sounds-medium",
             SoundVolume::High => "settings-sounds-high",
         };
-        crate::widgets::ringed(
+        crate::settings_modal::ringed(
             div().id(id).debug_selector(move || id.into()),
             sounds.volume == level,
         )

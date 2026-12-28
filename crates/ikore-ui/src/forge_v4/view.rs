@@ -219,6 +219,25 @@ pub(crate) fn surface() -> Div {
         .flex_col()
 }
 
+/// A declined/archived card surface in non-v4 profiles: full opacity for readable contrast,
+/// differentiated by recessed ground and dashed border.
+pub(crate) fn declined_surface() -> Div {
+    if crate::appearance::profiles::active().is_v4() {
+        return surface().opacity(0.62);
+    }
+    div()
+        .rounded(px(12.0))
+        .card_corners()
+        .border_1()
+        .border_dashed()
+        .border_color(theme::border_strong())
+        .frame()
+        .bg(theme::bg())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
 pub(crate) fn meter(part: f32, height: f32) -> Div {
     let ink = if part >= 1.0 {
         theme::success()
@@ -427,6 +446,7 @@ fn segment(
     } else {
         theme::text_muted()
     };
+    let v4 = crate::appearance::profiles::active().is_v4();
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -442,12 +462,28 @@ fn segment(
         .text_color(theme::words(ink))
         .cursor_pointer()
         .when(selected, |segment| {
-            segment
-                .bg(theme::surface_hover())
-                .font_weight(FontWeight::MEDIUM)
+            if v4 {
+                segment
+                    .bg(theme::surface_hover())
+                    .font_weight(FontWeight::MEDIUM)
+            } else {
+                segment
+                    .bg(theme::accent_soft())
+                    .font_weight(theme::strong())
+            }
         })
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.bg(theme::hover_bg()))
+        .focus_visible(move |style| {
+            if v4 {
+                style.bg(theme::hover_bg())
+            } else {
+                style
+                    .bg(theme::accent_soft())
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(7.0))
+            }
+        })
         .on_click(cx.listener(move |model, _, _, cx| model.look_in_forge(look, cx)))
         .child(icon(glyph, px(13.0), ink))
         .child(words)

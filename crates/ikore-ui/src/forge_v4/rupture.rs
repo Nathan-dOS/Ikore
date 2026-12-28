@@ -1296,7 +1296,7 @@ fn ways(
     let narrow = f32::from(model.forge_v4.step_frame.get().size.width);
     let narrow = narrow > 1.0 && narrow < 560.0;
     div()
-        .border_t_1()
+        .divider(Side::Top)
         .divider(Side::Bottom)
         .flex()
         .when(narrow, |list| list.flex_col())
@@ -1454,7 +1454,6 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                 } else {
                     theme::border_strong()
                 })
-                .control_edge(None)
                 .when(on, |chip| chip.text_color(theme::text()))
                 .flex()
                 .items_center()
@@ -1462,6 +1461,7 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme::accent()))
                 .focus_visible(|style| style.border_color(theme::accent()))
+                .control_space(10., 0., if on { theme::text() } else { theme::accent() })
                 .on_click(cx.listener(move |model, _, _, cx| {
                     if let Some(rupture) = &mut model.forge_v4.journey.rupture {
                         rupture.until = until.clone();

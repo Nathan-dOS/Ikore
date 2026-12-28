@@ -621,7 +621,12 @@ fn companion_message(
                 .right_0()
                 .rounded(px(7.0))
                 .row_corners()
-                .bg(theme::surface_raised()),
+                .when(crate::appearance::profiles::active().is_v4(), |row| {
+                    row.bg(theme::surface_raised())
+                })
+                .when(!crate::appearance::profiles::active().is_v4(), |row| {
+                    row.group_hover("companion-message", |row| row.bg(theme::surface_raised()))
+                }),
         )
         .into_any_element()
 }

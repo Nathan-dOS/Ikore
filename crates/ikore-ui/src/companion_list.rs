@@ -72,25 +72,34 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .justify_between()
+                        .gap_x(px(4.0))
+                        .gap_y(px(6.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
-                                .font_weight(theme::strong())
-                                .child("Conversations"),
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(theme::strong())
+                                        .child("Conversations"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(theme::text_subtle())
+                                        .child(live.to_string()),
+                                )
+                                .child(info_tip(
+                                    "companion-list-info",
+                                    "Conversations of every project, the newest first. A blue dot is a new reply, a pulsing ring a reply on the way, a purple mark a conversation in the floating chat.",
+                                )),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme::text_subtle())
-                                .child(live.to_string()),
-                        )
-                        .child(info_tip(
-                            "companion-list-info",
-                            "Conversations of every project, the newest first. A blue dot is a new reply, a pulsing ring a reply on the way, a purple mark a conversation in the floating chat.",
-                        ))
-                        .child(div().flex_1())
                         .child(
                             crate::companion_panel::with_icon(
                                 small_btn(
@@ -413,7 +422,22 @@ fn conversation_row(
                     row.hover(|row| row.bg(theme::surface_hover()))
                 })
                 .focus_visible(|row| row.bg(theme::surface_hover()))
-                .when(archived, |row| row.opacity(0.72))
+                .when(
+                    archived && crate::appearance::profiles::active().is_v4(),
+                    |row| row.opacity(0.72),
+                )
+                .when(
+                    archived && !crate::appearance::profiles::active().is_v4(),
+                    |row| {
+                        row.border_1()
+                            .border_dashed()
+                            .border_color(theme::border_strong())
+                            .pl(px(8.0))
+                            .pr(px(7.0))
+                            .py(px(6.0))
+                            .when(!selected, |row| row.bg(theme::bg()))
+                    },
+                )
                 .on_click(cx.listener(move |model, _, _, cx| {
                     if model.floating(&open) {
                         model.bring_companion_to_tab(open.clone(), cx);
@@ -683,4 +707,51 @@ fn match_row(model: &AppModel, found: &MessageMatch, cx: &mut Context<AppModel>)
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+    use gpui::{Entity, Render, TestAppContext, Window};
+
+    struct ListPane(Entity<AppModel>);
+
+    impl Render for ListPane {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .update(cx, |m, cx| div().h(px(600.0)).child(column(m, cx)))
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_new_conversation_button_stays_inside_column_in_all_profiles(
+        cx: &mut TestAppContext,
+    ) {
+        let _guard = ThemeTestGuard::new();
+        let (pane, visual) = cx.add_window_view(|_, cx| {
+            let model = cx.new(|cx| {
+                let mut m = AppModel::new_for_test(cx);
+                crate::companion_demo::seed(&mut m, 0, cx);
+                m
+            });
+            ListPane(model)
+        });
+        for profile in &PROFILES {
+            profiles::set_active(Look {
+                profile,
+                mode: ThemeMode::Light,
+            });
+            pane.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+            let col = visual.debug_bounds("companion-list").unwrap();
+            let btn = visual.debug_bounds("chat-new-conversation").unwrap();
+            assert!(
+                btn.right() <= col.right() - px(8.0),
+                "{}: chat-new-conversation overflows companion-list ({btn:?} vs {col:?})",
+                profile.id()
+            );
+        }
+    }
 }

@@ -487,7 +487,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .w(px(SEARCH_WIDTH + 120.0))
             .p(px(4.0))
             .rounded(px(9.0))
-            .row_corners()
+            .card_corners()
             .border_1()
             .border_color(theme::border_strong())
             .control_edge(None)

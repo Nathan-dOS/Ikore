@@ -329,14 +329,31 @@ fn grades(
                                         theme::text_subtle()
                                     })
                                     .when(on, |step| {
-                                        step.bg(theme::surface_hover())
-                                            .font_weight(FontWeight::MEDIUM)
+                                        if crate::appearance::profiles::active().is_v4() {
+                                            step.bg(theme::surface_hover())
+                                                .font_weight(FontWeight::MEDIUM)
+                                        } else {
+                                            step.bg(theme::accent_soft())
+                                                .font_weight(theme::strong())
+                                        }
                                     })
                                     .when(open && model.forge_v4.busy.is_none(), |step| {
+                                        let v4 = crate::appearance::profiles::active().is_v4();
+                                        let focus_px = if narrow { 3.0 } else { 9.0 };
                                         step.tab_index(0)
                                             .cursor_pointer()
                                             .hover(|style| style.text_color(theme::text()))
-                                            .focus_visible(|style| style.bg(theme::hover_bg()))
+                                            .focus_visible(move |style| {
+                                                if v4 {
+                                                    style.bg(theme::hover_bg())
+                                                } else {
+                                                    style
+                                                        .bg(theme::accent_soft())
+                                                        .border_2()
+                                                        .border_color(theme::accent())
+                                                        .px(px(focus_px))
+                                                }
+                                            })
                                             .on_click(cx.listener(move |model, _, _, cx| {
                                                 model.do_in_forge(
                                                     Act::Grade {

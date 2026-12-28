@@ -145,12 +145,26 @@ fn filters(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     theme::text_muted()
                 })
                 .when(on, |chip| {
-                    chip.bg(theme::surface_hover())
-                        .font_weight(FontWeight::MEDIUM)
+                    if crate::appearance::profiles::active().is_v4() {
+                        chip.bg(theme::surface_hover())
+                            .font_weight(FontWeight::MEDIUM)
+                    } else {
+                        chip.bg(theme::accent_soft()).font_weight(theme::strong())
+                    }
                 })
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme::text()))
-                .focus_visible(|style| style.bg(theme::hover_bg()))
+                .focus_visible(|style| {
+                    if crate::appearance::profiles::active().is_v4() {
+                        style.bg(theme::hover_bg())
+                    } else {
+                        style
+                            .bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                            .px(px(7.0))
+                    }
+                })
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.forge_v4.filter = each;
                     model

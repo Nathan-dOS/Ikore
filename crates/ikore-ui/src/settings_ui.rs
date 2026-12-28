@@ -480,7 +480,7 @@ pub(crate) fn segmented(
         let chosen = choice.value.clone();
         let segment_id = SharedString::from(format!("{id}:{}", choice.value));
         let selector = segment_id.clone();
-        crate::widgets::ringed(
+        crate::settings_modal::ringed(
             div()
                 .id(segment_id)
                 .debug_selector(move || selector.to_string()),

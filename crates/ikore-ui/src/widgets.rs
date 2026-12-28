@@ -144,6 +144,15 @@ pub(crate) fn segment(
     segment: gpui::Stateful<gpui::Div>,
     selected: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    segment_in_rem(segment, selected, 16.0)
+}
+
+fn segment_in_rem(
+    segment: gpui::Stateful<gpui::Div>,
+    selected: bool,
+    rem: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let focus_px = (0.75 * rem - 2.0).max(0.0);
     let segment = segment
         .flex_shrink_0()
         .px_3()
@@ -154,7 +163,7 @@ pub(crate) fn segment(
         .cursor_pointer()
         // Background only: a refinement that sets the text colour replaces the whole text style in
         // GPUI, so the label would lose its `text_sm` size while focused.
-        .focus_visible(|style| {
+        .focus_visible(move |style| {
             let style = style.bg(theme::accent_soft());
             if crate::appearance::profiles::active().is_v4() {
                 style
@@ -162,7 +171,7 @@ pub(crate) fn segment(
                 style
                     .border_2()
                     .border_color(theme::accent())
-                    .px(px(10.))
+                    .px(px(focus_px))
                     .py(px(3.))
             }
         });
@@ -352,7 +361,18 @@ pub(crate) fn ringed(
     element: gpui::Stateful<gpui::Div>,
     chosen: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let element = segment(element.tab_index(0), chosen);
+    ringed_in_rem(element, chosen, 16.0)
+}
+
+/// A [`segment`] with a ring on the chosen one, so the choice reads in the light theme too.
+/// `rem` is the enclosing rem scale (`15.0` inside Settings), so the 2 px focus ring subtracts
+/// from the exact pixel width of `px_3()`.
+pub(crate) fn ringed_in_rem(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+    rem: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let element = segment_in_rem(element.tab_index(0), chosen, rem);
     if !chosen {
         return element;
     }
@@ -951,7 +971,7 @@ pub(crate) fn badge(count: usize, bg: gpui::Rgba, fg: gpui::Rgba) -> AnyElement 
         .justify_center()
         .text_xs()
         .bg(bg)
-        .text_color(fg)
+        .text_color(theme::words(fg))
         .child(count.to_string())
         .into_any_element()
 }
@@ -992,6 +1012,17 @@ pub(crate) fn rail_divider() -> AnyElement {
         .into_any_element()
 }
 
+/// Current-step badge colours in [`pipeline_stepper`]: keeps v4's solid fills, and in profiles
+/// replaces `on_accent` over `warning` (which fails WCAG contrast on light screens) with the
+/// readable `warning_soft` / `words(warning)` pair.
+pub(crate) fn stepper_current_colors(current_fill: gpui::Rgba) -> (gpui::Rgba, gpui::Rgba) {
+    if !crate::appearance::profiles::active().is_v4() && current_fill == theme::warning() {
+        (theme::warning_soft(), theme::words(theme::warning()))
+    } else {
+        (current_fill, theme::on_accent())
+    }
+}
+
 /// The six-stage stepper for a pulsation. `id_prefix` scopes the debug selectors
 /// (`{prefix}` and `{prefix}-stage-{stage}`); `vertical` stacks the stages for the context rail.
 pub(crate) fn pipeline_stepper(
@@ -1030,7 +1061,7 @@ pub(crate) fn pipeline_stepper(
                     let (fill, ink) = if complete {
                         (theme::success_soft(), theme::success())
                     } else if current {
-                        (current_fill, theme::on_accent())
+                        stepper_current_colors(current_fill)
                     } else {
                         (theme::surface_raised(), theme::text_muted())
                     };
