@@ -10,6 +10,7 @@ use gpui::{AnyElement, Context, Div, MouseMoveEvent, canvas, div, point, prelude
 use super::desk::{Card, CardState, Column, Desk, level_words};
 use super::view::PAD;
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::pipelines_v4::thumb::faded;
 use crate::pipelines_v4::world::{Point2, Rect};
 use crate::pulsations_v4::pen::{Align, Ink, Pen};
@@ -116,6 +117,7 @@ pub(crate) fn map(model: &AppModel, _: Instant, cx: &mut Context<AppModel>) -> A
                 .w(px(spot.w))
                 .h(px(spot.h))
                 .rounded(px(9.0))
+                .card_corners()
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .tab_index(0)
@@ -200,8 +202,7 @@ fn legend() -> Div {
         .flex_shrink_0()
         .h(px(34.0))
         .px(px(PAD))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .items_center()
         .gap(px(18.0))

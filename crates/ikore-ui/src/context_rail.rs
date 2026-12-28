@@ -12,6 +12,7 @@ use gpui::{
 use ikore_core::terminals::CliAvailabilityState;
 
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface};
 use crate::flow::FlowTarget;
 use crate::icons::Icon;
 use crate::pipeline_status::PipelineStatus;
@@ -180,8 +181,10 @@ fn frame(model: &AppModel, content: AnyElement) -> AnyElement {
                 .min_w_0()
                 .min_h_0()
                 .rounded_lg()
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface())
                 .overflow_hidden()
                 .flex()
@@ -192,8 +195,7 @@ fn frame(model: &AppModel, content: AnyElement) -> AnyElement {
                     div()
                         .flex_shrink_0()
                         .h(px(COMPANION_STRIP))
-                        .border_t_1()
-                        .border_color(theme::border()),
+                        .divider(Side::Top),
                 ),
         )
         .into_any_element()
@@ -610,7 +612,7 @@ fn health_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .text_size(px(12.5))
-                .text_color(color)
+                .text_color(theme::words(color))
                 .child(icon(glyph, px(12.0), color))
                 .child(div().flex_1().min_w_0().text_ellipsis().child(text))
         }))

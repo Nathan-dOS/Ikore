@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use ikore_core::feature_forge::{AnswerFeatureQuestionsRequest, FeatureQuestionAnswer};
 use ikore_core::orchestration::decisions::{PendingDecision, PendingForgeQuestions};
 
+use crate::appearance::geometry::Surface;
 use crate::{AppModel, theme};
 
 fn forge_answer_key(decision: &str, index: usize) -> String {
@@ -26,6 +27,7 @@ fn button(
         .px_2()
         .py_1()
         .rounded_md()
+        .control_corners()
         .text_xs()
         .border_1()
         .border_color(theme::border())
@@ -35,6 +37,8 @@ fn button(
         } else {
             theme::text_subtle()
         })
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(8.0, 4.0, theme::accent())
         .when(enabled, |control| {
             control
                 .cursor_pointer()
@@ -57,8 +61,10 @@ pub(crate) fn question_card(
     let mut card = div()
         .p_2()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::accent())
+        .frame()
         .bg(theme::accent_soft())
         .flex()
         .flex_col()
@@ -127,7 +133,7 @@ pub(crate) fn question_card(
             .companion_dock
             .form_draft_is_stale(&key, decision.state_version)
         {
-            card = card.child(div().text_xs().text_color(theme::warning()).child(
+            card = card.child(div().text_xs().text_color(theme::words(theme::warning())).child(
                 "This answer was drafted for an earlier revision. Review it before submitting.",
             ));
         }

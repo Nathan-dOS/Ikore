@@ -10,6 +10,7 @@ use ikore_core::companion_notes::{CompanionNote, NoteStatus};
 use super::page::{bullets, confirm_delete, meta, raw_words_section, summary_block};
 use super::{CARD_COMES, CARD_LEAVES, NotesAction, REVIEW_OPENS, Review, Tally, Verdict, count};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::forge_v4::view::button;
 use crate::icons::Icon;
 use crate::motion;
@@ -197,6 +198,7 @@ fn card(
                     .px(px(12.0))
                     .py(px(10.0))
                     .rounded(px(9.0))
+                    .card_corners()
                     .bg(theme::danger_soft())
                     .text_size(px(12.8))
                     .child("The Notes Scribe could not organize this note. Your text is kept.")
@@ -243,8 +245,10 @@ fn card(
         .top(px(top))
         .opacity(opacity)
         .rounded(px(14.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .frame()
         .bg(theme::surface())
         .shadow(theme::card_shadow())
         .px(px(20.0))

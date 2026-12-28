@@ -505,3 +505,37 @@ fn a_review_that_comes_back_can_be_answered(cx: &mut TestAppContext) {
         assert!(m.checkpoint_review.as_ref().unwrap().can_answer());
     });
 }
+
+#[gpui::test]
+fn appearance_review_has_room_for_a_wrapped_title_and_the_reply(cx: &mut TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let _motion = crate::motion::MotionTestGuard::new();
+    crate::motion::set_qa_motion_override(Some(true));
+    let (model, visual) = screen(cx);
+    visual.simulate_resize(size(px(1280.), px(800.)));
+    press(visual, "ctrl-j enter");
+    for profile in &crate::appearance::profiles::PROFILES {
+        for mode in [
+            crate::theme::ThemeMode::Dark,
+            crate::theme::ThemeMode::Light,
+        ] {
+            let look = crate::appearance::profiles::Look { profile, mode };
+            visual.update(|_, cx| crate::appearance::service::show_for_qa(look, cx));
+            model.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+            let side = visual.debug_bounds("review-side").unwrap();
+            let title = visual.debug_bounds("review-title").unwrap();
+            let text = visual.debug_bounds("review-summary").unwrap();
+            let buttons = visual.debug_bounds("review-bar").unwrap();
+            assert_eq!(side.size.width, px(316.));
+            assert!(title.left() >= side.left() && title.right() <= side.right());
+            assert!(
+                title.size.height >= px(21.) && title.bottom() <= text.top(),
+                "{title:?} {text:?}"
+            );
+            assert!(text.bottom() <= buttons.top() && buttons.bottom() <= px(800.));
+        }
+    }
+    press(visual, "escape");
+    assert!(gone(&model, visual));
+}

@@ -13,6 +13,7 @@ use ikore_core::voice::Dictation;
 
 use super::{CARD_GAP, Group, NotesAction, WALL_PAD, count};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{ButtonVariant, icon, info_tip};
@@ -235,6 +236,7 @@ fn capture(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> Any
         .flex_shrink_0()
         .size(px(32.0))
         .rounded(px(8.0))
+        .control_corners()
         .bg(theme::accent())
         .flex()
         .items_center()
@@ -262,6 +264,7 @@ fn capture(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> Any
         .h(px(24.0))
         .px(px(9.0))
         .rounded(px(12.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border_strong())
         .flex()
@@ -272,6 +275,7 @@ fn capture(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> Any
         .text_color(theme::text())
         .hover(|style| style.bg(theme::surface_hover()))
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(9., 0., theme::accent())
         .tooltip(crate::widgets::text_tooltip("The project the note goes to"))
         .child(
             canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
@@ -353,12 +357,21 @@ fn capture(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> Any
                 .w_full()
                 .max_w(px(CAPTURE_WIDTH))
                 .rounded(px(12.0))
+                .control_corners()
                 .border_1()
                 .border_color(if focused {
                     theme::accent()
                 } else {
                     theme::border_strong()
                 })
+                .inner_edge(
+                    if focused && !crate::appearance::profiles::active().is_v4() {
+                        2.
+                    } else {
+                        crate::appearance::profiles::active().profile.shape.outline
+                    },
+                    None,
+                )
                 .bg(theme::surface())
                 .shadow(theme::card_shadow())
                 .px(px(12.0))
@@ -401,6 +414,7 @@ fn chip(
         .h(px(24.0))
         .px(px(9.0))
         .rounded(px(12.0))
+        .control_corners()
         .border_1()
         .border_color(if on {
             theme::accent()
@@ -421,6 +435,7 @@ fn chip(
         .cursor_pointer()
         .hover(|chip| chip.bg(theme::surface_hover()))
         .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(9., 0., theme::accent())
         .on_click(cx.listener(move |model, _, _, cx| model.notes_action(action.clone(), cx)))
 }
 
@@ -447,6 +462,7 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .h(px(28.0))
         .px(px(12.0))
         .rounded(px(14.0))
+        .control_corners()
         .border_1()
         .flex()
         .items_center()
@@ -468,7 +484,22 @@ fn tools(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .text_color(theme::text_muted())
             }
         })
-        .hover(|style| style.opacity(theme::HOVER_OPACITY))
+        .control_space(
+            12.,
+            0.,
+            if new > 0 {
+                theme::text()
+            } else {
+                theme::accent()
+            },
+        )
+        .hover(|style| {
+            if crate::appearance::profiles::active().is_v4() {
+                style.opacity(theme::HOVER_OPACITY)
+            } else {
+                style.bg(theme::surface_hover())
+            }
+        })
         .on_click(cx.listener(|model, _, _, cx| model.notes_action(NotesAction::StartReview, cx)))
         .child(icon(
             Icon::Layers,
@@ -627,6 +658,7 @@ fn header(
             .px(px(4.0))
             .py(px(2.0))
             .rounded(px(6.0))
+            .row_corners()
             .flex()
             .items_center()
             .gap(px(6.0))

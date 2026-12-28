@@ -55,25 +55,63 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
     where
         Self: gpui::InteractiveElement,
     {
-        let look = super::profiles::active();
-        if look.is_v4() {
-            return self.px(px(horizontal)).py(px(vertical));
-        }
         let primary = self.style().border_color == Some(crate::theme::accent().into());
         let focus = if primary {
             crate::theme::on_accent()
         } else {
             crate::theme::accent()
         };
+        self.control_space(horizontal, vertical, focus)
+    }
+
+    fn control_space(self, horizontal: f32, vertical: f32, focus: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        self.control_insets(horizontal, horizontal, vertical, focus)
+    }
+
+    fn control_insets(mut self, left: f32, right: f32, vertical: f32, focus: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        let look = super::profiles::active();
+        if look.is_v4() {
+            return self.pl(px(left)).pr(px(right)).py(px(vertical));
+        }
         let width = look.profile.shape.outline;
+        let focus = focus_ring_color(self.style().border_color, focus);
         self.border(px(width))
-            .px(px(horizontal + 1.0 - width))
+            .pl(px((left + 1.0 - width).max(0.0)))
+            .pr(px((right + 1.0 - width).max(0.0)))
             .py(px((vertical + 1.0 - width).max(0.0)))
-            .focus_visible(|s| {
+            .focus_visible(move |s| {
                 s.border_2()
                     .border_color(focus)
-                    .px(px(horizontal - 1.0))
+                    .pl(px((left - 1.0).max(0.0)))
+                    .pr(px((right - 1.0).max(0.0)))
                     .py(px((vertical - 1.0).max(0.0)))
+            })
+    }
+
+    /// Do not hide a parent when Tab can reach its children. Give each action
+    /// its own keyboard reveal. The existing row, button and hit area stay put.
+    fn reveal_action(mut self, group: impl Into<gpui::SharedString>) -> Self
+    where
+        Self: gpui::StatefulInteractiveElement,
+    {
+        if super::profiles::active().is_v4() {
+            return self;
+        }
+        let shown = revealed_opacity(self.style());
+        self.tab_index(0)
+            .opacity(0.0)
+            .group_hover(group, move |s| s.opacity(shown))
+            .focus_visible(move |s| {
+                s.opacity(shown)
+                    .bg(crate::theme::surface_raised())
+                    .border_2()
+                    .border_color(crate::theme::accent())
             })
     }
 
@@ -103,6 +141,7 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
             edge.group_hover(EDGE_GROUP, |s| s.border_color(ink))
         });
         edge.style().corner_radii = self.style().corner_radii.clone();
+        edge.style().border_style = self.style().border_style;
         self.child(edge)
     }
 
@@ -112,6 +151,7 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
         let ink = crate::theme::border();
         let width = super::profiles::active().profile.shape.divider;
         let area = match side {
+            Side::Left => self.border_l_1(),
             Side::Top => self.border_t_1(),
             Side::Bottom => self.border_b_1(),
             Side::Right => self.border_r_1(),
@@ -121,6 +161,7 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
             let line = div().absolute().bg(ink);
             let more = px(width - 1.0);
             area.child(match side {
+                Side::Left => line.left_0().top_0().bottom_0().w(more),
                 Side::Top => line.top_0().left_0().right_0().h(more),
                 Side::Bottom => line.bottom_0().left_0().right_0().h(more),
                 Side::Right => line.right_0().top_0().bottom_0().w(more),
@@ -135,6 +176,7 @@ const EDGE_GROUP: &str = "appearance-control-edge";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Side {
+    Left,
     Top,
     Bottom,
     Right,
@@ -150,6 +192,33 @@ fn layer(color: Hsla, width: f32) -> gpui::Div {
         .right(px(-1.0))
         .border(px(width))
         .border_color(color)
+}
+
+/// Moving cards share their radius with the card at rest.
+pub(crate) fn card_radius(original: f32) -> f32 {
+    let look = super::profiles::active();
+    if look.is_v4() {
+        original
+    } else {
+        look.profile.shape.card_radius
+    }
+}
+
+/// When a 2 px profile already paints the resting border in the focus colour (for example a
+/// selected chip), keyboard focus switches to `theme::text()` so the ring stays visible.
+pub(crate) fn focus_ring_color(resting: Option<Hsla>, focus: gpui::Rgba) -> gpui::Rgba {
+    let width = super::profiles::active().profile.shape.outline;
+    if width >= 2.0 && resting == Some(focus.into()) {
+        crate::theme::text()
+    } else {
+        focus
+    }
+}
+
+/// Preserves an element's configured opacity (for example `0.45` on a disabled control) when
+/// [`Surface::reveal_action`] restores it on hover or keyboard focus.
+pub(crate) fn revealed_opacity(style: &gpui::StyleRefinement) -> f32 {
+    style.opacity.unwrap_or(1.0)
 }
 
 pub(crate) fn sheet_radius() -> f32 {

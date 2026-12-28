@@ -15,6 +15,7 @@ use super::view::{
 };
 use super::{Asking, Tab};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::home_v4::part;
 use crate::icons::Icon;
 use crate::motion::{ease_page, reduced_motion};
@@ -161,8 +162,7 @@ fn head(card: &Card, cx: &mut Context<AppModel>) -> Div {
         .px(px(18.0))
         .pt(px(12.0))
         .pb(px(13.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(theme::surface())
         .flex()
         .flex_col()
@@ -264,8 +264,7 @@ fn criterion(
     let (feature, revision, id) = (card.id.clone(), card.revision, each.id.clone());
     div()
         .relative()
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .px(px(PAD))
         .py(px(10.0))
         .flex()
@@ -343,7 +342,7 @@ fn criterion(
                         .items_center()
                         .gap(px(10.0))
                         .text_size(px(12.0))
-                        .text_color(theme::amber())
+                        .text_color(theme::words(theme::amber()))
                         .child(if each.asked {
                             "evidence asked for · a ready task brings it"
                         } else if card.state == CardState::Implementing {
@@ -399,8 +398,7 @@ fn task_list(
                 .relative()
                 .h(px(34.0))
                 .px(px(PAD))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .flex()
                 .items_center()
                 .gap(px(10.0))

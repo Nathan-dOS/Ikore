@@ -13,6 +13,7 @@ use super::view::{
 };
 use super::{Place, Tab};
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words::count;
 use crate::pulsations_v4::history::{duration, tokens};
@@ -86,8 +87,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .flex_shrink_0()
                 .h(px(38.0))
                 .px(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -121,8 +121,7 @@ fn section(name: impl Into<SharedString>, about: Option<AnyElement>) -> Div {
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(5.0))
@@ -155,8 +154,7 @@ fn head(title: String, meta: Vec<AnyElement>, actions: Vec<AnyElement>) -> Div {
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(13.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(7.0))
@@ -1042,8 +1040,7 @@ fn agents_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                 .flex_shrink_0()
                 .px(px(14.0))
                 .py(px(12.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .flex_col()
                 .gap(px(5.0))

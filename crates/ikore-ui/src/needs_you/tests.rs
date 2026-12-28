@@ -735,3 +735,37 @@ fn the_key_says_that_nothing_waits_and_starts_nothing(cx: &mut TestAppContext) {
     settle(&model, visual);
     assert!(visual.debug_bounds("notification-toast").is_some());
 }
+
+#[gpui::test]
+fn appearance_decisions_keep_their_anchor_and_keyboard_order(cx: &mut TestAppContext) {
+    let _theme = crate::theme::ThemeTestGuard::new();
+    let _motion = crate::motion::MotionTestGuard::new();
+    let (model, visual) = screen(cx, items());
+    visual.simulate_resize(size(px(1280.), px(800.)));
+    for reduced in [false, true] {
+        crate::motion::set_qa_motion_override(Some(reduced));
+        for profile in &crate::appearance::profiles::PROFILES {
+            for mode in [
+                crate::theme::ThemeMode::Dark,
+                crate::theme::ThemeMode::Light,
+            ] {
+                let look = crate::appearance::profiles::Look { profile, mode };
+                visual.update(|_, cx| crate::appearance::service::show_for_qa(look, cx));
+                settle(&model, visual);
+                let counter = visual.debug_bounds("header-needs-you").unwrap();
+                visual.simulate_click(counter.center(), gpui::Modifiers::none());
+                settle(&model, visual);
+                let card = visual.debug_bounds("needs-card").unwrap();
+                let list = visual.debug_bounds("needs-list").unwrap();
+                assert!(card.left() >= px(0.) && card.right() <= px(1280.));
+                assert!(card.top() >= counter.bottom() && card.bottom() <= px(800.));
+                assert!(list.top() >= card.top() && list.bottom() <= card.bottom());
+                assert_eq!(lit(&model, visual).as_deref(), Some(BIG));
+                press(visual, "ctrl-j down");
+                assert_eq!(lit(&model, visual).as_deref(), Some(QUESTION));
+                press(visual, "escape");
+                assert!(!model.read_with(visual, |m, _| m.needs_you.open));
+            }
+        }
+    }
+}

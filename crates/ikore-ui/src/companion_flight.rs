@@ -94,7 +94,7 @@ pub(crate) fn overlay(model: &AppModel, window: &mut Window) -> Option<AnyElemen
             .top(between(from.origin.y, to.origin.y))
             .w(between(from.size.width, to.size.width))
             .h(between(from.size.height, to.size.height))
-            .rounded(px(12.0 * rounding))
+            .rounded(px(crate::appearance::geometry::card_radius(12.0) * rounding))
             .bg(theme::bg())
             .border_1()
             .border_color(theme::border_strong())

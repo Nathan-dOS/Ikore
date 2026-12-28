@@ -16,6 +16,7 @@ use super::thumb::faded;
 use super::world::{ACTION_HEIGHT, AGENT_HEIGHT, GraphNode, Rect};
 use super::{NodeRuntimeView, ParallelKind, PipelineTileEntry, TileUrgency, loop_round_chip};
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{icon, text_tooltip};
@@ -64,9 +65,13 @@ pub(crate) fn action_title(kind: ActionNodeKind) -> (&'static str, &'static str)
 
 /// The colour of a role, read from what the agent is called in the definition.
 pub(crate) fn role_color(id: &str) -> gpui::Rgba {
+    theme::agent_color(role_of(id))
+}
+
+pub(crate) fn role_of(id: &str) -> AgentRole {
     let id = id.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
-    theme::agent_color(if has(&["intake", "triage", "router"]) {
+    if has(&["intake", "triage", "router"]) {
         AgentRole::IntakeRouter
     } else if has(&["spec", "plan", "architect"]) {
         AgentRole::TaskSpecifier
@@ -86,7 +91,7 @@ pub(crate) fn role_color(id: &str) -> gpui::Rgba {
         AgentRole::NotesScribe
     } else {
         AgentRole::BackendAgent
-    })
+    }
 }
 
 /// The model as people say it; the CLI's name when the definition leaves the model open.
@@ -307,6 +312,16 @@ pub(crate) fn agent_block(
 
     let press = (pipeline.clone(), id.clone(), [node.rect.x, node.rect.y]);
     let open = (pipeline.clone(), id.clone());
+    let look = crate::appearance::profiles::active();
+    let v4 = look.is_v4();
+    let divider = look.profile.shape.divider;
+    let pad_x = (11.0 * frame.scale).max(1.0);
+    let pad_y = (9.0 * frame.scale).max(1.0);
+    let focus_border = if !v4 && border == theme::accent() {
+        theme::text()
+    } else {
+        theme::accent()
+    };
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
@@ -317,8 +332,8 @@ pub(crate) fn agent_block(
         .w(px(frame.rect.w))
         .h(px(AGENT_HEIGHT * frame.scale))
         .opacity(frame.opacity)
-        .rounded(s(10.0))
-        .border_1()
+        .rounded(s(crate::appearance::geometry::card_radius(10.0)))
+        .border(px(if v4 { 1.0 } else { divider }))
         .border_color(border)
         .bg(theme::surface())
         .when(frame.dragging, |block| {
@@ -336,12 +351,30 @@ pub(crate) fn agent_block(
         .when(!working && !frame.selected, |block| {
             block.hover(|style| style.border_color(theme::text_muted()))
         })
-        .px(s(11.0))
-        .py(s(9.0))
+        .px(px(if v4 {
+            pad_x
+        } else {
+            (pad_x + 1.0 - divider).max(0.0)
+        }))
+        .py(px(if v4 {
+            pad_y
+        } else {
+            (pad_y + 1.0 - divider).max(0.0)
+        }))
         .flex()
         .flex_col()
         .tab_index(0)
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(move |style| {
+            if v4 {
+                style.border_color(theme::accent())
+            } else {
+                style
+                    .border_2()
+                    .border_color(focus_border)
+                    .px(px((pad_x - 1.0).max(0.0)))
+                    .py(px((pad_y - 1.0).max(0.0)))
+            }
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |model, event: &MouseDownEvent, _, cx| {
@@ -478,7 +511,7 @@ pub(crate) fn agent_block(
                         .items_center()
                         .gap(s(5.0))
                         .text_size(t(11.5))
-                        .text_color(ink)
+                        .text_color(theme::words(ink))
                         .child(div().size(s(6.0)).rounded_full().bg(ink))
                         .child(state),
                 )
@@ -509,6 +542,7 @@ pub(crate) fn agent_block(
                             .rounded(s(4.0))
                             .border_1()
                             .border_color(theme::border())
+                            .frame()
                             .truncate()
                             .font_family(theme::code_font())
                             .text_size(t(10.5))
@@ -558,7 +592,7 @@ fn mark_chip(tile: &str, block: &str, mark: Mark, frame: &BlockFrame) -> AnyElem
             theme::ui_font()
         })
         .text_size(t(10.0))
-        .text_color(mark.ink)
+        .text_color(theme::words(mark.ink))
         .tooltip(text_tooltip(mark.tip))
         .map(|chip| {
             // The UI font has no parallel sign: two bars say it.
@@ -587,12 +621,18 @@ fn jumps(
                 cx: &mut Context<AppModel>| {
         let selector = format!("node-jump-{name}:{block}");
         let (pipeline, block) = (pipeline.to_owned(), block.to_owned());
+        let look = crate::appearance::profiles::active();
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .size(px(24.0))
             .rounded(px(7.0))
-            .border_1()
+            .control_corners()
+            .border(px(if look.is_v4() {
+                1.0
+            } else {
+                look.profile.shape.outline
+            }))
             .border_color(theme::border_strong())
             .bg(theme::surface())
             .shadow(theme::card_shadow())
@@ -601,6 +641,13 @@ fn jumps(
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.border_color(theme::accent()))
+            .when(
+                selected && !crate::appearance::profiles::active().is_v4(),
+                |s| {
+                    s.tab_index(0)
+                        .focus_visible(|style| style.border_2().border_color(theme::accent()))
+                },
+            )
             .tooltip(text_tooltip(tip))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |model, _, window, cx| {
@@ -616,7 +663,8 @@ fn jumps(
         .flex()
         .gap(px(3.0))
         .when(!selected, |row| {
-            row.invisible().group_hover(group, |style| style.visible())
+            row.invisible()
+                .group_hover(group.clone(), |style| style.visible())
         })
         .child(jump(
             "logs",
@@ -673,7 +721,7 @@ pub(crate) fn action_block(
         .w(px(frame.rect.w))
         .h(px(ACTION_HEIGHT * frame.scale))
         .opacity(frame.opacity)
-        .rounded(s(10.0))
+        .rounded(s(crate::appearance::geometry::card_radius(10.0)))
         .border_1()
         .border_dashed()
         .border_color(if urgency == TileUrgency::Idle {
@@ -733,7 +781,7 @@ pub(crate) fn action_block(
                 .text_size(t(11.0))
                 .line_height(s(14.0))
                 .text_color(if state.is_some() {
-                    ink
+                    theme::words(ink)
                 } else {
                     theme::text_subtle()
                 })
@@ -928,8 +976,10 @@ impl Render for BlockCard {
             .w(px(330.0))
             .p(px(12.0))
             .rounded(px(theme::RADIUS_CARD))
+            .card_corners()
             .border_1()
             .border_color(theme::border_strong())
+            .frame()
             .bg(theme::surface())
             .shadow(theme::floating_shadow())
             .font_family(theme::ui_font())
@@ -974,7 +1024,7 @@ impl Render for BlockCard {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_color(*ink)
+                            .text_color(theme::words(*ink))
                             .child(value.clone()),
                     )
             }))

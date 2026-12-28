@@ -9,6 +9,7 @@ use super::story::{Aim, Line, Project, compact};
 use super::trip::Go;
 use super::{Chart, Picked, Tab, charts, line_key, queue_key};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words;
 use crate::pulsations_v4::history::{Ms, State, duration, tokens};
@@ -85,8 +86,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .flex_shrink_0()
                 .h(px(38.0))
                 .px(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -120,8 +120,7 @@ fn section(name: impl Into<SharedString>, about: Option<AnyElement>) -> Div {
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(5.0))
@@ -146,8 +145,7 @@ fn head(place: String, title: String, meta: Vec<AnyElement>, actions: Vec<AnyEle
         .px(px(14.0))
         .pt(px(12.0))
         .pb(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -316,6 +314,7 @@ fn on_now(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                     .px(px(7.0))
                     .py(px(5.0))
                     .rounded(px(7.0))
+                    .row_corners()
                     .flex()
                     .items_center()
                     .gap(px(9.0))
@@ -972,7 +971,13 @@ fn system(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                     .text_color(theme::text_muted())
                     .child(name),
             )
-            .child(div().flex_1().min_w_0().text_color(ink).child(words))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme::words(ink))
+                    .child(words),
+            )
             .into_any_element()
     };
     let mut clis: Vec<AnyElement> = Vec::new();

@@ -11,6 +11,7 @@ use gpui::{
 use ikore_core::companion_dock::CompanionFrame;
 use ikore_core::orchestration::decisions::{PendingDecision, PendingDecisionAction};
 
+use crate::appearance::geometry::{Side, Surface as _};
 use crate::companion_dock::{DockWindow, FLOAT_WIDTH, FloatDrag, clamped};
 use crate::companion_reading::{self, Surface, companion_dot};
 use crate::icons::Icon;
@@ -33,6 +34,7 @@ fn button(
         .px_2()
         .py_1()
         .rounded_md()
+        .control_corners()
         .text_xs()
         .border_1()
         .border_color(theme::border())
@@ -43,6 +45,7 @@ fn button(
             theme::text_subtle()
         })
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(8.0, 4.0, theme::accent())
         .when(enabled, |control| {
             control
                 .cursor_pointer()
@@ -72,6 +75,7 @@ fn head_button(
         .flex_shrink_0()
         .size(px(26.0))
         .rounded(px(6.0))
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()
@@ -80,6 +84,7 @@ fn head_button(
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface_hover()))
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(0., 0., theme::accent())
         .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip)).into())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |model, _, _, cx| {
@@ -120,6 +125,7 @@ fn target_control(
         .h(px(20.0))
         .px(px(4.0))
         .rounded(px(5.0))
+        .control_corners()
         .border_1()
         .border_color(if deferred {
             theme::accent().into()
@@ -136,6 +142,7 @@ fn target_control(
         })
         .hover(|style| style.bg(theme::surface_hover()))
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_space(4., 0., theme::accent())
         .child(
             canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
                 .absolute()
@@ -251,8 +258,10 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
                 .px(px(10.0))
                 .py(px(6.0))
                 .rounded(px(9.0))
+                .control_corners()
                 .border_1()
                 .border_color(theme::border_strong())
+                .control_edge(None)
                 .bg(theme::surface_raised())
                 .shadow(theme::floating_shadow())
                 .text_size(px(12.0))
@@ -265,9 +274,11 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
                 .max_w(px(360.0))
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::danger())
+                .control_edge(None)
                 .text_xs()
                 .text_color(theme::danger())
                 .occlude()
@@ -369,6 +380,7 @@ fn launcher(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .px(px(12.0))
         .when(minimized, |bar| bar.min_w(px(240.0)).pr(px(8.0)))
         .rounded(px(9.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border_strong())
         .bg(theme::surface_raised())
@@ -382,25 +394,37 @@ fn launcher(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .occlude()
         .hover(|style| style.border_color(theme::accent()))
         .focus_visible(|style| style.border_color(theme::accent()))
+        .control_insets(
+            12.0,
+            if minimized { 8.0 } else { 12.0 },
+            0.0,
+            theme::accent(),
+        )
         .on_click(cx.listener(|model, _, _, cx| {
             model.toggle_companion_dock(cx);
             cx.stop_propagation();
         }))
-        .child(companion_dot(8.0))
+        .child(
+            div()
+                .debug_selector(|| "companion-launcher-dot".into())
+                .child(companion_dot(8.0)),
+        )
         .child(label)
         .when_some(status, |button, (text, color)| {
             button.child(
                 div()
                     .debug_selector(|| "companion-launcher-status".into())
                     .text_size(px(12.0))
-                    .text_color(color)
+                    .text_color(theme::words(color))
                     .child(text),
             )
         })
         .when(minimized, |button| {
-            button
-                .child(div().flex_1())
-                .child(icon(Icon::ChevronUp, px(13.0), theme::text_muted()))
+            button.child(div().flex_1()).child(
+                div()
+                    .debug_selector(|| "companion-launcher-chevron".into())
+                    .child(icon(Icon::ChevronUp, px(13.0), theme::text_muted())),
+            )
         })
         .into_any_element()
 }
@@ -520,8 +544,7 @@ fn bubbles(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .gap(px(5.0))
         .px(px(8.0))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .overflow_hidden();
     for item in &dock.windows {
         if Some(&item.key) == dock.second.as_ref() {
@@ -693,8 +716,7 @@ fn float_window(
         .h(px(42.0))
         .pl(px(14.0))
         .pr(px(6.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .cursor_move()
         .on_mouse_down(
             MouseButton::Left,
@@ -1012,8 +1034,7 @@ fn window_body(
             .px(px(10.0))
             .pt(px(8.0))
             .pb(px(9.0))
-            .border_t_1()
-            .border_color(theme::border())
+            .divider(Side::Top)
             .when(queued > 0, |composer| {
                 let selector = format!("dock-queued-{id}");
                 composer.child(
@@ -1215,7 +1236,7 @@ fn decision_card(
 fn stale_draft_warning(key: &str) -> AnyElement {
     let key = key.to_owned();
     div().debug_selector(move || format!("dock-stale-draft-{key}"))
-        .text_xs().text_color(theme::warning())
+        .text_xs().text_color(theme::words(theme::warning()))
         .child("This draft was written for an earlier decision. Review the current context before submitting.")
         .into_any_element()
 }
@@ -1231,4 +1252,67 @@ pub(crate) fn frame_at(point: (f32, f32), viewport: (f32, f32)) -> CompanionFram
         },
         viewport,
     )
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+    use gpui::{Entity, Render, TestAppContext, Window};
+
+    struct Bar(Entity<AppModel>);
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .update(cx, |m, cx| div().p_4().child(launcher(m, cx)))
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_minimized_launcher_preserves_asymmetric_right_inset(cx: &mut TestAppContext) {
+        let _guard = ThemeTestGuard::new();
+        let (bar, visual) = cx.add_window_view(|_, cx| {
+            let model = cx.new(|cx| {
+                let mut m = AppModel::new_for_test(cx);
+                crate::companion_demo::seed(&mut m, 0, cx);
+                m.companion_dock.open = true;
+                m.companion_dock.collapsed = true;
+                m.companion_dock
+                    .windows
+                    .push(crate::companion_dock::DockWindow {
+                        key: "conv-1".into(),
+                        conversation_id: Some("conv-1".into()),
+                        decision_id: None,
+                        minimized: false,
+                    });
+                m
+            });
+            Bar(model)
+        });
+        let looks = std::iter::once(Look {
+            profile: &profiles::V4,
+            mode: ThemeMode::Dark,
+        })
+        .chain(PROFILES.iter().map(|profile| Look {
+            profile,
+            mode: ThemeMode::Light,
+        }));
+        for look in looks {
+            profiles::set_active(look);
+            bar.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+            let bar_bounds = visual.debug_bounds("dock-launcher").unwrap();
+            let dot = visual.debug_bounds("companion-launcher-dot").unwrap();
+            let chevron = visual.debug_bounds("companion-launcher-chevron").unwrap();
+            let left_gap = f32::from(dot.left() - bar_bounds.left());
+            let right_gap = f32::from(bar_bounds.right() - chevron.right());
+            assert!(
+                (left_gap - right_gap - 4.0).abs() < 0.25,
+                "{}: expected 4 px asymmetry (12 left vs 8 right), got left={left_gap}, right={right_gap}",
+                look.label()
+            );
+        }
+    }
 }

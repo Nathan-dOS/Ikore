@@ -10,6 +10,7 @@ use ikore_core::host::resources::{OwnerKind, OwnerResourceUsage, SubsystemKind};
 use super::terminals_tab::{capacity_bar, machine_capacity, memory};
 use super::{ResourceActionConfirm, ResourceConfirmKind, TileUrgency, canvas_view::state_of};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::theme;
 use crate::widgets::{ButtonVariant, info_tip, small_btn, state_mark};
 
@@ -216,8 +217,10 @@ pub(crate) fn resources_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
         div()
             .flex_shrink_0()
             .rounded(px(theme::RADIUS_CARD))
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface())
             .overflow_hidden()
             .child(header())
@@ -313,7 +316,7 @@ fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
         .debug_selector(move || selector.clone())
         .h(px(31.0))
         .px(px(12.0))
-        .when(!last, |row| row.border_b_1().border_color(theme::border()))
+        .when(!last, |row| row.divider(Side::Bottom))
         .hover(|style| style.bg(theme::surface_raised()))
         .flex()
         .items_center()
@@ -384,6 +387,7 @@ fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
                                 .px(px(7.0))
                                 .h(px(22.0))
                                 .rounded(px(5.0))
+                                .control_corners()
                                 .border_1()
                                 .border_color(gpui::transparent_black())
                                 .flex()
@@ -455,9 +459,18 @@ pub(crate) fn confirm_dialog(
                     .debug_selector(|| "resources-confirm-banner".into())
                     .w(px(400.0))
                     .p(px(16.0))
-                    .rounded(px(theme::RADIUS_MODAL))
+                    .rounded(px(if crate::appearance::profiles::active().is_v4() {
+                        theme::RADIUS_MODAL
+                    } else {
+                        crate::appearance::geometry::sheet_radius()
+                    }))
                     .border_1()
-                    .border_color(theme::border_strong())
+                    .border_color(if crate::appearance::profiles::active().is_v4() {
+                        theme::border_strong()
+                    } else {
+                        crate::appearance::profiles::active().sheet_edge()
+                    })
+                    .control_edge(None)
                     .bg(theme::surface())
                     .shadow(theme::floating_shadow())
                     .flex()

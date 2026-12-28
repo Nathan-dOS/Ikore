@@ -15,6 +15,7 @@ use super::{
     WORDS_LEAVE, Zoom, content_lines, count, when_long,
 };
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::coded_text::CodedText;
 use crate::forge_v4::view::button;
 use crate::icons::Icon;
@@ -146,7 +147,7 @@ pub(crate) fn page(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEl
     let frame = match moving {
         None => frame.inset_0().occlude().child(sheet.inset_0()),
         Some((unfold, back)) => {
-            let corner = px(12.0 * unfold.face);
+            let corner = px(crate::appearance::geometry::card_radius(12.) * unfold.face);
             let over_it = || div().absolute().inset_0().rounded(corner);
             frame
                 .debug_selector(|| "notes-zoom".into())
@@ -332,8 +333,10 @@ fn feature_box(
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(9.0))
+            .card_corners()
             .border_1()
             .border_color(theme::mix(theme::purple(), theme::border(), 0.45))
+            .frame()
             .text_size(px(12.8))
             .child(icon(Icon::Hammer, px(14.0), theme::purple()))
             .child(
@@ -384,8 +387,10 @@ fn state_box(
             .px(px(12.0))
             .py(px(9.0))
             .rounded(px(9.0))
+            .card_corners()
             .border_1()
             .border_color(theme::mix(theme::running(), theme::border(), 0.45))
+            .frame()
             .bg(theme::running_soft())
             .into_any_element(),
         );
@@ -415,8 +420,10 @@ fn state_box(
             .px(px(12.0))
             .py(px(10.0))
             .rounded(px(9.0))
+            .card_corners()
             .border_1()
             .border_color(theme::mix(theme::danger(), theme::border(), 0.45))
+            .frame()
             .bg(theme::danger_soft())
             .text_size(px(12.8))
             .child(
@@ -652,8 +659,10 @@ pub(crate) fn raw_words_section(
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(8.0))
+                    .card_corners()
                     .border_1()
                     .border_color(theme::border())
+                    .frame()
                     .bg(theme::surface_raised())
                     .text_color(theme::text_muted())
                     .child(selectable(
@@ -736,6 +745,7 @@ pub(crate) fn confirm_delete(yes: NotesAction, cx: &mut Context<AppModel>) -> An
         .px(px(10.0))
         .py(px(8.0))
         .rounded(px(8.0))
+        .card_corners()
         .bg(theme::danger_soft())
         .text_size(px(12.5))
         .child(
@@ -789,7 +799,7 @@ fn scribe_name() -> Div {
         .flex_shrink_0()
         .text_size(px(12.0))
         .font_weight(theme::strong())
-        .text_color(theme::purple())
+        .text_color(theme::words(theme::purple()))
         .child("Notes Scribe")
 }
 
@@ -810,9 +820,11 @@ fn exchange(
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(10.0))
+                    .card_corners()
                     .rounded_br(px(3.0))
                     .border_1()
                     .border_color(theme::mix(theme::accent(), theme::border(), 0.3))
+                    .frame()
                     .bg(theme::accent_soft())
                     .child(selectable(
                         format!("note-you:{}", turn.id),
@@ -885,6 +897,7 @@ fn exchange(
                 .px(px(10.0))
                 .py(px(8.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .bg(if cancelled {
                     theme::surface_raised()
                 } else {
@@ -945,6 +958,7 @@ fn conversation(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppMode
         .flex_shrink_0()
         .size(px(36.0))
         .rounded(px(9.0))
+        .control_corners()
         .bg(theme::accent())
         .flex()
         .items_center()
@@ -967,8 +981,7 @@ fn conversation(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppMode
         .debug_selector(|| "note-conversation".into())
         .mt(px(4.0))
         .pt(px(12.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -1017,6 +1030,7 @@ fn conversation(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppMode
                                 .h(px(26.0))
                                 .px(px(10.0))
                                 .rounded(px(13.0))
+                                .control_corners()
                                 .border_1()
                                 .border_dashed()
                                 .border_color(theme::border_strong())
@@ -1030,6 +1044,7 @@ fn conversation(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppMode
                                     style.text_color(theme::text()).bg(theme::surface_hover())
                                 })
                                 .focus_visible(|style| style.border_color(theme::accent()))
+                                .control_space(10.0, 0.0, theme::accent())
                                 .on_click(cx.listener(move |model, _, _, cx| {
                                     model.notes_action(NotesAction::Suggest(words.into()), cx);
                                 }))

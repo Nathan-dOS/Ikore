@@ -9,6 +9,7 @@ use ikore_core::feature_forge::TaskKind;
 use super::desk::kind_words;
 use super::view::button;
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::forge::ForgeAction;
 use crate::icons::Icon;
 use crate::sheet;
@@ -73,8 +74,7 @@ pub(crate) fn overlay(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
         .flex_shrink_0()
         .px(px(16.0))
         .py(px(11.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .items_center()
         .gap(px(7.0))
@@ -172,6 +172,7 @@ fn draft(model: &AppModel, index: usize, several: bool, cx: &mut Context<AppMode
                 .h(px(25.0))
                 .px(px(9.0))
                 .rounded(px(7.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .text_size(px(12.5))
@@ -198,9 +199,7 @@ fn draft(model: &AppModel, index: usize, several: bool, cx: &mut Context<AppMode
         .flex_shrink_0()
         .px(px(16.0))
         .py(px(14.0))
-        .when(index > 0, |draft| {
-            draft.border_t_1().border_color(theme::border())
-        })
+        .when(index > 0, |draft| draft.divider(Side::Top))
         .flex()
         .flex_col()
         .gap(px(9.0))

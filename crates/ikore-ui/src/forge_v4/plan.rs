@@ -15,6 +15,7 @@ use super::journey::{ask_line, change_step, ending, group, heading, not_yet, wor
 use super::steps::{self, Answers, COMPASS, Mark, PRUMO, Standing};
 use super::view::{button, code, light, mono, note, placed, surface, tag};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::needs_you::words::count;
 use crate::theme;
@@ -461,208 +462,201 @@ fn card(
     );
     let sheet = if is_task { "tasks" } else { "criteria" };
     let selector = key.clone();
+    let refused = answer.is_some_and(|c| c.decision == CardDecision::Refuse);
     div().pb(px(8.0)).child(
-        surface()
-            .debug_selector(move || selector.clone())
-            .relative()
-            .px(px(15.0))
-            .py(px(10.0))
-            .gap(px(4.0))
-            .when(
-                answer.is_some_and(|c| c.decision == CardDecision::Refuse),
-                |card| card.opacity(0.62),
-            )
-            .child(placed(model, key.clone()))
-            .children(light(model, &key, theme::danger(), at))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(10.0))
-                    .bottom(px(10.0))
-                    .w(px(2.5))
-                    .rounded_r(px(2.0))
-                    .bg(tone),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .line_height(px(19.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(each.text.to_owned()),
-                    )
-                    .children(each.marks.iter().map(mark_tag))
-                    .children(
-                        each.fit
-                            .map(|fit| info_tip(format!("fit:{}", each.id), fit_reason(read, fit))),
-                    ),
-            )
-            .when(!each.why.trim().is_empty(), |card| {
-                card.child(note(each.why.to_owned()))
-            })
-            .when(!each.more.is_empty(), |card| {
-                card.child(
+        (if refused {
+            super::view::declined_surface()
+        } else {
+            surface()
+        })
+        .debug_selector(move || selector.clone())
+        .relative()
+        .px(px(15.0))
+        .py(px(10.0))
+        .gap(px(4.0))
+        .child(placed(model, key.clone()))
+        .children(light(model, &key, theme::danger(), at))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(10.0))
+                .bottom(px(10.0))
+                .w(px(2.5))
+                .rounded_r(px(2.0))
+                .bg(tone),
+        )
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .child(
                     div()
-                        .text_size(px(12.0))
-                        .line_height(px(17.0))
-                        .text_color(theme::text_subtle())
-                        .child(each.more.clone()),
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.5))
+                        .line_height(px(19.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(each.text.to_owned()),
                 )
-            })
-            .children(caveats.into_iter().map(|line| {
+                .children(each.marks.iter().map(mark_tag))
+                .children(
+                    each.fit
+                        .map(|fit| info_tip(format!("fit:{}", each.id), fit_reason(read, fit))),
+                ),
+        )
+        .when(!each.why.trim().is_empty(), |card| {
+            card.child(note(each.why.to_owned()))
+        })
+        .when(!each.more.is_empty(), |card| {
+            card.child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap(px(7.0))
-                    .text_size(px(12.5))
-                    .line_height(px(18.0))
-                    .text_color(theme::warning())
-                    .child(div().pt(px(3.0)).child(icon(
-                        Icon::TriangleAlert,
-                        px(12.0),
-                        theme::warning(),
-                    )))
-                    .child(div().min_w_0().child(format!("Prumo: {line}")))
-            }))
-            .map(|card| match asking {
-                Some(decision) => {
-                    let (asks, go) = if decision == CardDecision::Adjust {
-                        ("What should change in it?", "Adjust")
-                    } else {
-                        ("Why not? Optional: the reason helps Compass.", "Refuse")
-                    };
-                    let (creation, id) = (creation.clone(), id.clone());
-                    card.child(ask_line(
-                        model,
-                        asks,
-                        go,
-                        decision == CardDecision::Refuse,
-                        cx,
-                        move |model, words, cx| {
-                            let note = if words.is_empty() {
-                                "Refused by the developer.".to_owned()
-                            } else {
-                                words
-                            };
-                            model.do_in_forge(
-                                Act::Cards {
-                                    creation: creation.clone(),
-                                    version,
-                                    cards: vec![id.clone()],
-                                    decision,
-                                    note: Some(note),
-                                },
+                    .text_size(px(12.0))
+                    .line_height(px(17.0))
+                    .text_color(theme::text_subtle())
+                    .child(each.more.clone()),
+            )
+        })
+        .children(caveats.into_iter().map(|line| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(7.0))
+                .text_size(px(12.5))
+                .line_height(px(18.0))
+                .text_color(theme::words(theme::warning()))
+                .child(div().pt(px(3.0)).child(icon(
+                    Icon::TriangleAlert,
+                    px(12.0),
+                    theme::warning(),
+                )))
+                .child(div().min_w_0().child(format!("Prumo: {line}")))
+        }))
+        .map(|card| match asking {
+            Some(decision) => {
+                let (asks, go) = if decision == CardDecision::Adjust {
+                    ("What should change in it?", "Adjust")
+                } else {
+                    ("Why not? Optional: the reason helps Compass.", "Refuse")
+                };
+                let (creation, id) = (creation.clone(), id.clone());
+                card.child(ask_line(
+                    model,
+                    asks,
+                    go,
+                    decision == CardDecision::Refuse,
+                    cx,
+                    move |model, words, cx| {
+                        let note = if words.is_empty() {
+                            "Refused by the developer.".to_owned()
+                        } else {
+                            words
+                        };
+                        model.do_in_forge(
+                            Act::Cards {
+                                creation: creation.clone(),
+                                version,
+                                cards: vec![id.clone()],
+                                decision,
+                                note: Some(note),
+                            },
+                            cx,
+                        );
+                    },
+                ))
+            }
+            None => card,
+        })
+        .when(asking.is_none(), |card| {
+            let kind = mono(each.kind);
+            match answer {
+                Some(answer) => card.child(
+                    div()
+                        .pt(px(2.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .text_size(px(12.0))
+                        .child(said(answer.decision))
+                        .children(answer.note.clone().filter(|_| !accepted).map(|note| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme::text_muted())
+                                .child(note)
+                        }))
+                        .child(div().flex_1())
+                        .child(kind)
+                        .when(open, |line| {
+                            line.child(card_change(&creation, &id, version, accepted, free, cx))
+                        }),
+                ),
+                None if open => card.child(
+                    div()
+                        .pt(px(5.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child({
+                            let (creation, id) = (creation.clone(), id.clone());
+                            let from = key.clone();
+                            button(
+                                format!("forge-accept:{id}"),
+                                Some(Icon::Check),
+                                "Accept",
+                                ButtonVariant::Secondary,
+                                free,
                                 cx,
-                            );
-                        },
-                    ))
-                }
-                None => card,
-            })
-            .when(asking.is_none(), |card| {
-                let kind = mono(each.kind);
-                match answer {
-                    Some(answer) => card.child(
-                        div()
-                            .pt(px(2.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .text_size(px(12.0))
-                            .child(said(answer.decision))
-                            .children(answer.note.clone().filter(|_| !accepted).map(|note| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme::text_muted())
-                                    .child(note)
-                            }))
-                            .child(div().flex_1())
-                            .child(kind)
-                            .when(open, |line| {
-                                line.child(card_change(&creation, &id, version, accepted, free, cx))
-                            }),
-                    ),
-                    None if open => card.child(
-                        div()
-                            .pt(px(5.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child({
-                                let (creation, id) = (creation.clone(), id.clone());
-                                let from = key.clone();
-                                button(
-                                    format!("forge-accept:{id}"),
-                                    Some(Icon::Check),
-                                    "Accept",
-                                    ButtonVariant::Secondary,
-                                    free,
-                                    cx,
-                                    move |model, _, cx| {
-                                        model.do_in_forge(
-                                            Act::Cards {
-                                                creation: creation.clone(),
-                                                version,
-                                                cards: vec![id.clone()],
-                                                decision: CardDecision::Accept,
-                                                note: None,
-                                            },
-                                            cx,
-                                        );
-                                        model.fly_to_sheet(text.clone(), &from, sheet, cx);
-                                    },
-                                )
-                            })
-                            .child({
-                                let id = id.clone();
-                                button(
-                                    format!("forge-adjust:{id}"),
-                                    None,
-                                    "Adjust",
-                                    ButtonVariant::Ghost,
-                                    free,
-                                    cx,
-                                    move |model, window, cx| {
-                                        model.ask_in_forge(
-                                            Asking::AdjustCard(id.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )
-                            })
-                            .child({
-                                let id = id.clone();
-                                button(
-                                    format!("forge-refuse:{id}"),
-                                    None,
-                                    "Refuse",
-                                    ButtonVariant::Ghost,
-                                    free,
-                                    cx,
-                                    move |model, window, cx| {
-                                        model.ask_in_forge(
-                                            Asking::RefuseCard(id.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )
-                            })
-                            .child(div().flex_1())
-                            .child(kind),
-                    ),
-                    None => card.child(div().flex().justify_end().child(kind)),
-                }
-            }),
+                                move |model, _, cx| {
+                                    model.do_in_forge(
+                                        Act::Cards {
+                                            creation: creation.clone(),
+                                            version,
+                                            cards: vec![id.clone()],
+                                            decision: CardDecision::Accept,
+                                            note: None,
+                                        },
+                                        cx,
+                                    );
+                                    model.fly_to_sheet(text.clone(), &from, sheet, cx);
+                                },
+                            )
+                        })
+                        .child({
+                            let id = id.clone();
+                            button(
+                                format!("forge-adjust:{id}"),
+                                None,
+                                "Adjust",
+                                ButtonVariant::Ghost,
+                                free,
+                                cx,
+                                move |model, window, cx| {
+                                    model.ask_in_forge(Asking::AdjustCard(id.clone()), window, cx);
+                                },
+                            )
+                        })
+                        .child({
+                            let id = id.clone();
+                            button(
+                                format!("forge-refuse:{id}"),
+                                None,
+                                "Refuse",
+                                ButtonVariant::Ghost,
+                                free,
+                                cx,
+                                move |model, window, cx| {
+                                    model.ask_in_forge(Asking::RefuseCard(id.clone()), window, cx);
+                                },
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(kind),
+                ),
+                None => card.child(div().flex().justify_end().child(kind)),
+            }
+        }),
     )
 }
 
@@ -715,7 +709,7 @@ fn said(decision: CardDecision) -> Div {
         .flex()
         .items_center()
         .gap(px(5.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(icon(glyph, px(12.0), ink))
         .child(words)
 }
@@ -753,6 +747,7 @@ fn versions(
                 .h(px(24.0))
                 .px(px(9.0))
                 .rounded(px(7.0))
+                .control_corners()
                 .flex()
                 .items_center()
                 .text_size(px(12.5))
@@ -998,9 +993,7 @@ fn migration(read: &CreationReading) -> Option<Div> {
                             .min_h(px(38.0))
                             .px(px(15.0))
                             .py(px(8.0))
-                            .when(index > 0, |row| {
-                                row.border_t_1().border_color(theme::border())
-                            })
+                            .when(index > 0, |row| row.divider(Side::Top))
                             .flex()
                             .items_center()
                             .gap(px(10.0))
@@ -1051,9 +1044,7 @@ fn checks(
             div()
                 .px(px(15.0))
                 .py(px(9.0))
-                .when(index > 0, |row| {
-                    row.border_t_1().border_color(theme::border())
-                })
+                .when(index > 0, |row| row.divider(Side::Top))
                 .child(
                     div()
                         .flex()
@@ -1184,12 +1175,7 @@ fn checks(
                         )),
                 )
                 .when(shown, |list| {
-                    list.child(
-                        div()
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .children(rows),
-                    )
+                    list.child(div().divider(Side::Top).children(rows))
                 }),
         ),
     )

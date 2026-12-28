@@ -104,6 +104,13 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The interactive demo keeps the same project ready behind Settings.
+        // The fixed capture cases keep the original preview fixture.
+        if shot == Shot::Demo {
+            self.seed_home_demo(false, cx);
+            self.seed_forge_demo(false, cx);
+            self.seed_notes_demo(false, cx);
+        }
         crate::companion_demo::seed(self, 0, cx);
         crate::companion_demo::seed_settings(self, cx);
         self.select_view(AppView::Agents, cx);

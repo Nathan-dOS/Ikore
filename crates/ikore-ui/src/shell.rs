@@ -2329,6 +2329,7 @@ fn status_segment(
     target: FlowTarget,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    let v4 = crate::appearance::profiles::active().is_v4();
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -2337,7 +2338,26 @@ fn status_segment(
         .gap_1()
         .cursor_pointer()
         .text_color(theme::words(color))
-        .hover(|style| style.opacity(theme::HOVER_OPACITY))
+        .when(v4, |segment| {
+            segment.hover(|style| style.opacity(theme::HOVER_OPACITY))
+        })
+        .when(!v4, |segment| {
+            segment
+                .tab_index(0)
+                .px(px(4.0))
+                .rounded_sm()
+                .control_corners()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .hover(|style| style.bg(theme::surface_hover()))
+                .focus_visible(|style| {
+                    style
+                        .bg(theme::surface_hover())
+                        .border_2()
+                        .border_color(theme::accent())
+                        .px(px(3.0))
+                })
+        })
         .on_click(
             cx.listener(move |model, _, window, cx| {
                 model.run_next_step(target.clone(), window, cx)
@@ -2540,6 +2560,7 @@ fn agent_console_item(
 ) -> AnyElement {
     let (color, label, attention) = model.agent_console_status(cx);
     let attention = attention + hitl_count;
+    let v4 = crate::appearance::profiles::active().is_v4();
     div()
         .id("status-agent-console")
         .debug_selector(|| "status-agent-console".into())
@@ -2548,6 +2569,20 @@ fn agent_console_item(
         .gap_1()
         .px_1()
         .rounded_sm()
+        .control_corners()
+        .when(!v4, |item| {
+            item.tab_index(0)
+                .px(px(4.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|style| {
+                    style
+                        .bg(theme::surface_hover())
+                        .border_2()
+                        .border_color(theme::accent())
+                        .px(px(3.0))
+                })
+        })
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface_hover()))
         .tooltip(crate::widgets::text_tooltip(
@@ -2572,12 +2607,13 @@ fn agent_console_item(
                 .child(label),
         )
         .when(attention > 0, |item| {
+            let (ink, fill) = theme::attention_badge();
             item.child(
                 div()
                     .px_1()
                     .rounded_full()
-                    .bg(theme::needs())
-                    .text_color(theme::on_accent())
+                    .bg(fill)
+                    .text_color(ink)
                     .child(attention.to_string()),
             )
         })
@@ -2846,5 +2882,98 @@ mod tests {
             assert!(!model.confirm_stage_reject);
             assert!(!model.confirm_brownfield_revoke);
         });
+    }
+
+    #[gpui::test]
+    fn appearance_status_bar_keeps_hover_and_badge_contrast_and_keyboard_focus(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::appearance::profiles::{self, Look, PROFILES};
+        use crate::theme::{ThemeMode, ThemeTestGuard};
+        let _guard = ThemeTestGuard::new();
+
+        fn contrast(a: gpui::Rgba, b: gpui::Rgba) -> f64 {
+            let light = |c: gpui::Rgba| {
+                let [r, g, b] = [c.r, c.g, c.b].map(|v| {
+                    let v = f64::from(v);
+                    if v <= 0.04045 {
+                        v / 12.92
+                    } else {
+                        ((v + 0.055) / 1.055).powf(2.4)
+                    }
+                });
+                0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+            };
+            let (a, b) = (light(a), light(b));
+            a.max(b) / a.min(b)
+        }
+
+        // Check attention badge contrast across all profiles and modes.
+        for profile in &PROFILES {
+            let limit = if profile.id() == "high-contrast" {
+                7.0
+            } else {
+                4.5
+            };
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let (ink, fill) = theme::attention_badge();
+                let ratio = contrast(ink, fill);
+                assert!(
+                    ratio >= limit,
+                    "{}: attention badge contrast {ratio:.2} < {limit}",
+                    look.label()
+                );
+            }
+        }
+        profiles::set_active(Look {
+            profile: &profiles::V4,
+            mode: ThemeMode::Light,
+        });
+        assert_eq!(
+            theme::attention_badge(),
+            (theme::on_accent(), theme::needs())
+        );
+
+        // Check keyboard focus reaches status_segment in Default Light.
+        profiles::set_active(Look {
+            profile: &PROFILES[0],
+            mode: ThemeMode::Light,
+        });
+        struct Seg(gpui::Entity<AppModel>);
+        impl gpui::Render for Seg {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                self.0.update(cx, |_, cx| {
+                    div().p_4().child(status_segment(
+                        "status-hitl",
+                        theme::needs(),
+                        Some(Icon::TriangleAlert),
+                        "1 needs you",
+                        FlowTarget::View(AppView::Pulsations),
+                        cx,
+                    ))
+                })
+            }
+        }
+        let (seg, visual) = cx.add_window_view(|_, cx| Seg(cx.new(AppModel::new_for_test)));
+        let model = seg.read_with(visual, |s, _| s.0.clone());
+        visual.run_until_parked();
+        visual.update(|window, _| window.focus_next());
+        visual.run_until_parked();
+        visual.simulate_keystrokes("enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            model.read_with(visual, |m, _| m.active_view()),
+            AppView::Pulsations,
+            "status-hitl segment must be reachable and activatable via keyboard"
+        );
     }
 }

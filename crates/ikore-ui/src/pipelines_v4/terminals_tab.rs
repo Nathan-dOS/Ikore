@@ -41,7 +41,7 @@ pub(crate) fn capacity(
                 .text_color(if ink == theme::running() {
                     theme::text()
                 } else {
-                    ink
+                    theme::words(ink)
                 })
                 .child(value.into()),
         )
@@ -515,7 +515,7 @@ fn card(tile: &TerminalTileEntry, selected: bool, cx: &mut Context<AppModel>) ->
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(line_ink(line))
+                        .text_color(theme::words(line_ink(line)))
                         .child(line.clone())
                 }))
                 .when(tile.lines.is_empty(), |output| {

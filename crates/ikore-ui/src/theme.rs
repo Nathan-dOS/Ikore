@@ -288,6 +288,16 @@ pub fn needs_soft() -> Rgba {
     rgb(colors().needs_soft)
 }
 
+/// Foreground and background of a compact attention badge (for example the HITL counter in the
+/// status bar). Keeps v4's solid badge in v4 and guarantees readable contrast in all profiles.
+pub(crate) fn attention_badge() -> (Rgba, Rgba) {
+    if profiles::active().is_v4() {
+        (on_accent(), needs())
+    } else {
+        (words(needs()), needs_soft())
+    }
+}
+
 /// In-flight work (a running stage, a held runtime slot).
 pub fn running() -> Rgba {
     rgb(colors().running)
@@ -448,6 +458,12 @@ pub const FONT_SIZE_PAGE: f32 = 17.0;
 
 pub fn agent_color(role: AgentRole) -> Rgba {
     rgb(colors().agents[agent_place(role)].0)
+}
+
+/// Keep role identity through to the glyph. A Contract mark, for example,
+/// can have the same RGB as a warning but different small text.
+pub(crate) fn agent_words(role: AgentRole) -> Rgba {
+    rgb(colors().agents[agent_place(role)].1)
 }
 
 pub fn agent_soft_color(role: AgentRole) -> Rgba {

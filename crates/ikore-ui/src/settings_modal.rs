@@ -28,6 +28,14 @@ const NAV_WIDTH: f32 = 224.0;
 const CONTENT_MAX_WIDTH: f32 = 720.0;
 /// The scale of everything measured in rems inside Settings: text of 13 px, as in the panels.
 const REM: f32 = 15.0;
+
+/// A segmented choice sized for the modal's [`REM`], so its 2 px focus ring never widens the row.
+pub(crate) fn ringed(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::ringed_in_rem(element, chosen, REM)
+}
 /// The corners of the sheet, for the column that paints its own ground.
 fn inner_corner() -> f32 {
     crate::appearance::geometry::sheet_radius() - 1.0

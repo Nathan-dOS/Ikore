@@ -8,6 +8,7 @@ use ikore_core::persistence_service::{IMPLEMENTATION_PIPELINE, Need};
 
 use super::part;
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::flow::FlowTarget;
 use crate::forge::ForgeAction;
 use crate::icons::Icon;
@@ -547,8 +548,10 @@ pub(crate) fn overlay(
                     .h(place.size.height)
                     .overflow_hidden()
                     .rounded(px(12.0))
+                    .card_corners()
                     .border_1()
                     .border_color(theme::accent())
+                    .frame()
                     .bg(theme::surface())
                     .shadow(theme::floating_shadow())
                     .opacity(opacity)

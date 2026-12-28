@@ -25,6 +25,7 @@ use super::view::{back, button, file_path, mono, note, surface};
 use super::weigh::{conflict_reason, rule_line};
 use super::{Asking, Land, Rupture, Until, Way, Zoom, section_key};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::motion;
 use crate::needs_you::words::count;
@@ -465,7 +466,7 @@ fn reach(model: &AppModel, analysis: &RuptureAnalysisV1) -> Div {
                     .gap(px(8.0))
                     .text_size(px(12.5))
                     .line_height(px(18.0))
-                    .text_color(theme::warning())
+                    .text_color(theme::words(theme::warning()))
                     .child(div().pt(px(3.0)).child(icon(
                         Icon::TriangleAlert,
                         px(12.0),
@@ -589,6 +590,7 @@ fn drawing(
         div()
             .debug_selector(|| "forge-reach-drawing".into())
             .rounded(px(9.0))
+            .card_corners()
             .bg(theme::bg())
             .h(px(height))
             .child(
@@ -810,7 +812,11 @@ const SIDES: f32 = 56.0;
 
 /// What one of the two plans says, in its column.
 fn side(words: impl Into<SharedString>, ink: gpui::Rgba) -> Div {
-    div().flex_1().min_w_0().text_color(ink).child(words.into())
+    div()
+        .flex_1()
+        .min_w_0()
+        .text_color(theme::words(ink))
+        .child(words.into())
 }
 
 /// The same thing of the plan of today and of version 2, under the columns of the comparison.
@@ -918,8 +924,7 @@ fn alternative(
             div()
                 .px(px(15.0))
                 .py(px(7.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .flex()
                 .items_start()
                 .gap(px(14.0))
@@ -1096,7 +1101,7 @@ fn cost(
                     .gap(px(8.0))
                     .text_size(px(12.5))
                     .line_height(px(18.0))
-                    .text_color(ink)
+                    .text_color(theme::words(ink))
                     .child(div().pt(px(3.0)).child(icon(glyph, px(12.0), ink)))
                     .child(div().min_w_0().child(words))
             }))
@@ -1291,9 +1296,8 @@ fn ways(
     let narrow = f32::from(model.forge_v4.step_frame.get().size.width);
     let narrow = narrow > 1.0 && narrow < 560.0;
     div()
-        .border_t_1()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
+        .divider(Side::Bottom)
         .flex()
         .when(narrow, |list| list.flex_col())
         .children(
@@ -1310,12 +1314,8 @@ fn ways(
                         .min_w_0()
                         .px(px(15.0))
                         .py(px(11.0))
-                        .when(index > 0 && !narrow, |card| {
-                            card.border_l_1().border_color(theme::border())
-                        })
-                        .when(index > 0 && narrow, |card| {
-                            card.border_t_1().border_color(theme::border())
-                        })
+                        .when(index > 0 && !narrow, |card| card.divider(Side::Left))
+                        .when(index > 0 && narrow, |card| card.divider(Side::Top))
                         .when(on && shut.is_none(), |card| card.bg(theme::accent_soft()))
                         .flex()
                         .flex_col()
@@ -1339,7 +1339,7 @@ fn ways(
                             card.child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(theme::purple())
+                                    .text_color(theme::words(theme::purple()))
                                     .child("Sextant suggests it"),
                             )
                         })
@@ -1447,6 +1447,7 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                 .h(px(26.0))
                 .px(px(10.0))
                 .rounded(px(8.0))
+                .row_corners()
                 .border_1()
                 .border_color(if on {
                     theme::accent()
@@ -1460,6 +1461,7 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme::accent()))
                 .focus_visible(|style| style.border_color(theme::accent()))
+                .control_space(10., 0., if on { theme::text() } else { theme::accent() })
                 .on_click(cx.listener(move |model, _, _, cx| {
                     if let Some(rupture) = &mut model.forge_v4.journey.rupture {
                         rupture.until = until.clone();
@@ -1472,7 +1474,7 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                     chip.child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(theme::purple())
+                            .text_color(theme::words(theme::purple()))
                             .child("suggested"),
                     )
                 })
@@ -1587,7 +1589,7 @@ fn sky_words(
                         head.child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(theme::purple())
+                                .text_color(theme::words(theme::purple()))
                                 .child("adjusted by you"),
                         )
                     })

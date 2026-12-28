@@ -16,6 +16,7 @@ use ikore_contracts::component_tree::{
 };
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{icon, text_tooltip};
@@ -105,7 +106,7 @@ fn provenance(id: &str) -> AnyElement {
         .items_center()
         .gap(px(6.0))
         .text_size(px(11.5))
-        .text_color(theme::purple())
+        .text_color(theme::words(theme::purple()))
         .tooltip(text_tooltip(
             "A model without tools presented the result. The counts and the files above are the app's own.",
         ))
@@ -345,9 +346,7 @@ fn criterion_table(
             div()
                 .id(SharedString::from(format!("{path}:criterion:{index}")))
                 .py(px(6.0))
-                .when(index > 0, |row| {
-                    row.border_t_1().border_color(theme::border())
-                })
+                .when(index > 0, |row| row.divider(Side::Top))
                 .flex()
                 .items_start()
                 .gap(px(9.0))
@@ -639,6 +638,7 @@ fn file_list(
                 .gap(px(9.0))
                 .cursor_pointer()
                 .rounded(px(5.0))
+                .row_corners()
                 .hover(|row| row.bg(theme::surface_hover()))
                 .tooltip(text_tooltip(format!("{word} · {}", file.path)))
                 .on_click(cx.listener(move |model, _, window, cx| {
@@ -650,7 +650,7 @@ fn file_list(
                         .flex_shrink_0()
                         .font_family(theme::code_font())
                         .text_size(px(11.5))
-                        .text_color(color)
+                        .text_color(theme::words(color))
                         .child(letter),
                 )
                 .child(path_text(&file.path))
@@ -765,16 +765,24 @@ pub(crate) fn option_row(
         .px(px(9.0))
         .py(px(5.0))
         .rounded(px(8.0))
+        .row_corners()
         .border_1()
         .border_color(if lit {
             theme::mix(theme::accent(), theme::border_strong(), 0.6)
         } else {
             theme::border()
         })
-        .when(lit, |row| row.bg(theme::surface_hover()))
+        .when(lit, |row| {
+            if crate::appearance::profiles::active().is_v4() {
+                row.bg(theme::surface_hover())
+            } else {
+                row.bg(theme::accent_soft()).font_weight(theme::strong())
+            }
+        })
         .cursor_pointer()
         .hover(|row| row.bg(theme::surface_hover()))
         .focus_visible(|row| row.border_color(theme::accent()))
+        .control_space(9., 5., theme::accent())
         .flex()
         .items_center()
         .gap(px(9.0))

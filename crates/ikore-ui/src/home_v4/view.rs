@@ -18,6 +18,7 @@ use super::{
     GROWS_STEP, Hover, LEAVES, Leaving, OPENS, Picked, Place, line_key, part, queue_key, strip_key,
 };
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::{Side, Surface};
 use crate::flow::FlowTarget;
 use crate::icons::Icon;
 use crate::motion::ease_page;
@@ -40,7 +41,14 @@ const MARK: f32 = 14.0;
 const NAME: f32 = 86.0;
 const PAD: f32 = 14.0;
 /// The corners of what fills a band, inside its edge.
-const CORNER: f32 = 11.0;
+fn inner_corner() -> f32 {
+    let look = crate::appearance::profiles::active();
+    if look.is_v4() {
+        11.0
+    } else {
+        look.profile.shape.card_radius - 1.0
+    }
+}
 const GAP: f32 = 10.0;
 /// What is read before a decision never gets wider than a page of text.
 const READING: f32 = 660.0;
@@ -234,8 +242,10 @@ fn title(words: impl Into<SharedString>, about: Vec<String>) -> Div {
 fn surface() -> Div {
     div()
         .rounded(px(12.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .overflow_hidden()
         .flex()
@@ -432,8 +442,7 @@ fn system_row(trouble: &super::panel::Trouble, cx: &mut Context<AppModel>) -> Di
         .debug_selector(|| "home-trouble".into())
         .h(px(ROW + 4.0))
         .px(px(PAD))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .items_center()
         .gap(px(GAP))
@@ -480,8 +489,7 @@ fn foot(id: &'static str, glyph: Icon, words: String) -> gpui::Stateful<Div> {
         .flex_shrink_0()
         .h(px(34.0))
         .px(px(PAD))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .items_center()
         .gap(px(GAP))
@@ -523,12 +531,10 @@ fn entry(
         .relative()
         .flex_shrink_0()
         .w_full()
-        .when(index > 0, |row| {
-            row.border_t_1().border_color(theme::border())
-        })
+        .when(index > 0, |row| row.divider(Side::Top))
         // Its ground follows the corners of the band.
-        .when(index == 0, |row| row.rounded_t(px(CORNER)))
-        .when(last, |row| row.rounded_b(px(CORNER)))
+        .when(index == 0, |row| row.rounded_t(px(inner_corner())))
+        .when(last, |row| row.rounded_b(px(inner_corner())))
         .child(placed(model, key.clone()));
     let row = if open {
         let natural = state.height.clone();
@@ -574,6 +580,9 @@ fn entry(
 
 /// The ground of what is open.
 fn ground() -> gpui::Rgba {
+    if !crate::appearance::profiles::active().is_v4() {
+        return theme::accent_soft();
+    }
     theme::mix(
         theme::surface_raised(),
         theme::surface(),
@@ -1119,7 +1128,7 @@ fn lane_counts(project: &Project, narrow: bool) -> Div {
             div()
                 .flex()
                 .gap(px(5.0))
-                .child(div().text_color(color).child(words))
+                .child(div().text_color(theme::words(color)).child(words))
                 .when(index + 1 < many, |part| {
                     part.child(div().text_color(theme::text_subtle()).child("·"))
                 })
@@ -1224,9 +1233,7 @@ fn lane(
         .flex_shrink_0()
         .h(px(if narrow { 66.0 } else { 52.0 }))
         .px(px(PAD))
-        .when(index > 0, |lane| {
-            lane.border_t_1().border_color(theme::border())
-        })
+        .when(index > 0, |lane| lane.divider(Side::Top))
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -1342,8 +1349,7 @@ fn axis(now: Ms, narrow: bool) -> Div {
         .flex_shrink_0()
         .h(px(24.0))
         .px(px(PAD))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -1498,9 +1504,7 @@ fn since(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Option<Di
         groups.push(
             div()
                 .flex_shrink_0()
-                .when(!groups.is_empty(), |group| {
-                    group.border_t_1().border_color(theme::border())
-                })
+                .when(!groups.is_empty(), |group| group.divider(Side::Top))
                 .flex()
                 .child(
                     div()
@@ -1581,6 +1585,7 @@ fn line(
         .pl(px(10.0))
         .pr(px(2.0))
         .rounded(px(7.0))
+        .row_corners()
         .flex()
         .items_center()
         .gap(px(GAP))
@@ -1604,7 +1609,7 @@ fn line(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(ink)
+                .text_color(theme::words(ink))
                 .child(told.words.clone()),
         )
         .children((told.aim != Aim::Nowhere).then(|| {
@@ -1616,6 +1621,7 @@ fn line(
                 .h(px(24.0))
                 .px(px(8.0))
                 .rounded(px(theme::RADIUS_BTN))
+                .control_corners()
                 .flex()
                 .items_center()
                 .gap(px(5.0))
@@ -1733,6 +1739,7 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                     .flex_shrink_0()
                     .px(px(6.0))
                     .rounded(px(5.0))
+                    .row_corners()
                     .cursor_pointer()
                     .hover(|link| link.text_color(theme::text()).bg(theme::hover_bg()))
                     .focus_visible(|link| link.text_color(theme::text()).bg(theme::hover_bg()))
@@ -1757,9 +1764,7 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                             .min_w(px(148.0))
                             .px(px(PAD))
                             .py(px(10.0))
-                            .when(index > 0, |cell| {
-                                cell.border_l_1().border_color(theme::border())
-                            })
+                            .when(index > 0, |cell| cell.divider(Side::Left))
                             .cursor_pointer()
                             .hover(|cell| cell.bg(theme::hover_bg()))
                             .focus_visible(|cell| cell.bg(theme::hover_bg()))
@@ -1851,6 +1856,7 @@ pub(crate) fn project_filter(model: &AppModel, cx: &mut Context<AppModel>) -> An
         .cursor_pointer()
         .hover(|chip| chip.bg(theme::surface_hover()))
         .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(9., 0., theme::accent())
         .child(
             canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
                 .absolute()

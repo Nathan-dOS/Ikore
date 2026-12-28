@@ -23,6 +23,7 @@ use super::{
     resources_tab, terminals_tab,
 };
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::motion;
 use crate::theme;
@@ -61,6 +62,7 @@ pub(crate) fn topline_tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
             .h(px(24.0))
             .px(px(10.0))
             .rounded(px(5.0))
+            .control_corners()
             .border_1()
             .border_color(gpui::transparent_black())
             .flex()
@@ -102,9 +104,9 @@ pub(crate) fn topline_tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .child(
             div()
                 .p(px(2.0))
-                .rounded(px(7.0))
+                .rounded(px(7.0)).card_corners()
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .bg(theme::surface_raised())
                 .flex()
                 .items_center()
@@ -140,7 +142,15 @@ pub(crate) fn pipelines_screen(
         .min_h_0()
         .flex()
         .flex_col()
-        .bg(theme::bg())
+        .bg(
+            if model.pipelines_v4.active_tab == PipelinesTab::Canvas
+                && !crate::appearance::profiles::active().is_v4()
+            {
+                theme::canvas()
+            } else {
+                theme::bg()
+            },
+        )
         .child(body)
         .children(
             model
@@ -358,7 +368,11 @@ fn tile_frame(
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
-        .rounded(px((16.0 * scale).clamp(7.0, 16.0)))
+        .rounded(px(if crate::appearance::profiles::active().is_v4() {
+            (16.0 * scale).clamp(7.0, 16.0)
+        } else {
+            crate::appearance::geometry::card_radius(16.0) * scale.min(1.0)
+        }))
         // Inside a pipeline the canvas is its ground: its frame goes away with its neighbours.
         .opacity(model.pipelines_v4.stage.company())
         .border_1()
@@ -372,7 +386,13 @@ fn tile_frame(
         .when(read_only || drawing || link_source, |frame| {
             frame.border_dashed()
         })
-        .bg(faded(theme::surface(), if detailed { 0.25 } else { 0.72 }))
+        // The graph strokes are calibrated on canvas. Its frame and its
+        // background share a camera, so zoom cannot change the ground.
+        .bg(if crate::appearance::profiles::active().is_v4() {
+            faded(theme::surface(), if detailed { 0.25 } else { 0.72 })
+        } else {
+            theme::canvas()
+        })
         .when(dragging, |frame| frame.shadow(theme::card_shadow()))
         // Up close the frame is only the ground under the blocks: the canvas takes the press.
         .when(!ground, |frame| {
@@ -419,11 +439,27 @@ fn tile_frame(
         .into_any_element()
 }
 
+fn edge_stroke(scale: f32, has_run: bool, lit: bool, is_v4: bool) -> (f32, f32) {
+    let base = (1.6 * scale).clamp(1.0, 2.0);
+    if is_v4 {
+        return (base, if lit { 1.0 } else { 0.55 });
+    }
+    let width = if !has_run {
+        base
+    } else if lit {
+        (2.4 * scale).clamp(1.6, 2.8)
+    } else {
+        (1.05 * scale).clamp(1.0, 1.25)
+    };
+    (width, 1.0)
+}
+
 /// Every line under the blocks: thumbnails far away, links up close, drawings at any distance.
 fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElement {
     struct TileLines {
         tile: PlacedTile,
         drawing: Option<std::sync::Arc<ikore_core::companion_drawings::CanvasSceneV1>>,
+        has_run: bool,
         lit: Vec<bool>,
         handoffs: Vec<(usize, usize)>,
     }
@@ -445,6 +481,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
             let index_of = |id: &str| tile.view.graph.nodes.iter().position(|n| n.id == id);
             TileLines {
                 drawing: entry.drawing.clone(),
+                has_run,
                 lit: tile
                     .view
                     .graph
@@ -490,6 +527,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
             for TileLines {
                 tile,
                 drawing,
+                has_run,
                 lit,
                 handoffs,
             } in &lines
@@ -526,17 +564,19 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                 if tile.detail <= 0.0 {
                     continue;
                 }
-                let width = (1.6 * tile.projection.scale).clamp(1.0, 2.0);
                 let head = (9.0 * tile.projection.scale).max(5.0);
+                let is_v4 = crate::appearance::profiles::active().is_v4();
                 for (index, edge) in graph.edges.iter().enumerate() {
                     let curve = map_curve(edge.curve, place);
+                    let (width, edge_alpha) =
+                        edge_stroke(tile.projection.scale, *has_run, lit[index], is_v4);
                     let color = faded(
                         match edge.kind {
                             EdgeKind::Consultation => theme::purple(),
                             _ if edge.cross_project => theme::warning(),
                             _ => theme::edge(),
                         },
-                        tile.detail * tile.presence * if lit[index] { 1.0 } else { 0.55 },
+                        tile.detail * tile.presence * edge_alpha,
                     );
                     let dash = (edge.kind == EdgeKind::Consultation).then_some([5.0, 4.0]);
                     links.curve(&curve, width, color, dash);
@@ -638,17 +678,18 @@ fn tile_blocks(
                 .rounded(px(5.0 * scale))
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface())
                 .flex()
                 .items_center()
                 .justify_center()
                 .font_family(theme::code_font())
                 .text_size(blocks::type_size(10.5 * scale, flying))
-                .text_color(match edge.kind {
+                .text_color(theme::words(match edge.kind {
                     EdgeKind::Consultation => theme::purple(),
                     _ if edge.cross_project => theme::warning(),
                     _ => theme::text_muted(),
-                })
+                }))
                 .child(label.clone())
                 .into_any_element(),
         );
@@ -736,6 +777,7 @@ fn tile_head(
             .h(px(24.0))
             .px(px(6.0))
             .rounded(px(7.0))
+            .control_corners()
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -812,9 +854,12 @@ fn tile_head(
                             .flex_shrink_0()
                             .flex()
                             .gap(px(2.0))
-                            .invisible()
-                            .group_hover(group, |style| style.visible())
+                            .when(crate::appearance::profiles::active().is_v4(), |row| {
+                                row.invisible()
+                                    .group_hover(group.clone(), |style| style.visible())
+                            })
                             .child(head_jump(
+                                group.clone(),
                                 &tile.id,
                                 "pulsations",
                                 Icon::Activity,
@@ -823,6 +868,7 @@ fn tile_head(
                                 cx,
                             ))
                             .child(head_jump(
+                                group.clone(),
                                 &tile.id,
                                 "forge",
                                 Icon::Hammer,
@@ -847,6 +893,7 @@ fn head_tip(tile: &PipelineTileEntry) -> String {
 }
 
 fn head_jump(
+    group: SharedString,
     tile: &str,
     name: &'static str,
     glyph: Icon,
@@ -861,6 +908,8 @@ fn head_jump(
         .debug_selector(move || selector.clone())
         .size(px(20.0))
         .rounded(px(5.0))
+        .control_corners()
+        .reveal_action(group)
         .flex()
         .items_center()
         .justify_center()
@@ -887,7 +936,7 @@ fn badge(text: &'static str, ink: gpui::Rgba) -> AnyElement {
         .flex()
         .items_center()
         .text_size(px(10.5))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(text)
         .into_any_element()
 }
@@ -994,9 +1043,11 @@ fn link_name(model: &AppModel) -> Option<AnyElement> {
                     .px(px(9.0))
                     .py(px(3.0))
                     .rounded(px(8.0))
+                    .card_corners()
                     .bg(theme::surface_raised())
                     .border_1()
                     .border_color(theme::mix(theme::accent(), theme::surface_raised(), 0.5))
+                    .frame()
                     .shadow(theme::card_shadow())
                     .whitespace_nowrap()
                     .text_size(px(12.0))
@@ -1016,8 +1067,10 @@ fn floating(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .debug_selector(move || id.into())
         .occlude()
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .shadow(theme::card_shadow())
 }
@@ -1026,6 +1079,8 @@ fn floating(id: &'static str) -> gpui::Stateful<gpui::Div> {
 fn tool(id: impl Into<SharedString>, selected: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
     let id = id.into();
     let selector = id.to_string();
+    let look = crate::appearance::profiles::active();
+    let outline = look.profile.shape.outline;
     div()
         .id(id)
         .debug_selector(move || selector.clone())
@@ -1033,6 +1088,7 @@ fn tool(id: impl Into<SharedString>, selected: bool, enabled: bool) -> gpui::Sta
         .h(px(26.0))
         .px(px(9.0))
         .rounded(px(6.0))
+        .control_corners()
         .border_1()
         .border_color(if selected {
             theme::border_strong()
@@ -1049,16 +1105,26 @@ fn tool(id: impl Into<SharedString>, selected: bool, enabled: bool) -> gpui::Sta
             theme::text_muted()
         })
         .when(selected, |tool| {
-            tool.bg(theme::surface_hover())
-                .font_weight(FontWeight::MEDIUM)
+            if look.is_v4() {
+                tool.bg(theme::surface_hover())
+                    .font_weight(FontWeight::MEDIUM)
+            } else {
+                tool.bg(theme::accent_soft()).font_weight(theme::strong())
+            }
         })
         .when(enabled, |tool| {
             tool.tab_index(0)
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_raised()).text_color(theme::text()))
                 .focus_visible(|style| style.border_color(theme::accent()))
+                .control_space(9.0, 0.0, theme::accent())
         })
-        .when(!enabled, |tool| tool.opacity(0.45))
+        .when(!enabled, |tool| {
+            tool.opacity(0.45)
+                .when(!look.is_v4() && outline > 1.0, |t| {
+                    t.border(px(outline)).px(px((9.0 + 1.0 - outline).max(0.0)))
+                })
+        })
 }
 
 /// `Overview` and the pipelines and drawings that are open, the one in front marked (`R4`).
@@ -1102,6 +1168,7 @@ fn open_tabs(
                     .debug_selector(move || close_selector.clone())
                     .size(px(17.0))
                     .rounded(px(4.0))
+                    .control_corners()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1341,7 +1408,18 @@ fn legend(inside: bool) -> AnyElement {
         .text_color(theme::text_muted())
         .children(if inside {
             vec![
-                entry(line(theme::edge(), false, (false, true)), "artifact"),
+                entry(
+                    line(
+                        if crate::appearance::profiles::active().is_v4() {
+                            theme::edge()
+                        } else {
+                            theme::text_muted()
+                        },
+                        false,
+                        (false, true),
+                    ),
+                    "artifact",
+                ),
                 entry(line(theme::purple(), true, (true, true)), "question"),
                 entry(
                     line(theme::warning(), false, (false, true)),
@@ -1495,5 +1573,98 @@ impl super::PipelinesV4State {
                         )
                     })
                 })
+    }
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+    use gpui::{Entity, Render, TestAppContext, Window};
+
+    struct Header(Entity<AppModel>);
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |_, cx| {
+                div().group("pipeline-header").p_8().child(head_jump(
+                    "pipeline-header".into(),
+                    "implementation",
+                    "forge",
+                    Icon::Hammer,
+                    "See its features in the Forge",
+                    AppView::Forge,
+                    cx,
+                ))
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_canvas_reaches_forge_without_the_pointer(cx: &mut TestAppContext) {
+        let _theme = ThemeTestGuard::new();
+        profiles::set_active(Look {
+            profile: &PROFILES[5],
+            mode: ThemeMode::Light,
+        });
+        let (header, visual) = cx.add_window_view(|_, cx| Header(cx.new(AppModel::new_for_test)));
+        let model = header.read_with(visual, |h, _| h.0.clone());
+        visual.run_until_parked();
+        assert_ne!(
+            model.read_with(visual, |m, _| m.active_view()),
+            AppView::Forge
+        );
+        let target = visual
+            .debug_bounds("tile-jump-forge:implementation")
+            .unwrap();
+        visual.update(|window, _| window.focus_next());
+        visual.run_until_parked();
+        let tip = visual
+            .debug_bounds("tooltip")
+            .expect("the keyboard names the action");
+        assert!(tip.top() >= target.bottom());
+        assert_eq!(
+            visual.debug_bounds("tile-jump-forge:implementation"),
+            Some(target)
+        );
+        visual.simulate_keystrokes("enter");
+        visual.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            model.read_with(visual, |m, _| m.active_view()),
+            AppView::Forge
+        );
+    }
+
+    #[test]
+    fn appearance_edges_distinguish_run_progress_at_full_opacity() {
+        for scale in [0.6_f32, 1.0, 1.25] {
+            let (lit_w, lit_a) = edge_stroke(scale, true, true, false);
+            let (pending_w, pending_a) = edge_stroke(scale, true, false, false);
+            assert_eq!(lit_a, 1.0, "profile lit edge must keep full opacity");
+            assert_eq!(
+                pending_a, 1.0,
+                "profile pending edge must keep full opacity"
+            );
+            assert!(
+                lit_w > pending_w && pending_w >= 1.0,
+                "scale {scale}: lit stroke {lit_w} must be thicker than pending {pending_w}"
+            );
+
+            let (idle_a_w, idle_a) = edge_stroke(scale, false, true, false);
+            let (idle_b_w, _) = edge_stroke(scale, false, false, false);
+            assert_eq!(idle_a, 1.0);
+            assert_eq!(idle_a_w, idle_b_w);
+
+            // v4 preserves opacity distinction.
+            let (v4_lit_w, v4_lit_a) = edge_stroke(scale, true, true, true);
+            let (v4_pend_w, v4_pend_a) = edge_stroke(scale, true, false, true);
+            assert_eq!(v4_lit_w, v4_pend_w);
+            assert_eq!(v4_lit_a, 1.0);
+            assert_eq!(v4_pend_a, 0.55);
+        }
     }
 }

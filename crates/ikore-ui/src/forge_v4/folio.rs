@@ -12,6 +12,7 @@ use super::section_key;
 use super::steps::{self, Standing};
 use super::view::{light, note, placed};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::theme;
 use crate::widgets::info_tip;
 
@@ -278,7 +279,7 @@ fn line_view(line: Line) -> Div {
         div()
             .w_full()
             .min_w_0()
-            .text_color(ink)
+            .text_color(theme::words(ink))
             .child(SharedString::from(words))
     };
     let item = |ink: gpui::Rgba, dot: gpui::Rgba, text: String| {
@@ -295,7 +296,13 @@ fn line_view(line: Line) -> Div {
                     .rounded_full()
                     .bg(dot),
             )
-            .child(div().flex_1().min_w_0().text_color(ink).child(text))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme::words(ink))
+                    .child(text),
+            )
     };
     match line {
         Line::Plain(text) => words(theme::text(), text),
@@ -342,8 +349,7 @@ pub(crate) fn sheet(
                 .flex_shrink_0()
                 .py(px(10.0))
                 .px(px(18.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -394,8 +400,7 @@ pub(crate) fn sheet(
         .flex_shrink_0()
         .w(px(width))
         .h_full()
-        .border_l_1()
-        .border_color(theme::border())
+        .divider(Side::Left)
         .bg(theme::surface())
         .child(placed(model, "sheet"))
         .child(
@@ -444,8 +449,7 @@ pub(crate) fn whole(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -
                 .relative()
                 .w_full()
                 .py(px(14.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .flex()
                 .items_start()
                 .gap(px(18.0))
@@ -491,6 +495,7 @@ pub(crate) fn whole(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -
                         .top(px(15.0))
                         .px(px(6.0))
                         .rounded(px(5.0))
+                        .row_corners()
                         .bg(theme::surface_hover())
                         .text_size(px(11.5))
                         .line_height(px(18.0))

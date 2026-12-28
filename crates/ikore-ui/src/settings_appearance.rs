@@ -63,6 +63,11 @@ pub(crate) struct AppearanceEditor {
 }
 
 impl AppearanceEditor {
+    #[cfg(test)]
+    pub(crate) fn mode_focus(&self, mode: ThemeMode) -> FocusHandle {
+        self.modes[mode as usize].clone()
+    }
+
     pub(crate) fn new(cx: &mut Context<AppModel>) -> Self {
         let look = profiles::active();
         Self {
@@ -445,7 +450,7 @@ fn segment(id: &'static str, label: &'static str, icon: Icon, chosen: bool) -> g
     } else {
         theme::text_muted()
     };
-    crate::widgets::ringed(div().id(id).debug_selector(move || id.into()), chosen)
+    crate::settings_modal::ringed(div().id(id).debug_selector(move || id.into()), chosen)
         .flex()
         .items_center()
         .gap(px(6.0))
