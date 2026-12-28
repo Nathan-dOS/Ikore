@@ -1,6 +1,7 @@
 //! The right panel of the Logs: the week and its filters, the run on screen, the block chosen
 //! and its agent (`R36`, `N207`).
 
+use crate::appearance::geometry::{Side, Surface as _};
 use std::collections::BTreeMap;
 
 use gpui::{
@@ -129,8 +130,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .h(px(38.0))
                 .pl(px(6.0))
                 .pr(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -149,8 +149,7 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> gpui::D
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -193,8 +192,7 @@ fn head(
         .px(px(14.0))
         .pt(px(12.0))
         .pb(px(10.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -291,6 +289,7 @@ fn entry(
         .px(px(6.0))
         .py(px(5.0))
         .rounded(px(7.0))
+        .row_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(theme::accent()))
@@ -377,6 +376,7 @@ fn logs_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
             .rounded_full()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .child("7 days")
             .into_any_element(),
@@ -520,8 +520,10 @@ fn streaming(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement>
             .child(
                 div()
                     .rounded(px(7.0))
+                    .card_corners()
                     .border_1()
                     .border_color(theme::border())
+                    .frame()
                     .bg(theme::bg())
                     .px(px(9.0))
                     .py(px(6.0))
@@ -588,6 +590,7 @@ fn filters(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .px(px(6.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
+                    .control_corners()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -903,8 +906,10 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(8.0))
+                    .card_corners()
                     .border_1()
                     .border_color(theme::border())
+                    .frame()
                     .bg(theme::surface_raised())
                     .text_size(px(12.5))
                     .text_color(theme::danger())
@@ -1071,7 +1076,7 @@ fn block_tab(
                 .px(px(7.0))
                 .rounded_full()
                 .bg(theme::surface_raised())
-                .text_color(level_ink(block.level))
+                .text_color(theme::words(level_ink(block.level)))
                 .child(block.level.words())
                 .into_any_element(),
         );
@@ -1133,8 +1138,7 @@ fn block_tab(
             .px(px(14.0))
             .flex()
             .gap(px(2.0))
-            .border_b_1()
-            .border_color(theme::border())
+            .divider(Side::Bottom)
             .children(tabs)
             .into_any_element(),
     );
@@ -1275,8 +1279,10 @@ fn block_tab(
 fn raw_box(text: String) -> AnyElement {
     div()
         .rounded(px(7.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::bg())
         .px(px(10.0))
         .py(px(8.0))
@@ -1456,8 +1462,10 @@ pub(crate) fn full_output(
                 .flex_1()
                 .min_h_0()
                 .rounded(px(7.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::bg())
                 .py(px(4.0))
                 .font_family(theme::code_font())

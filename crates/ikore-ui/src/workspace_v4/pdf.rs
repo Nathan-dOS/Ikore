@@ -1,6 +1,7 @@
 //! PDF read in the app, page after page, drawn by the renderer of Windows (`ikore-media`). Only
 //! the pages near the one in sight are kept as pictures.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -270,8 +271,7 @@ pub(crate) fn pages(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .flex_1()

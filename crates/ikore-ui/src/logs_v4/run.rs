@@ -1,6 +1,7 @@
 //! A run (`R33`, `R37`–`R44`): who it was and its other runs, the replay, the tape of five tracks
 //! and, in step with it, the blocks, with the minimap beside them.
 
+use crate::appearance::geometry::{Side, Surface as _};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -80,7 +81,7 @@ pub(crate) fn status_chip(status: LogRunStatus) -> AnyElement {
         .flex()
         .items_center()
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(status_words(status))
         .into_any_element()
 }
@@ -286,6 +287,7 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .rounded_full()
                 .border_1()
                 .border_color(theme::border_strong())
+                .control_edge(None)
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -352,6 +354,7 @@ fn strip(model: &AppModel, run: &data::Run, cx: &mut Context<AppModel>) -> AnyEl
                 .flex_shrink_0()
                 .p(px(1.0))
                 .rounded(px(5.0))
+                .control_corners()
                 .border_2()
                 .border_color(if mine {
                     theme::accent().into()
@@ -420,13 +423,39 @@ fn choice(id: SharedString, words: &'static str, on: bool) -> gpui::Stateful<gpu
         on,
     )
     .h(px(24.0))
-    .px(px(10.0))
-    .py_0()
     .flex()
     .items_center()
     .gap(px(5.0))
     .text_size(px(12.0))
     .child(words)
+}
+
+pub(crate) fn play_button_frame(playing: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("logs-play")
+        .debug_selector(|| "logs-play".into())
+        .flex_shrink_0()
+        .size(px(28.0))
+        .rounded(px(7.0))
+        .control_corners()
+        .border_1()
+        .border_color(theme::border_strong())
+        .control_space(0., 0., theme::accent())
+        .bg(theme::surface_raised())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .tab_index(0)
+        .hover(|s| s.bg(theme::surface_hover()))
+        .when(crate::appearance::profiles::active().is_v4(), |s| {
+            s.focus_visible(|s| s.border_color(theme::accent()))
+        })
+        .tooltip(text_tooltip(if playing {
+            "Pause"
+        } else {
+            "Play the run back"
+        }))
 }
 
 fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
@@ -457,27 +486,7 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         ),
     };
     let playing = state.playing.is_some();
-    let play = div()
-        .id("logs-play")
-        .debug_selector(|| "logs-play".into())
-        .flex_shrink_0()
-        .size(px(28.0))
-        .rounded(px(7.0))
-        .border_1()
-        .border_color(theme::border_strong())
-        .bg(theme::surface_raised())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .tab_index(0)
-        .hover(|s| s.bg(theme::surface_hover()))
-        .focus_visible(|s| s.border_color(theme::accent()))
-        .tooltip(text_tooltip(if playing {
-            "Pause"
-        } else {
-            "Play the run back"
-        }))
+    let play = play_button_frame(playing)
         .on_click(cx.listener(|model, _, _, cx| model.play_log(cx)))
         .child(icon(
             if playing { Icon::Pause } else { Icon::Play },
@@ -550,8 +559,6 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 state.surface == Surface::Blocks,
             )
             .h(px(24.0))
-            .px(px(10.0))
-            .py_0()
             .flex()
             .items_center()
             .gap(px(5.0))
@@ -570,8 +577,6 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 state.surface == Surface::Terminal,
             )
             .h(px(24.0))
-            .px(px(10.0))
-            .py_0()
             .flex()
             .items_center()
             .gap(px(5.0))
@@ -720,8 +725,10 @@ fn tape_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .mx(px(12.0))
         .h(px(tape::HEIGHT))
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .overflow_hidden()
         .cursor_crosshair()
@@ -891,7 +898,7 @@ pub(crate) fn line_ink(tone: Tone) -> Rgba {
         Tone::Muted => theme::text_subtle(),
         Tone::Good => theme::success(),
         Tone::Bad => theme::danger(),
-        Tone::Warn => theme::warning(),
+        Tone::Warn => theme::words(theme::warning()),
         Tone::Prompt => theme::accent(),
         Tone::Added => theme::text(),
         Tone::Removed => theme::text(),
@@ -902,8 +909,10 @@ pub(crate) fn line_ink(tone: Tone) -> Rgba {
 pub(crate) fn code_box(lines: &[Line], numbered: bool) -> gpui::Div {
     div()
         .rounded(px(7.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::bg())
         .py(px(6.0))
         .font_family(theme::code_font())
@@ -917,10 +926,16 @@ pub(crate) fn code_box(lines: &[Line], numbered: bool) -> gpui::Div {
                 .px(px(10.0))
                 .flex()
                 .when(line.tone == Tone::Added, |row| {
-                    row.bg(theme::mix(theme::success(), theme::bg(), 0.14))
+                    row.bg(theme::diff_ground(
+                        theme::success(),
+                        theme::mix(theme::success(), theme::bg(), 0.14),
+                    ))
                 })
                 .when(line.tone == Tone::Removed, |row| {
-                    row.bg(theme::mix(theme::danger(), theme::bg(), 0.14))
+                    row.bg(theme::diff_ground(
+                        theme::danger(),
+                        theme::mix(theme::danger(), theme::bg(), 0.14),
+                    ))
                 })
                 .when(gap, |row| row.bg(theme::surface_raised()).italic())
                 .when(numbered, |row| {
@@ -949,14 +964,7 @@ pub(crate) fn code_box(lines: &[Line], numbered: bool) -> gpui::Div {
         }))
 }
 
-/// A button of a block body, with its icon.
-pub(crate) fn body_button(
-    id: String,
-    glyph: Icon,
-    words: String,
-    cx: &mut Context<AppModel>,
-    act: impl Fn(&mut AppModel, &mut Window, &mut Context<AppModel>) + 'static,
-) -> AnyElement {
+pub(crate) fn body_button_frame(id: String) -> gpui::Stateful<gpui::Div> {
     let selector = id.clone();
     button_frame(
         div()
@@ -967,18 +975,29 @@ pub(crate) fn body_button(
         true,
     )
     .h(px(24.0))
-    .px(px(8.0))
-    .py_0()
+    .button_space(8., 0.)
     .gap(px(6.0))
     .rounded(px(theme::RADIUS_BTN))
+    .control_corners()
     .text_size(px(12.0))
-    .on_click(cx.listener(move |model, _, window, cx| {
-        cx.stop_propagation();
-        act(model, window, cx);
-    }))
-    .child(icon(glyph, px(12.0), theme::text_muted()))
-    .child(words)
-    .into_any_element()
+}
+
+/// A button of a block body, with its icon.
+pub(crate) fn body_button(
+    id: String,
+    glyph: Icon,
+    words: String,
+    cx: &mut Context<AppModel>,
+    act: impl Fn(&mut AppModel, &mut Window, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    body_button_frame(id)
+        .on_click(cx.listener(move |model, _, window, cx| {
+            cx.stop_propagation();
+            act(model, window, cx);
+        }))
+        .child(icon(glyph, px(12.0), theme::text_muted()))
+        .child(words)
+        .into_any_element()
 }
 
 fn actions(buttons: Vec<AnyElement>) -> gpui::Div {
@@ -1066,8 +1085,10 @@ pub(crate) fn body(block: &Block, place: &str, cx: &mut Context<AppModel>) -> An
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(8.0))
+                        .card_corners()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .bg(theme::surface_raised())
                         .flex()
                         .flex_col()
@@ -1219,6 +1240,7 @@ fn header(
         .when(message, |head| head.items_start())
         .gap(px(8.0))
         .rounded(px(8.0))
+        .row_corners()
         .cursor_pointer()
         .tab_index(0)
         .hover(|s| s.bg(theme::surface_hover()))
@@ -1413,6 +1435,7 @@ fn block(
     let card = div()
         .w_full()
         .rounded(px(8.0))
+        .card_corners()
         .border_1()
         .border_color(if message && !selected && !hovered {
             gpui::transparent_black()
@@ -1423,10 +1446,24 @@ fn block(
         .when(!message, |card| card.bg(ground))
         .relative()
         .children(mark.map(|(color, width)| {
-            ring(color, width, 1.0, 8.0).debug_selector(move || format!("logs-block-ring:{key}"))
+            ring(
+                color,
+                width,
+                1.0,
+                crate::appearance::geometry::card_radius(8.0),
+            )
+            .debug_selector(move || format!("logs-block-ring:{key}"))
         }))
-        .when(future, |card| card.opacity(0.32))
-        .when(dimmed && !future, |card| card.opacity(0.4))
+        .when(future || dimmed, |card| {
+            if crate::appearance::profiles::active().is_v4() {
+                card.opacity(if future { 0.32 } else { 0.4 })
+            } else {
+                card.bg(theme::bg())
+                    .border_color(theme::border())
+                    .when(future, |card| card.border_dashed())
+            }
+        })
+        .frame()
         .child(head)
         .children(inner);
     let t = arrive.unwrap_or(1.0);
@@ -1541,8 +1578,10 @@ fn stuck_header(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEleme
             .left(px(LEFT))
             .right(px(MINIMAP_ROOM))
             .rounded(px(8.0))
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface())
             .shadow(theme::card_shadow())
             .occlude()
@@ -1657,8 +1696,7 @@ fn run_body(model: &mut AppModel, narrow: bool, cx: &mut Context<AppModel>) -> A
     }
     if state.surface == Surface::Terminal {
         return holder
-            .border_t_1()
-            .border_color(theme::border())
+            .divider(Side::Top)
             .child(super::term::view(model, cx))
             .into_any_element();
     }

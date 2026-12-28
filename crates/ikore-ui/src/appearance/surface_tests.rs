@@ -45,7 +45,7 @@ fn the_shell_uses_the_control_and_sheet_corners_of_each_look() {
 
 // Same sRGB calculation as the design check, applied to the ink supplied to
 // widgets after role resolution. No rounding at the acceptance boundary.
-fn contrast(a: gpui::Rgba, b: gpui::Rgba) -> f64 {
+pub(crate) fn contrast(a: gpui::Rgba, b: gpui::Rgba) -> f64 {
     let light = |c: gpui::Rgba| {
         let [r, g, b] = [c.r, c.g, c.b].map(|v| {
             let v = f64::from(v);
@@ -374,4 +374,249 @@ fn appearance_stepper_and_declined_surfaces_keep_readable_contrast() {
     );
     let v4_declined = style(crate::forge_v4::view::declined_surface());
     assert_eq!(v4_declined.opacity, Some(0.62));
+}
+
+#[test]
+fn appearance_technical_controls_keep_their_boxes_and_log_text_uses_word_ink() {
+    use crate::logs_v4::{data::Tone, run};
+    use crate::workspace_v4::view_bars;
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+            let p = look.palette();
+            let button = style(view_bars::action("test", None, "Edit", false));
+            assert_eq!(
+                button.corner_radii.top_left,
+                px(profile.shape.control_radius).into(),
+                "{}",
+                profile.id()
+            );
+            assert_eq!(button.size.height, px(24.).into());
+            let track = style(view_bars::choices("test-group"));
+            assert_eq!(track.border_widths.left, px(1.).into());
+            let min = if profile.id() == "high-contrast" {
+                7.
+            } else {
+                4.5
+            };
+            assert_eq!(run::line_ink(Tone::Warn), gpui::rgb(p.warning.word));
+            for tone in [
+                Tone::Bad,
+                Tone::Warn,
+                Tone::Good,
+                Tone::Muted,
+                Tone::Prompt,
+                Tone::Plain,
+            ] {
+                for ground in [p.surface, p.raised, p.bg] {
+                    assert!(
+                        contrast(run::line_ink(tone), gpui::rgb(ground)) >= min,
+                        "{} {mode:?} {tone:?}",
+                        profile.id()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn appearance_lote3_review_pill_ink_and_selected_link_contrast() {
+    use crate::theme;
+    use crate::workspace_v4::pick;
+    use gpui::{HighlightStyle, Rgba};
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        let floor = if profile.id() == "high-contrast" {
+            7.0
+        } else {
+            4.5
+        };
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+
+            // Finding 8: `pill_ink` and `pill_ground` must keep >= 4.5 / >= 7.0 across all tones,
+            // including `gray` and High Contrast `needs`.
+            for tone in [
+                theme::gray(),
+                theme::needs(),
+                theme::amber(),
+                theme::warning(),
+                theme::success(),
+                theme::running(),
+                theme::purple(),
+                theme::danger(),
+            ] {
+                let ink = theme::pill_ink(tone);
+                let ground = theme::pill_ground(tone, theme::mix(tone, theme::surface(), 0.16));
+                let ratio = contrast(ink, ground);
+                assert!(
+                    ratio >= floor,
+                    "{}: pill {ink:?} on {ground:?} gave {ratio:.4} < {floor}",
+                    look.label()
+                );
+            }
+
+            // Finding 14: selected Markdown link over `code_selection` must keep >= 4.5 / >= 7.0.
+            let sel = theme::code_selection(theme::mix(theme::accent(), theme::surface(), 0.34));
+            let dressed = pick::dressed(
+                vec![(
+                    0..4,
+                    HighlightStyle {
+                        color: Some(theme::accent().into()),
+                        ..Default::default()
+                    },
+                )],
+                &[(0..4, sel)],
+            );
+            let link_ink: Rgba = dressed[0].1.color.expect("selected link keeps ink").into();
+            let link_bg: Rgba = dressed[0]
+                .1
+                .background_color
+                .expect("selected link keeps selection bg")
+                .into();
+            let link_ratio = contrast(link_ink, link_bg);
+            assert!(
+                link_ratio >= floor,
+                "{}: selected Markdown link gave {link_ratio:.4} < {floor}",
+                look.label()
+            );
+        }
+    }
+}
+
+#[test]
+fn appearance_lote3_review_technical_contrast_and_controls() {
+    use crate::agent_console::projection::OutputStream;
+    use crate::agent_console::view as console_view;
+    use crate::logs_v4::{explore, run};
+    use crate::review_view;
+    use crate::theme;
+    use crate::workspace_v4::{search, view as ws_view, view_bars};
+    use gpui::BorderStyle;
+
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        let floor = if profile.id() == "high-contrast" {
+            7.0
+        } else {
+            4.5
+        };
+        let outline = profile.shape.outline;
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+
+            // Finding 1: agent console stdout warning lines must use word ink.
+            for line in ["warning: unused import", "! retry pending"] {
+                let ink = console_view::output_line_ink(OutputStream::Stdout, line);
+                for ground in [theme::canvas(), theme::surface(), theme::surface_hover()] {
+                    let ratio = contrast(ink, ground);
+                    assert!(
+                        ratio >= floor,
+                        "{}: stdout warning {line:?} gave {ratio:.4} < {floor}",
+                        look.label()
+                    );
+                }
+            }
+
+            // Finding 2: workspace notice strips (stale/aside/truncated/branch) must pass contrast.
+            for tone in [
+                theme::amber(),
+                theme::needs(),
+                theme::warning(),
+                theme::purple(),
+                theme::success(),
+                theme::danger(),
+            ] {
+                let bg = view_bars::notice_ground(tone);
+                for ink in [
+                    view_bars::notice_strong_ink(tone),
+                    theme::text(),
+                    theme::text_muted(),
+                    theme::text_subtle(),
+                ] {
+                    let ratio = contrast(ink, bg);
+                    assert!(
+                        ratio >= floor,
+                        "{}: notice strip {ink:?} on {bg:?} gave {ratio:.4} < {floor}",
+                        look.label()
+                    );
+                }
+            }
+
+            // Finding 3: modified file name and `"M"` badge keep contrast on surface/hover/selection.
+            let mod_name = ws_view::tree_file_name_ink(Some(theme::warning()), false);
+            let mod_badge = ws_view::tree_change_ink(Some(theme::warning()));
+            for ground in [
+                theme::surface(),
+                theme::surface_hover(),
+                theme::accent_soft(),
+            ] {
+                assert!(
+                    contrast(mod_name, ground) >= floor,
+                    "{}: modified file name contrast too low",
+                    look.label()
+                );
+                assert!(
+                    contrast(mod_badge, ground) >= floor,
+                    "{}: M badge contrast too low",
+                    look.label()
+                );
+            }
+
+            // Finding 11: selected search hit row ground keeps subtle detail and accent match readable.
+            let hit_bg = search::selected_hit_ground();
+            for ink in [theme::text(), theme::text_subtle(), theme::accent()] {
+                let ratio = contrast(ink, hit_bg);
+                assert!(
+                    ratio >= floor,
+                    "{}: search hit {ink:?} on {hit_bg:?} gave {ratio:.4} < {floor}",
+                    look.label()
+                );
+            }
+
+            // Findings 6 & 12: Logs play/body buttons and Review HITL buttons follow profile outline.
+            let play = style(run::play_button_frame(false));
+            assert_eq!(
+                play.border_widths.left,
+                px(outline).into(),
+                "{}",
+                look.label()
+            );
+            let body_btn = style(run::body_button_frame("test-body-btn".into()));
+            assert_eq!(
+                body_btn.border_widths.left,
+                px(outline).into(),
+                "{}",
+                look.label()
+            );
+            for variant in [
+                ButtonVariant::Primary,
+                ButtonVariant::Secondary,
+                ButtonVariant::Danger,
+            ] {
+                let hitl = style(review_view::hitl_button_frame("test-hitl", variant, true));
+                assert_eq!(
+                    hitl.border_widths.left,
+                    px(outline).into(),
+                    "{}",
+                    look.label()
+                );
+                assert_eq!(
+                    hitl.corner_radii.top_left,
+                    px(profile.shape.control_radius).into(),
+                    "{}",
+                    look.label()
+                );
+            }
+
+            // Finding 7a: variable slot chip preserves dashed border style before control_edge.
+            let chip = style(explore::slot_chip(true));
+            assert_eq!(chip.border_style, BorderStyle::Dashed, "{}", look.label());
+        }
+    }
 }

@@ -1,6 +1,7 @@
 //! What is not text and is still read here: the sheets of a workbook, the tables of a database,
 //! the letters of a font and, for the rest, the bytes.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -115,8 +116,7 @@ pub(crate) fn database(
                             .flex_shrink_0()
                             .px(px(12.0))
                             .py(px(6.0))
-                            .border_b_1()
-                            .border_color(theme::border())
+                            .divider(Side::Bottom)
                             .text_size(px(12.0))
                             .text_color(theme::text_muted())
                             .child(
@@ -185,8 +185,7 @@ pub(crate) fn sheets(
                     .items_center()
                     .gap(px(4.0))
                     .overflow_x_scroll()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .children(choices),
             )
         })
@@ -429,8 +428,7 @@ pub(crate) fn bytes(
                 .px(px(18.0))
                 .flex()
                 .items_center()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .text_size(px(12.0))
                 .text_color(theme::text_subtle())
                 .child(SharedString::from(format!("{} · {read}", doc.kind.label()))),

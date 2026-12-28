@@ -1,6 +1,7 @@
 //! The readers of the other types: APIs and schemas, the app's drawings, environment values,
 //! notebooks, pages, pictures, archives and the cards of what the app does not open.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::sync::Arc;
 
 use gpui::{
@@ -104,8 +105,7 @@ fn subtitle(text: impl Into<String>) -> AnyElement {
         .pt(px(16.0))
         .pb(px(6.0))
         .mb(px(4.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .text_size(px(19.0))
         .line_height(px(25.0))
         .font_weight(theme::strong())
@@ -267,7 +267,11 @@ pub(crate) fn openapi(
                     .items_center()
                     .justify_center()
                     .rounded(px(5.0))
-                    .bg(theme::mix(ink, theme::surface(), 0.16))
+                    .control_corners()
+                    .bg(theme::pill_ground(
+                        ink,
+                        theme::mix(ink, theme::surface(), 0.16),
+                    ))
                     .font_family(theme::code_font())
                     .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
@@ -311,8 +315,10 @@ pub(crate) fn openapi(
             div()
                 .mb(px(4.0))
                 .rounded(px(9.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface())
                 .overflow_hidden()
                 .child(row)
@@ -334,7 +340,7 @@ fn with_parts(path: &str) -> StyledText {
         };
         let end = start + end + 1;
         let style = HighlightStyle {
-            color: Some(theme::purple().into()),
+            color: Some(theme::words(theme::purple()).into()),
             ..Default::default()
         };
         parts.push((start..end, style));
@@ -414,14 +420,16 @@ fn operation(operation: &Value) -> AnyElement {
                         .items_center()
                         .gap(px(6.0))
                         .rounded(px(12.0))
+                        .control_corners()
                         .border_1()
                         .border_color(theme::border_strong())
+                        .control_edge(None)
                         .text_size(px(12.0))
                         .child(
                             div()
                                 .font_family(theme::code_font())
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(ink)
+                                .text_color(theme::words(ink))
                                 .child(status.clone()),
                         )
                         .child(what.to_owned())
@@ -432,8 +440,7 @@ fn operation(operation: &Value) -> AnyElement {
     div()
         .px(px(14.0))
         .pb(px(12.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .flex_col()
         .children(lines)
@@ -464,8 +471,7 @@ fn property_line(name: &str, kind: &str, what: &str, needed: bool, depth: usize)
         .flex()
         .items_center()
         .gap(px(10.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .text_size(px(12.5))
         .child(
             div()
@@ -482,7 +488,7 @@ fn property_line(name: &str, kind: &str, what: &str, needed: bool, depth: usize)
                 .flex_shrink_0()
                 .truncate()
                 .font_family(theme::code_font())
-                .text_color(theme::amber())
+                .text_color(theme::words(theme::amber()))
                 .child(kind.to_owned()),
         )
         .child(
@@ -859,8 +865,10 @@ pub(crate) fn env(
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(8.0))
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .text_size(px(12.5))
             .text_color(theme::text_muted())
@@ -905,8 +913,7 @@ pub(crate) fn env(
                         .flex()
                         .items_center()
                         .gap(px(12.0))
-                        .border_b_1()
-                        .border_color(theme::border())
+                        .divider(Side::Bottom)
                         .font_family(theme::code_font())
                         .text_size(px(12.5))
                         .child(
@@ -980,7 +987,7 @@ fn cell_mark(side: &str, count: &str, ink: Rgba) -> Div {
         .font_family(theme::code_font())
         .text_size(px(11.5))
         .line_height(px(18.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(format!("{side} [{count}]:"))
 }
 
@@ -1134,8 +1141,7 @@ pub(crate) fn html(
         .gap(px(10.0))
         .px(px(14.0))
         .py(px(8.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(icon(Icon::CodeFile, px(16.0), theme::warning()))
         .child(
             div()
@@ -1296,8 +1302,7 @@ pub(crate) fn image(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .flex_1()
@@ -1545,6 +1550,7 @@ fn side_name(words: &'static str) -> Div {
         .flex()
         .items_center()
         .rounded(px(6.0))
+        .row_corners()
         .bg(gpui::black().opacity(0.62))
         .text_size(px(11.5))
         .text_color(gpui::white())
@@ -1554,7 +1560,7 @@ fn side_name(words: &'static str) -> Div {
 fn words_small(text: &str, ink: Rgba) -> Div {
     div()
         .text_size(px(11.5))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(text.to_owned())
 }
 
@@ -1587,8 +1593,7 @@ pub(crate) fn zip(
             .flex()
             .items_center()
             .gap(px(8.0))
-            .border_b_1()
-            .border_color(theme::border())
+            .divider(Side::Bottom)
             .cursor_pointer()
             .when(at == selected, |row| row.bg(theme::accent_soft()))
             .when(at != selected, |row| {
@@ -1670,8 +1675,7 @@ pub(crate) fn zip(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .child(div().font_weight(theme::strong()).child(format!(
                     "{} {}",
                     files,
@@ -1694,8 +1698,7 @@ pub(crate) fn zip(
                         .w(gpui::relative(0.46))
                         .h_full()
                         .overflow_y_scroll()
-                        .border_r_1()
-                        .border_color(theme::border())
+                        .divider(Side::Right)
                         .child(
                             div()
                                 .h(px(28.0))
@@ -1703,8 +1706,7 @@ pub(crate) fn zip(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .border_b_1()
-                                .border_color(theme::border())
+                                .divider(Side::Bottom)
                                 .bg(theme::surface())
                                 .text_size(px(12.0))
                                 .text_color(theme::text_muted())
@@ -1770,16 +1772,20 @@ pub(crate) fn card_because(
         .gap(px(20.0))
         .p(px(24.0))
         .rounded(px(12.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .child(
             div()
                 .size(px(76.0))
                 .flex_shrink_0()
                 .rounded(px(16.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border_strong())
+                .control_edge(None)
                 .bg(theme::surface_raised())
                 .flex()
                 .items_center()

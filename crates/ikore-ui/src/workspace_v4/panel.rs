@@ -1,6 +1,7 @@
 //! The side panel: the file, its structure, who read and wrote it, its commits and the Star
 //! chosen in it.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use ikore_core::workspace_reading::{Change, LineWriter};
 use ikore_editor::outline::SymbolKind;
@@ -97,8 +98,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .flex_shrink_0()
                 .h(px(38.0))
                 .px(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -174,7 +174,7 @@ fn changes_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
                             .font_family(theme::code_font())
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(11.0))
-                            .text_color(ink)
+                            .text_color(theme::words(ink))
                             .map(|mark| match how_much {
                                 Some((added, removed)) => mark
                                     .flex()
@@ -215,6 +215,7 @@ fn row(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
         .items_start()
         .gap(px(8.0))
         .rounded(px(6.0))
+        .row_corners()
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|row| row.bg(theme::surface_hover()))
@@ -251,7 +252,7 @@ fn writer(state: &WorkspaceV4, name: &str, what: &str) -> Div {
             div()
                 .flex_shrink_0()
                 .font_weight(theme::strong())
-                .text_color(state.agent_ink(name))
+                .text_color(state.agent_words(name))
                 .child(name.to_owned()),
         )
         .child(div().min_w_0().truncate().child(what.to_owned()))
@@ -274,8 +275,7 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div {
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -355,9 +355,10 @@ fn file_tab(
             .rounded_full()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .text_size(px(11.5))
-            .text_color(ink)
+            .text_color(theme::words(ink))
             .child(text)
     };
     let (glyph, ink) = file_icon(&key);
@@ -369,8 +370,7 @@ fn file_tab(
         .px(px(14.0))
         .pt(px(12.0))
         .pb(px(10.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -420,7 +420,7 @@ fn file_tab(
     if let Some(holder) = holder {
         chips = chips.child(chip(
             format!("{} holds it", holder.agent),
-            state.agent_ink(&holder.agent),
+            state.agent_words(&holder.agent),
         ));
     }
     head = head.child(chips).child(
@@ -496,7 +496,7 @@ fn file_tab(
                 div()
                     .flex()
                     .gap(px(6.0))
-                    .child(div().text_color(theme::warning()).child(what))
+                    .child(div().text_color(theme::words(theme::warning())).child(what))
                     .children(state.heads.get(&key.path).map(|head| {
                         let made_of = (
                             &key,
@@ -529,7 +529,7 @@ fn file_tab(
                 .flex_col()
                 .child(
                     div()
-                        .text_color(state.agent_ink(&holder.agent))
+                        .text_color(state.agent_words(&holder.agent))
                         .font_weight(theme::strong())
                         .child(holder.agent.clone()),
                 )
@@ -680,8 +680,10 @@ fn diff_box(id: &'static str, lines: &[ikore_editor::MiniLine]) -> impl IntoElem
         .overflow_scroll()
         .py(px(4.0))
         .rounded(px(8.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::bg())
         .font_family(theme::code_font())
         .text_size(px(12.0))
@@ -844,6 +846,7 @@ fn structure_tab(
                 .items_center()
                 .gap(px(7.0))
                 .rounded(px(6.0))
+                .control_corners()
                 .text_size(px(12.5))
                 .cursor_pointer()
                 .when(here == Some(at), |row| row.bg(theme::accent_soft()))
@@ -1126,7 +1129,7 @@ fn history_tab(
                         .children(commit.agents.iter().map(|agent| {
                             div()
                                 .font_weight(theme::strong())
-                                .text_color(state.agent_ink(agent))
+                                .text_color(state.agent_words(agent))
                                 .child(agent.clone())
                         }));
                 }
@@ -1218,8 +1221,7 @@ fn star_tab(
     let head = div()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -1234,14 +1236,17 @@ fn star_tab(
                         .font_family(theme::code_font())
                         .text_size(px(12.0))
                         .font_weight(theme::strong())
-                        .text_color(ink)
+                        .text_color(theme::words(ink))
                         .child(kind),
                 )
                 .child(
                     div()
                         .px(px(7.0))
                         .rounded_full()
-                        .bg(theme::mix(tone, theme::surface(), 0.16))
+                        .bg(theme::pill_ground(
+                            tone,
+                            theme::mix(tone, theme::surface(), 0.16),
+                        ))
                         .text_size(px(11.0))
                         .text_color(theme::pill_ink(tone))
                         .child(words_state),

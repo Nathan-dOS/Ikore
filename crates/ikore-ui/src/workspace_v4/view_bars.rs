@@ -1,6 +1,7 @@
 //! The lines around the reading: the path of the file with its actions, what there is to say
 //! about it, and the branch chip of the top line.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Rgba, SharedString, anchored,
     deferred, div, prelude::*, px,
@@ -33,6 +34,7 @@ pub(crate) fn action(
         .items_center()
         .gap(px(5.0))
         .rounded(px(6.0))
+        .control_corners()
         .text_size(px(12.0))
         .cursor_pointer()
         .text_color(if on {
@@ -74,6 +76,7 @@ pub(crate) fn primary(
         .items_center()
         .gap(px(5.0))
         .rounded(px(6.0))
+        .control_corners()
         .bg(theme::accent())
         .text_size(px(12.0))
         .font_weight(theme::strong())
@@ -95,8 +98,10 @@ pub(crate) fn choices(id: &'static str) -> gpui::Stateful<Div> {
         .gap(px(1.0))
         .p(px(2.0))
         .rounded(px(8.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
 }
 
@@ -116,13 +121,26 @@ pub(crate) fn choice(
         .flex()
         .items_center()
         .rounded(px(6.0))
+        .control_corners()
         .text_size(px(12.0))
         .cursor_pointer()
         .map(|side| {
             if chosen {
                 side.bg(theme::surface())
                     .text_color(theme::text())
-                    .child(crate::widgets::ring(theme::border_strong(), 1.0, 0.0, 6.0))
+                    .child(crate::widgets::ring(
+                        theme::border_strong(),
+                        crate::appearance::profiles::active().profile.shape.outline,
+                        0.0,
+                        if crate::appearance::profiles::active().is_v4() {
+                            6.
+                        } else {
+                            crate::appearance::profiles::active()
+                                .profile
+                                .shape
+                                .control_radius
+                        },
+                    ))
             } else {
                 side.text_color(theme::text_muted())
                     .hover(|side| side.text_color(theme::text()))
@@ -206,6 +224,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
             .rounded_full()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .flex()
             .items_center()
             .gap(px(3.0))
@@ -250,6 +269,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                         .rounded_full()
                         .border_1()
                         .border_color(theme::border_strong())
+                        .control_edge(None)
                         .text_size(px(11.0))
                         .child(super::view::root_label(key.root)),
                 )
@@ -280,6 +300,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                     .gap(px(4.0))
                     .px(px(5.0))
                     .rounded(px(5.0))
+                    .control_corners()
                     .text_color(theme::text())
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::surface_hover()))
@@ -379,6 +400,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
                 .items_center()
                 .justify_center()
                 .rounded(px(6.0))
+                .control_corners()
                 .cursor_pointer()
                 .hover(|b| b.bg(theme::surface_hover()))
                 .tooltip(text_tooltip("Copy the path"))
@@ -397,8 +419,7 @@ pub(crate) fn path_bar(model: &AppModel, key: &FileKey, cx: &mut Context<AppMode
         .flex()
         .items_center()
         .gap(px(8.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(left)
         .child(right);
     if state.symbol_menu
@@ -609,7 +630,7 @@ pub(crate) fn banners(
             glyph,
             words: words(
                 agent.clone(),
-                ink,
+                state.agent_words(&agent),
                 format!(
                     "{} this file · {} · since {since}",
                     if writing { "writes" } else { "wrote" },
@@ -640,7 +661,7 @@ pub(crate) fn banners(
             glyph: icon(Icon::Eye, px(14.0), ink).into_any_element(),
             words: words(
                 agent.clone(),
-                ink,
+                state.agent_words(agent),
                 format!("reads this file now · {execution}"),
                 Some("Reading does not hold the file: you can edit it.".into()),
             ),
@@ -683,7 +704,7 @@ pub(crate) fn banners(
             id: "branch",
             tone: theme::purple(),
             glyph: icon(Icon::GitBranch, px(14.0), theme::purple()).into_any_element(),
-            words: words(strong, theme::purple(), rest, small),
+            words: words(strong, notice_strong_ink(theme::purple()), rest, small),
             actions: vec![
                 action("ws-leave-branch", None, "Back to your branch", false)
                     .on_click(cx.listener(|model, _, _, cx| {
@@ -768,7 +789,7 @@ pub(crate) fn banners(
                         "{stale} stale {}",
                         if stale == 1 { "Star" } else { "Stars" }
                     ),
-                    theme::amber(),
+                    notice_strong_ink(theme::amber()),
                     "in this note",
                     None,
                 ),
@@ -788,7 +809,7 @@ pub(crate) fn banners(
                         aside.len(),
                         if aside.len() == 1 { "Star" } else { "Stars" }
                     ),
-                    theme::needs(),
+                    notice_strong_ink(theme::needs()),
                     "· needs you: the automatic repair gave up",
                     None,
                 ),
@@ -850,7 +871,7 @@ pub(crate) fn banners(
             glyph: icon(Icon::TriangleAlert, px(14.0), theme::warning()).into_any_element(),
             words: words(
                 "Large file",
-                theme::warning(),
+                notice_strong_ink(theme::warning()),
                 format!(
                     "· only the first {} of {} are shown",
                     files::size_words(doc.bytes.len() as u64),
@@ -880,6 +901,14 @@ pub(crate) fn banners(
     notices.into_iter().map(notice_strip).collect()
 }
 
+pub(crate) fn notice_strong_ink(tone: gpui::Rgba) -> gpui::Rgba {
+    theme::words(tone)
+}
+
+pub(crate) fn notice_ground(tone: gpui::Rgba) -> gpui::Rgba {
+    theme::mix(tone, theme::surface(), 0.07)
+}
+
 /// A notice is a strip with a bar in the colour of what it says, not a box.
 fn notice_strip(notice: Notice) -> AnyElement {
     let id = SharedString::from(format!("ws-notice:{}", notice.id));
@@ -894,9 +923,8 @@ fn notice_strip(notice: Notice) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(10.0))
-        .border_b_1()
-        .border_color(theme::border())
-        .bg(theme::mix(notice.tone, theme::surface(), 0.07))
+        .divider(Side::Bottom)
+        .bg(notice_ground(notice.tone))
         .child(
             div()
                 .absolute()
@@ -944,6 +972,7 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
         .px(px(6.0))
         .py(px(2.0))
         .rounded_md()
+        .control_corners()
         .when(other, |b| {
             b.bg(theme::accent_soft()).text_color(theme::accent())
         })
@@ -1066,8 +1095,7 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
                 .h(px(32.0))
                 .flex()
                 .items_center()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .text_size(px(12.0))
                 .text_color(theme::text_muted())
                 .cursor_pointer()

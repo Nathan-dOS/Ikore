@@ -357,14 +357,6 @@ pub(crate) fn settings_btn(
 }
 
 /// A [`segment`] with a ring on the chosen one, so the choice reads in the light theme too.
-pub(crate) fn ringed(
-    element: gpui::Stateful<gpui::Div>,
-    chosen: bool,
-) -> gpui::Stateful<gpui::Div> {
-    ringed_in_rem(element, chosen, 16.0)
-}
-
-/// A [`segment`] with a ring on the chosen one, so the choice reads in the light theme too.
 /// `rem` is the enclosing rem scale (`15.0` inside Settings), so the 2 px focus ring subtracts
 /// from the exact pixel width of `px_3()`.
 pub(crate) fn ringed_in_rem(
@@ -373,6 +365,69 @@ pub(crate) fn ringed_in_rem(
     rem: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let element = segment_in_rem(element.tab_index(0), chosen, rem);
+    if !chosen {
+        return element;
+    }
+    element
+        .when(crate::appearance::profiles::active().is_v4(), |s| {
+            s.bg(theme::surface())
+        })
+        .relative()
+        .child(ring(
+            theme::border_strong(),
+            1.0,
+            0.0,
+            crate::appearance::profiles::active()
+                .profile
+                .shape
+                .control_radius,
+        ))
+}
+
+/// A compact [`ringed`] segment with explicit resting padding so the 2 px keyboard focus ring
+/// deducts from that exact padding and causes zero width shift.
+pub(crate) fn ringed_padded(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+    horizontal: f32,
+    vertical: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let focus_px = (horizontal - 2.0).max(0.0);
+    let focus_py = (vertical - 2.0).max(0.0);
+    let element = element
+        .tab_index(0)
+        .flex_shrink_0()
+        .px(px(horizontal))
+        .py(px(vertical))
+        .rounded_md()
+        .control_corners()
+        .text_sm()
+        .cursor_pointer()
+        .focus_visible(move |style| {
+            let style = style.bg(theme::accent_soft());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(focus_px))
+                    .py(px(focus_py))
+            }
+        });
+    let element = if chosen {
+        element
+            .bg(theme::surface_hover())
+            .text_color(theme::text())
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .when(!crate::appearance::profiles::active().is_v4(), |s| {
+                s.bg(theme::accent_soft()).font_weight(theme::strong())
+            })
+    } else {
+        element
+            .text_color(theme::text_muted())
+            .hover(|style| style.text_color(theme::text()).bg(theme::surface_raised()))
+    };
     if !chosen {
         return element;
     }

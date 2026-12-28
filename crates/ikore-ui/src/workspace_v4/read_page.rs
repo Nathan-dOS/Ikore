@@ -1,6 +1,7 @@
 //! Pages: Markdown, Wiki and the notes of the Observatory, read as written for people. The
 //! blocks of a page form a virtual list; a ```` ```mermaid ```` fence is painted by the app.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -162,7 +163,7 @@ fn properties(fields: &[(String, String)]) -> AnyElement {
                 .rounded_full()
                 .bg(ground)
                 .text_size(px(11.5))
-                .text_color(ink)
+                .text_color(theme::words(ink))
                 .child(words)
         };
         match listed {
@@ -203,8 +204,10 @@ fn properties(fields: &[(String, String)]) -> AnyElement {
         .px(px(12.0))
         .py(px(9.0))
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .flex()
         .flex_col()
@@ -296,9 +299,7 @@ pub(crate) fn block(
                 } else {
                     theme::text()
                 })
-                .when(*level == 2, |h| {
-                    h.border_b_1().border_color(theme::border()).mb(px(10.0))
-                })
+                .when(*level == 2, |h| h.divider(Side::Bottom).mb(px(10.0)))
                 .child(rich_text(id("h"), text, key, row, cx))
                 .into_any_element()
         }
@@ -338,6 +339,7 @@ pub(crate) fn block(
                 .mb(px(14.0))
                 .relative()
                 .rounded(px(8.0))
+                .card_corners()
                 .bg(theme::mix(tone, theme::surface(), 0.08))
                 .pl(px(15.0))
                 .pr(px(14.0))
@@ -360,7 +362,7 @@ pub(crate) fn block(
                         .gap(px(6.0))
                         .text_size(px(12.5))
                         .font_weight(theme::strong())
-                        .text_color(tone)
+                        .text_color(theme::words(tone))
                         .child(icon(glyph, px(13.0), tone))
                         .child(if title.is_empty() {
                             name.to_owned()
@@ -573,8 +575,7 @@ fn table(
         lines.push(
             div()
                 .flex()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .when(row_at == 0, |r| {
                     r.bg(theme::surface_raised()).font_weight(theme::strong())
                 })
@@ -583,8 +584,7 @@ fn table(
     }
     div()
         .mb(px(12.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .text_size(px(13.0))
         .line_height(px(20.0))
         .flex()
@@ -688,8 +688,10 @@ pub(crate) fn code_box(
             div()
                 .id(id.clone())
                 .rounded(px(9.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface())
                 .px(px(14.0))
                 .py(px(10.0))
@@ -714,6 +716,7 @@ pub(crate) fn code_box(
                 .top(px(5.0))
                 .right(px(5.0))
                 .rounded(px(6.0))
+                .control_corners()
                 .bg(theme::surface())
                 // Not over a drag of what is under it; it does not cover it either, which would
                 // end the hover that shows it.
@@ -757,6 +760,7 @@ fn badges(path: &str, items: &[(String, String)]) -> AnyElement {
                 .rounded_full()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .text_size(px(11.5))
                 .text_color(theme::text_muted())
                 .child(icon(Icon::Cloud, px(11.0), theme::text_subtle()))
@@ -810,8 +814,10 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
                 .relative()
                 .mb(px(12.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .overflow_hidden()
                 // The picture keeps its shape and shrinks with the column.
                 .w(px(width))
@@ -843,8 +849,10 @@ fn image(page: &Page<'_>, alt: &str, source: &str, cx: &mut Context<AppModel>) -
                 .mb(px(12.0))
                 .h(px(120.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1190,8 +1198,10 @@ fn diagram_view(
         .p(px(8.0))
         .h(px(content.1 * scale + 18.0))
         .rounded(px(8.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface())
         .on_click(cx.listener(move |model, event: &gpui::ClickEvent, _, cx| {
             if event.click_count() > 1 {
@@ -1215,8 +1225,10 @@ fn diagram_view(
                 .flex()
                 .items_center()
                 .rounded(px(7.0))
+                .control_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface())
                 // Not over a drag of what is under it; it does not cover it either, which would
                 // end the hover that shows it.
@@ -1304,6 +1316,7 @@ fn editing_by(
                         .items_center()
                         .justify_center()
                         .rounded(px(5.0))
+                        .row_corners()
                         .cursor_pointer()
                         .hover(|b| b.bg(theme::surface_hover()))
                         .tooltip(text_tooltip("Edit here"))
@@ -1408,6 +1421,7 @@ fn star_card(
                     .absolute()
                     .inset_0()
                     .rounded(px(8.0))
+                    .card_corners()
                     .bg(theme::success())
                     .with_animation(
                         SharedString::from(format!("ws-star-flash:{}", star.id)),
@@ -1427,7 +1441,7 @@ fn star_card(
                         .font_family(theme::code_font())
                         .text_size(px(12.0))
                         .font_weight(theme::strong())
-                        .text_color(ink)
+                        .text_color(theme::words(ink))
                         .child(star.kind.clone()),
                 )
                 .child(
@@ -1437,7 +1451,10 @@ fn star_card(
                         .flex()
                         .items_center()
                         .rounded_full()
-                        .bg(theme::mix(tone, theme::surface(), 0.16))
+                        .bg(theme::pill_ground(
+                            tone,
+                            theme::mix(tone, theme::surface(), 0.16),
+                        ))
                         .text_size(px(11.5))
                         .text_color(theme::pill_ink(tone))
                         .child(words_state),
@@ -1487,8 +1504,10 @@ fn star_card(
             .gap(px(5.0))
             .px(px(9.0))
             .rounded(px(7.0))
+            .card_corners()
             .border_1()
             .border_color(theme::border_strong())
+            .control_edge(Some(theme::accent()))
             .bg(theme::surface_raised())
             .font_family(theme::code_font())
             .text_size(px(12.0))
@@ -1540,6 +1559,7 @@ fn star_card(
             .rounded_full()
             .border_1()
             .border_color(theme::border_strong())
+            .control_edge(None)
             .text_size(px(12.0))
             .cursor_pointer()
             .hover(|c| c.bg(theme::surface_hover()))
@@ -1551,7 +1571,7 @@ fn star_card(
                 div()
                     .font_family(theme::code_font())
                     .text_size(px(11.5))
-                    .text_color(theme::purple())
+                    .text_color(theme::words(theme::purple()))
                     .child(kind.clone()),
             )
             .child(icon(Icon::ArrowRight, px(11.0), theme::text_subtle()))
@@ -1694,8 +1714,7 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
     }
     div()
         .pb(px(14.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -1751,8 +1770,10 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                         .items_center()
                         .gap(px(5.0))
                         .rounded(px(6.0))
+                        .control_corners()
                         .border_1()
                         .border_color(theme::border_strong())
+                        .control_edge(None)
                         .font_family(theme::code_font())
                         .text_size(px(11.5))
                         .text_color(theme::text_muted())
@@ -1775,7 +1796,10 @@ fn note_head(model: &AppModel, doc: &Arc<files::Doc>, cx: &mut Context<AppModel>
                             .flex()
                             .items_center()
                             .rounded_full()
-                            .bg(theme::mix(tone, theme::surface(), 0.16))
+                            .bg(theme::pill_ground(
+                                tone,
+                                theme::mix(tone, theme::surface(), 0.16),
+                            ))
                             .text_size(px(11.5))
                             .text_color(theme::pill_ink(tone))
                             .child(format!("{count} {words}"))
@@ -1835,6 +1859,7 @@ pub(crate) fn note(
                                     .px(px(14.0))
                                     .pt(px(10.0))
                                     .rounded(px(9.0))
+                                    .card_corners()
                                     .border_1()
                                     .border_color(theme::mix(ink, theme::border(), 0.22))
                                     .bg(theme::mix(ink, theme::surface(), 0.07))

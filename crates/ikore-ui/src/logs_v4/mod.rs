@@ -468,4 +468,9 @@ impl LogsV4 {
     }
 }
 
-pub(crate) use crate::widgets::ringed;
+pub(crate) fn ringed(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::ringed_padded(element, chosen, 10.0, 0.0)
+}

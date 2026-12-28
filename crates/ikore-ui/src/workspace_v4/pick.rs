@@ -2,6 +2,7 @@
 //! rows (a line, a block) made of pieces (a paragraph, a cell, a line of a code block), counted
 //! in the order they are drawn, so what is picked is copied whole even where it scrolled away.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -82,11 +83,20 @@ impl Marks {
             if (spot.row, spot.piece) != (row, piece) {
                 break;
             }
-            let part = if index == self.at { 0.62 } else { 0.28 };
-            out.push((
-                spot.at..(spot.at + long).min(length),
-                theme::mix(theme::amber(), theme::surface(), part),
-            ));
+            let current = index == self.at;
+            let look = crate::appearance::profiles::active();
+            let ground = if look.is_v4() {
+                theme::mix(
+                    theme::amber(),
+                    theme::surface(),
+                    if current { 0.62 } else { 0.28 },
+                )
+            } else if current {
+                gpui::rgb(look.palette().warning.word)
+            } else {
+                theme::warning_soft()
+            };
+            out.push((spot.at..(spot.at + long).min(length), ground));
         }
         if let Some((from, to)) = self.picked
             && (from.row, from.piece) <= (row, piece)
@@ -105,7 +115,7 @@ impl Marks {
             if begin < end {
                 out.push((
                     begin..end,
-                    theme::mix(theme::accent(), theme::surface(), 0.34),
+                    theme::code_selection(theme::mix(theme::accent(), theme::surface(), 0.34)),
                 ));
             }
         }
@@ -142,6 +152,26 @@ pub(crate) fn dressed(
             let mut out = style.map(|(_, style)| *style).unwrap_or_default();
             if let Some((_, ground)) = mark {
                 out.background_color = Some((*ground).into());
+                let look = crate::appearance::profiles::active();
+                if !look.is_v4() {
+                    if *ground == gpui::rgb(look.palette().picked) {
+                        if out.color == Some(theme::accent().into()) {
+                            out.color = Some(theme::accent_hover().into());
+                        }
+                    } else {
+                        // The current match reverses the approved warning ink
+                        // and its surface. Other hits use the soft warning pair.
+                        let ink = gpui::rgb(look.palette().warning.word);
+                        out.color = Some(
+                            if *ground == ink {
+                                theme::surface()
+                            } else {
+                                ink
+                            }
+                            .into(),
+                        );
+                    }
+                }
             }
             Some((part, out))
         })
@@ -426,18 +456,22 @@ impl AppModel {
             .filter(|picked| picked.key == doc.key && picked.from != picked.to)?;
         let (from, to) = picked.ends();
         let lines = self.ws_reads_lines(doc);
-        let rows = if lines {
-            doc.line_count()
-        } else {
-            doc.blocks.len()
-        };
-        let mut out = String::new();
-        for row in from.row..=to.row.min(rows.checked_sub(1)?) {
-            let parts = if lines {
-                vec![("\n", doc.line(row).to_owned())]
-            } else {
-                pieces(&doc.blocks[row])
+        if lines {
+            // Slice the original document once. A row does not store its line
+            // terminator, and joining rows would lose CRLF and blank lines.
+            let offset = |spot: Spot| {
+                if spot.piece == usize::MAX || spot.row >= doc.line_count() {
+                    return doc.text.len();
+                }
+                let line = doc.line(spot.row);
+                doc.starts[spot.row] + line.floor_char_boundary(spot.at.min(line.len()))
             };
+            let range = offset(from)..offset(to);
+            return (!range.is_empty()).then(|| doc.text[range].to_string());
+        }
+        let mut out = String::new();
+        for row in from.row..=to.row.min(doc.blocks.len().checked_sub(1)?) {
+            let parts = pieces(&doc.blocks[row]);
             for (piece, (part, text)) in parts.iter().enumerate() {
                 if (row, piece) < (from.row, from.piece) || (row, piece) > (to.row, to.piece) {
                     continue;
@@ -456,7 +490,7 @@ impl AppModel {
                 let (start, end) = (cut(&from, 0), cut(&to, text.len()));
                 if !out.is_empty() {
                     // A blank line between the blocks of a page, as they were written.
-                    out.push_str(if !lines && piece == 0 { "\n\n" } else { part });
+                    out.push_str(if piece == 0 { "\n\n" } else { part });
                 }
                 out.push_str(&text[start..end.max(start)]);
             }
@@ -730,8 +764,7 @@ pub(crate) fn seek_line(model: &AppModel, cx: &mut Context<AppModel>) -> Option<
             .flex()
             .items_center()
             .gap(px(6.0))
-            .border_b_1()
-            .border_color(theme::border())
+            .divider(Side::Bottom)
             .bg(theme::surface())
             .capture_key_down(
                 cx.listener(|model, event: &gpui::KeyDownEvent, window, cx| {
@@ -806,5 +839,68 @@ mod tests {
         assert_eq!(ground(&out[2].1), Some(blue.into()));
         assert_eq!(ground(&out[1].1), Some(amber.into()));
         assert!(out[1].1.color.is_some() && out[4].1.color.is_none());
+    }
+}
+
+#[cfg(test)]
+mod appearance_hits {
+    use super::*;
+    #[test]
+    fn appearance_found_and_selected_source_words_stay_legible() {
+        use crate::appearance::profiles::{self, Look, PROFILES};
+        use crate::theme::ThemeMode;
+        let _guard = theme::ThemeTestGuard::new();
+        use crate::appearance::surface_tests::contrast;
+        for profile in &PROFILES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let p = look.palette();
+                let at = |at| Spot {
+                    at,
+                    ..Spot::default()
+                };
+                let spans = Marks {
+                    found: Rc::new(vec![(at(0), 1), (at(1), 1)]),
+                    at: 0,
+                    picked: Some((at(2), at(3))),
+                }
+                .over(0, 0, 3);
+                assert_eq!(spans[2].1, gpui::rgb(p.picked));
+                assert_ne!(spans[0].1, spans[1].1);
+                for ink in [
+                    p.subtle,
+                    p.code.keyword,
+                    p.code.removed,
+                    p.code.attribute,
+                    p.code.text,
+                    p.code.number,
+                ] {
+                    let parts = dressed(
+                        vec![(
+                            0..3,
+                            HighlightStyle {
+                                color: Some(gpui::rgb(ink).into()),
+                                ..Default::default()
+                            },
+                        )],
+                        &spans,
+                    );
+                    assert_eq!(parts.len(), 3);
+                    for (_, part) in parts {
+                        let ratio = contrast(
+                            part.color.expect("word").into(),
+                            part.background_color.expect("mark").into(),
+                        );
+                        let floor = if profile.id() == "high-contrast" {
+                            7.
+                        } else {
+                            4.5
+                        };
+                        assert!(ratio >= floor, "{} {mode:?} {}", profile.id(), ratio);
+                    }
+                }
+            }
+        }
     }
 }
