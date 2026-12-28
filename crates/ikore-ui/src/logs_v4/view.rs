@@ -1,6 +1,7 @@
 //! The screen: the explorer or a run, the row that grows into its run, and the words that follow
 //! the pointer over the histogram and the tape.
 
+use crate::appearance::geometry::Surface;
 use std::time::Instant;
 
 use gpui::{AnyElement, Context, KeyDownEvent, Window, canvas, div, prelude::*, px};
@@ -94,6 +95,7 @@ fn zoom_card(model: &AppModel) -> Option<AnyElement> {
             .w(mix(from.1.width, to.1.width))
             .h(mix(from.1.height, to.1.height))
             .rounded(px(8.0))
+            .card_corners()
             .border_1()
             .border_color(theme::accent())
             .bg(theme::surface())
@@ -155,8 +157,10 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
             .top(px(top.max(6.0)))
             .w(px(TIP_WIDTH))
             .rounded(px(10.0))
+            .card_corners()
             .border_1()
             .border_color(theme::border_strong())
+            .control_edge(None)
             .bg(theme::surface())
             .shadow(theme::card_shadow())
             .px(px(11.0))

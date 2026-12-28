@@ -873,3 +873,35 @@ fn while_the_week_is_read_its_days_are_already_right(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn appearance_lote3_review_logs_segments_keep_exact_width_when_focused(cx: &mut TestAppContext) {
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+    let _motion = reduced();
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        profiles::set_active(Look {
+            profile,
+            mode: ThemeMode::Light,
+        });
+        let mut own = cx.clone();
+        let (model, visual) = open(&mut own, Shot::Run, 1440.0, 900.0);
+        let resting = visual
+            .debug_bounds("logs-surface-blocks")
+            .expect("blocks segment");
+        click(&model, visual, "logs-surface-terminal");
+        press(&model, visual, "shift-tab");
+        let focused = visual
+            .debug_bounds("logs-surface-blocks")
+            .expect("focused blocks segment");
+        assert_eq!(
+            focused.size.width,
+            resting.size.width,
+            "{}: Logs segment shifted width on keyboard focus ({:?} -> {:?})",
+            profile.id(),
+            resting.size.width,
+            focused.size.width
+        );
+    }
+}

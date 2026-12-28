@@ -2,6 +2,7 @@
 //! the run header, the blocks in a virtual list that follows the newest one,
 //! the `{n} new ↓` pill and the footer.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::rc::Rc;
 
 use gpui::{
@@ -194,6 +195,7 @@ pub(crate) fn follow_control(
         .px_2()
         .py_1()
         .rounded_md()
+        .control_corners()
         .text_xs()
         .text_color(if following {
             theme::success()
@@ -233,7 +235,11 @@ pub(crate) fn new_pill(
         .rounded_full()
         .bg(theme::accent())
         .text_xs()
-        .text_color(theme::surface())
+        .text_color(if crate::appearance::profiles::active().is_v4() {
+            theme::surface()
+        } else {
+            theme::on_accent()
+        })
         .cursor_pointer()
         .on_click(cx.listener(move |model, _, _, cx| resume(model, cx)))
         .child(format!("{unseen} new ↓"))
@@ -254,6 +260,7 @@ pub(crate) fn frame(id: String, selector: String, expanded: bool) -> gpui::State
             panel.h(crate::sizing::AGENT_CONSOLE_HEIGHT)
         })
         .rounded_md()
+        .card_corners()
         .bg(theme::canvas())
         .border_1()
         .border_color(theme::border())
@@ -479,8 +486,7 @@ pub(crate) fn console(
                     .debug_selector(move || selector.clone())
                     .px_2()
                     .py_1()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .text_xs()
                     .text_color(theme::text_muted())
                     .truncate()
@@ -588,8 +594,7 @@ fn run_header(
         .pl(px(12.0))
         .pr(px(6.0))
         .py(px(3.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .text_size(px(12.5));
     if fit == HeaderFit::Narrow {
         // No room beside the summary: `Live` stays on its line, the tools take
@@ -656,8 +661,7 @@ fn search_bar(
         .gap_2()
         .px_2()
         .py_1()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .flex_1()
@@ -749,6 +753,7 @@ fn render_row(
         .px_2()
         .py_1()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(if view.current_match || view.selected {
             gpui::Hsla::from(theme::accent())
@@ -802,7 +807,7 @@ fn group_row(
         .items_center()
         .gap_2()
         .text_xs()
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(crate::widgets::icon(
             if view.open {
                 Icon::ChevronDown
@@ -853,11 +858,7 @@ fn block_body(
                         .line_height(px(18.0))
                         .children(shown.lines().map(|line| {
                             div()
-                                .text_color(if *stream == OutputStream::Stderr {
-                                    theme::warning()
-                                } else {
-                                    crate::pipelines_v4::terminals_tab::line_ink(line)
-                                })
+                                .text_color(output_line_ink(*stream, line))
                                 .child(line.to_owned())
                         })),
                 )
@@ -881,7 +882,7 @@ fn block_body(
                 .items_start()
                 .gap_2()
                 .text_sm()
-                .text_color(color)
+                .text_color(theme::words(color))
                 .child(crate::widgets::icon(glyph, px(14.0), color))
                 .child(div().min_w_0().child(text.clone()))
                 .into_any_element()
@@ -944,7 +945,7 @@ fn action_block(
                     .gap_1()
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(color)
+                    .text_color(theme::words(color))
                     .child(crate::widgets::icon(glyph, px(12.0), color))
                     .child(state),
             ),
@@ -982,4 +983,12 @@ fn action_block(
         }
     }
     column.into_any_element()
+}
+
+pub(crate) fn output_line_ink(stream: OutputStream, line: &str) -> gpui::Rgba {
+    if stream == OutputStream::Stderr {
+        theme::words(theme::warning())
+    } else {
+        theme::words(crate::pipelines_v4::terminals_tab::line_ink(line))
+    }
 }

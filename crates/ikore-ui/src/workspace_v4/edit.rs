@@ -3,6 +3,7 @@
 //! checked first and nothing is written until it passes. What the developer typed while an agent
 //! wrote the file is kept as a draft and joined with the new version when the file is free.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use ikore_core::workspace_reading::SaveRefusal;
 use ikore_editor::highlight::Language;
@@ -537,8 +538,7 @@ fn find_line(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement>
         .flex_wrap()
         .items_center()
         .gap(px(6.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(theme::surface())
         .capture_key_down(
             cx.listener(|model, event: &gpui::KeyDownEvent, window, cx| {
@@ -620,8 +620,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .flex()
         .items_center()
         .gap(px(8.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(theme::surface())
         .child(icon(Icon::Pencil, px(13.0), theme::accent()))
         .child(
@@ -709,8 +708,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 .items_center()
                 .gap(px(10.0))
                 .bg(theme::mix(theme::needs(), theme::surface(), 0.08))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .child(icon(Icon::TriangleAlert, px(14.0), theme::needs()))
                 .child(div().flex_1().text_size(px(12.5)).child(format!(
                     "{who} changed this file while you were editing. Saving over it is \
@@ -731,8 +729,7 @@ pub(crate) fn surface(model: &mut AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 .flex_shrink_0()
                 .px(px(14.0))
                 .py(px(8.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .bg(theme::mix(theme::danger(), theme::surface(), 0.07))
                 .flex()
                 .flex_col()

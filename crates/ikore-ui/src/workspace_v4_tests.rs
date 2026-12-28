@@ -1664,3 +1664,130 @@ fn twelve_thousand_files_stay_virtual(cx: &mut TestAppContext) {
         "ws-file:bench/frames/part_00/frame_00499.json"
     ));
 }
+
+/// Mixed line endings and an empty first line must survive the trip through
+/// the real Workspace selection and the window clipboard.
+#[gpui::test]
+fn appearance_source_copies_original_bytes_after_reverse_drag_and_select_all(
+    cx: &mut TestAppContext,
+) {
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::workspace_v4::pick::{Picked, Spot};
+    use ikore_core::workspace_reading::ProjectFile;
+    let _guard = crate::theme::ThemeTestGuard::new();
+    let (model, visual) = open(cx, Shot::Code);
+    let key = FileKey::project(CAMERA);
+    let selected = "\r\n\tIl1 O0 rn m \u{e7}\u{e3} e\u{301} {} [] () 😀 漢字 !=\n\tidentifier_";
+    let text = format!("{selected}{}\r\n", "x".repeat(4096));
+    let doc = std::sync::Arc::new(crate::workspace_v4::files::read(
+        key.clone(),
+        ProjectFile {
+            size: text.len() as u64,
+            modified_ms: 0,
+            revision: "original".into(),
+            bytes: text.as_bytes().to_vec(),
+        },
+    ));
+    model.update(visual, |m, _| {
+        m.workspace_v4.docs.insert(key.clone(), doc);
+    });
+    for profile in &PROFILES {
+        model.update(visual, |m, cx| {
+            profiles::set_active(Look {
+                profile,
+                mode: crate::theme::ThemeMode::Light,
+            });
+            m.workspace_v4.picked = Some(Picked {
+                key: key.clone(),
+                from: Spot {
+                    row: 2,
+                    piece: 0,
+                    at: "\tidentifier_".len(),
+                },
+                to: Spot::default(),
+                dragging: false,
+            });
+            assert!(m.ws_copy_picked(cx));
+        });
+        assert_eq!(
+            visual
+                .read_from_clipboard()
+                .and_then(|i| i.text())
+                .as_deref(),
+            Some(selected)
+        );
+        model.update(visual, |m, cx| {
+            assert!(m.ws_pick_all(cx));
+            assert!(m.ws_copy_picked(cx));
+        });
+        assert_eq!(
+            visual
+                .read_from_clipboard()
+                .and_then(|i| i.text())
+                .as_deref(),
+            Some(text.as_str())
+        );
+    }
+}
+
+#[gpui::test]
+fn appearance_workspace_keeps_the_dirty_editor_and_the_tab_hit_areas(cx: &mut TestAppContext) {
+    use crate::appearance::{
+        profiles::{Look, PROFILES},
+        service,
+    };
+    let _guard = crate::theme::ThemeTestGuard::new();
+    let (model, visual) = open(cx, Shot::Demo);
+    visual.simulate_resize(size(px(1280.), px(800.)));
+    visual.run_until_parked();
+    click(visual, "ws-edit");
+    let draft = "draft\tIl1 e\u{301} 🦀\r\nlocal only\r\n";
+    type_over(&model, visual, draft);
+    let identity = |visual: &VisualTestContext| {
+        model.read_with(visual, |m, cx| {
+            let edit = m.workspace_v4.editing.as_ref().expect("same editor");
+            let field = edit.editor.read(cx);
+            (
+                edit.editor.entity_id(),
+                field.edit_generation(),
+                field.buffer.selection(),
+                m.workspace_v4.current.clone(),
+                m.workspace_v4.tabs.len(),
+            )
+        })
+    };
+    let before = identity(visual);
+    let boxes = |v: &mut VisualTestContext| {
+        ["ws-tabs", "ws-tab-close:0", "ws-editor", "ws-explorer"]
+            .map(|id| v.debug_bounds(id).expect(id))
+    };
+    let positions = boxes(visual);
+    for profile in &PROFILES {
+        for mode in [
+            crate::theme::ThemeMode::Light,
+            crate::theme::ThemeMode::Dark,
+        ] {
+            model.update(visual, |_, cx| {
+                service::show_for_qa(Look { profile, mode }, cx)
+            });
+            visual.run_until_parked();
+            assert_eq!(identity(visual), before);
+            assert_eq!(typed_now(&model, visual).as_deref(), Some(draft));
+            assert_eq!(positions, boxes(visual), "{} {mode:?}", profile.id());
+        }
+    }
+}
+
+#[gpui::test]
+fn appearance_source_selection_shot_copies_the_visible_code(cx: &mut TestAppContext) {
+    let shot = Shot::parse("4d4-selection").expect("source selection capture");
+    let (model, visual) = open(cx, shot);
+    model.update(visual, |m, cx| assert!(m.ws_copy_picked(cx)));
+    let text = visual
+        .read_from_clipboard()
+        .and_then(|v| v.text())
+        .expect("text");
+    assert!(text.starts_with("//! The canvas camera"));
+    assert!(text.ends_with("use gpui::{point, Pixels, Point};"));
+    assert_eq!(text.lines().count(), 4);
+}

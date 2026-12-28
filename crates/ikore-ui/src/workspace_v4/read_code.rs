@@ -1,6 +1,7 @@
 //! The readers that draw one row per line: code and source, diffs, the data tree, tables and
 //! logs. All of them are virtual, so a file of 100,000 lines draws only what is in view.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -28,6 +29,22 @@ use crate::theme;
 use crate::widgets::{icon, text_tooltip};
 
 pub(crate) fn token_ink(token: Token) -> Rgba {
+    let look = crate::appearance::profiles::active();
+    if !look.is_v4() {
+        let p = look.palette();
+        return gpui::rgb(match token {
+            Token::Keyword => p.code.keyword,
+            Token::Type => p.code.kind,
+            Token::Text => p.code.text,
+            Token::Comment => p.subtle,
+            Token::Number => p.code.number,
+            Token::Punct => p.muted,
+            Token::Function => p.code.function,
+            Token::Property => p.code.property,
+            Token::Attribute => p.code.attribute,
+            Token::Removed => p.code.removed,
+        });
+    }
     match token {
         Token::Keyword => theme::purple(),
         Token::Type => theme::mix(theme::running(), theme::text(), 0.6),
@@ -94,6 +111,13 @@ pub(crate) fn marked(
     (StyledText::new(text).with_highlights(highlights), shifts)
 }
 
+// At 12.5 px every embedded technical face fits an 8 px cell.
+// Reserve a common column for the whole document, never per visible row.
+fn number_width(last: usize) -> f32 {
+    let digits = last.max(1).ilog10() + 1;
+    (8.0 * digits as f32 + 10.0).max(44.0)
+}
+
 fn number(value: Option<usize>, width: f32) -> Div {
     div()
         .w(px(width))
@@ -109,7 +133,7 @@ struct Gutter {
     changed: Arc<HashSet<usize>>,
     authors: Option<Arc<Vec<LineWriter>>>,
     /// The colour of each agent that wrote here.
-    inks: Rc<HashMap<String, Rgba>>,
+    inks: Rc<HashMap<String, (Rgba, Rgba)>>,
     /// The text of each Star by the line it points at, and whether it is stale.
     stars: HashMap<usize, Vec<(String, String, bool)>>,
     arrived: Option<(Arc<HashSet<usize>>, std::time::Instant)>,
@@ -178,7 +202,9 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
         .map(|holder| (holder.agent.clone(), state.agent_ink(&holder.agent)));
     let authors = state.authors.get(&key.path).cloned().filter(|_| !elsewhere);
     let touches = &state.agents.touches;
+    let look = crate::appearance::profiles::active();
     let written = (
+        (look.place(), look.profile.version),
         &key,
         authors
             .as_ref()
@@ -229,13 +255,19 @@ fn gutter(model: &mut AppModel, doc: &files::Doc) -> Gutter {
     }
 }
 
-fn inks_of(state: &WorkspaceV4, authors: Option<&Vec<LineWriter>>) -> HashMap<String, Rgba> {
+fn inks_of(
+    state: &WorkspaceV4,
+    authors: Option<&Vec<LineWriter>>,
+) -> HashMap<String, (Rgba, Rgba)> {
     let mut inks = HashMap::new();
     for writer in authors.into_iter().flatten() {
         if let LineWriter::Agent { name, .. } = writer
             && !inks.contains_key(name)
         {
-            inks.insert(name.clone(), state.agent_ink(name));
+            inks.insert(
+                name.clone(),
+                (state.agent_words(name), state.agent_ink(name)),
+            );
         }
     }
     inks
@@ -245,11 +277,23 @@ impl Gutter {
     /// Who wrote a line: the colour, the name and when.
     fn writer_of(&self, at: usize) -> (Option<Rgba>, &str, i64) {
         match self.authors.as_ref().and_then(|authors| authors.get(at)) {
-            Some(LineWriter::Agent { name, at_ms }) => (self.inks.get(name).copied(), name, *at_ms),
+            Some(LineWriter::Agent { name, at_ms }) => {
+                (self.inks.get(name).map(|pair| pair.0), name, *at_ms)
+            }
             Some(LineWriter::Developer) => (Some(theme::text_muted()), "you", 0),
             _ => (None, "", 0),
         }
     }
+}
+
+fn reading_band(ink: gpui::Rgba) -> gpui::Rgba {
+    // The light code inks need more of the page behind them.
+    let part = if !crate::appearance::profiles::active().is_v4() && !theme::is_dark() {
+        0.05
+    } else {
+        0.10
+    };
+    theme::mix(ink, theme::bg(), part)
 }
 
 fn code_row(
@@ -262,6 +306,7 @@ fn code_row(
     let line = doc.line(at);
     let (ink, name, when) = gutter.writer_of(at);
     let changed = gutter.changed.contains(&at);
+    let mark = gutter.inks.get(name).map(|pair| pair.1).or(ink);
     let first_of_run = gutter.show_authors && (at == 0 || gutter.writer_of(at - 1).1 != name);
     let stars = gutter.stars.get(&at);
     let in_band = gutter
@@ -282,7 +327,7 @@ fn code_row(
             .bottom_0()
             .left_0()
             .right_0()
-            .bg(theme::mix(ink, theme::bg(), 0.10));
+            .bg(reading_band(ink));
         row = row.child(if reduced_motion() {
             tint.into_any_element()
         } else {
@@ -308,7 +353,7 @@ fn code_row(
                 .h_full()
                 .ml(px(1.0))
                 .flex_shrink_0()
-                .when_some(ink, |bar, color| bar.bg(color)),
+                .when_some(mark, |bar, color| bar.bg(color)),
         );
     if gutter.show_authors {
         row = row.child(
@@ -321,8 +366,13 @@ fn code_row(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .border_r_1()
-                .border_color(theme::border())
+                .divider(Side::Right)
+                // A target or new-line glow belongs to the code. Keep the
+                // author's words on their own ground even at peak intensity.
+                .when(
+                    !in_band && !crate::appearance::profiles::active().is_v4(),
+                    |cell| cell.bg(theme::bg()),
+                )
                 .font_family(theme::ui_font())
                 .text_size(px(11.5))
                 .when(first_of_run && !name.is_empty(), |cell| {
@@ -373,7 +423,7 @@ fn code_row(
                             .text_size(px(10.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if stale {
-                                theme::amber()
+                                theme::words(theme::amber())
                             } else {
                                 theme::accent()
                             })
@@ -452,7 +502,14 @@ fn code_row(
                             .flex()
                             .items_center()
                             .rounded(px(4.0))
-                            .bg(*ink)
+                            .bg(if crate::appearance::profiles::active().is_v4() {
+                                *ink
+                            } else {
+                                gutter
+                                    .inks
+                                    .get(writer)
+                                    .map_or_else(theme::text, |pair| pair.0)
+                            })
                             .font_family(theme::ui_font())
                             .font_weight(theme::strong())
                             .text_size(px(10.5))
@@ -464,17 +521,22 @@ fn code_row(
     }
     row = row
         .child(mark)
-        .child(number(Some(at + 1), 44.0))
+        .child(number(Some(at + 1), number_width(doc.line_count())))
         .child(code);
     if let Some((_, since)) = arrived {
         let left = 1.0 - (since.elapsed().as_secs_f32() / LINE_GLOWS.as_secs_f32()).min(1.0);
-        row = row.bg(theme::mix(theme::success(), theme::bg(), 0.16 * left));
+        let fresh = theme::diff_ground(
+            theme::success(),
+            theme::mix(theme::success(), theme::bg(), 0.16),
+        );
+        row = row.bg(theme::mix(fresh, theme::bg(), left));
     }
     if let Some((target, since)) = gutter.target
         && target == at
     {
         let left = 1.0 - (since.elapsed().as_secs_f32() / TARGET_GLOWS.as_secs_f32()).min(1.0);
-        row = row.bg(theme::mix(theme::accent(), theme::bg(), 0.08 + 0.2 * left));
+        let tint = theme::code_selection(theme::mix(theme::accent(), theme::bg(), 0.28));
+        row = row.bg(theme::mix(tint, theme::bg(), (0.08 + 0.2 * left) / 0.28));
     }
     super::pick::pickable(row, layout, line.to_owned(), (at, 0), tabs, cx).into_any_element()
 }
@@ -686,9 +748,13 @@ fn diff_list(rows: Rc<Vec<DiffRowView>>, cx: &mut Context<AppModel>) -> AnyEleme
         return empty("The two versions are the same.");
     }
     let count = rows.len();
+    let mut last = 0;
     let longest = (0..count)
         .max_by_key(|&at| match &rows[at] {
-            DiffRowView::Line { text, .. } => text.len(),
+            DiffRowView::Line { text, old, new, .. } => {
+                last = last.max((*old).max(*new).unwrap_or(0));
+                text.len()
+            }
             _ => 0,
         })
         .unwrap_or(0);
@@ -697,7 +763,7 @@ fn diff_list(rows: Rc<Vec<DiffRowView>>, cx: &mut Context<AppModel>) -> AnyEleme
         count,
         cx.processor(move |_, range: Range<usize>, _, cx| {
             range
-                .map(|at| diff_row(&rows[at], at, cx))
+                .map(|at| diff_row(&rows[at], at, number_width(last), cx))
                 .collect::<Vec<_>>()
         }),
     )
@@ -717,7 +783,7 @@ fn diff_list(rows: Rc<Vec<DiffRowView>>, cx: &mut Context<AppModel>) -> AnyEleme
         .into_any_element()
 }
 
-fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElement {
+fn diff_row(row: &DiffRowView, at: usize, column: f32, cx: &mut Context<AppModel>) -> AnyElement {
     match row {
         DiffRowView::Head {
             key,
@@ -745,9 +811,8 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .items_center()
                 .gap(px(8.0))
                 .bg(theme::surface())
-                .border_t_1()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
+                .divider(Side::Bottom)
                 .font_family(theme::ui_font())
                 .child(icon(glyph, px(14.0), ink))
                 .child(div().font_weight(theme::strong()).child(path.clone()))
@@ -795,7 +860,7 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .debug_selector(move || format!("ws-gap:{id}"))
                 .h(px(CODE_LINE))
                 .min_w_full()
-                .pl(px(102.0))
+                .pl(px(2. * column + 14.))
                 .flex()
                 .items_center()
                 .bg(theme::surface_raised())
@@ -837,10 +902,13 @@ fn diff_row(row: &DiffRowView, at: usize, cx: &mut Context<AppModel>) -> AnyElem
                 .items_center()
                 .whitespace_nowrap()
                 .when_some(tone, |row, tone| {
-                    row.bg(theme::mix(tone, theme::bg(), 0.13))
+                    row.bg(theme::diff_ground(
+                        tone,
+                        theme::mix(tone, theme::bg(), 0.13),
+                    ))
                 })
-                .child(number(*old, 44.0))
-                .child(number(*new, 44.0))
+                .child(number(*old, column))
+                .child(number(*new, column))
                 .child(
                     div()
                         .w(px(14.0))
@@ -1080,12 +1148,7 @@ pub(crate) fn data_tree(
                     let key = tree_key.clone();
                     let branch = row.kind == RowKind::Branch;
                     let open = row.open;
-                    let ink = match row.kind {
-                        RowKind::Branch => theme::text_subtle(),
-                        RowKind::Text => theme::success(),
-                        RowKind::Number => theme::amber(),
-                        RowKind::Word => theme::purple(),
-                    };
+                    let ink = data_row_ink(row.kind);
                     let selector = path.clone();
                     div()
                         .id(("ws-data", at))
@@ -1172,8 +1235,7 @@ pub(crate) fn data_tree(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(icon(Icon::Search, px(12.0), theme::text_subtle()))
         .child(
             div()
@@ -1215,8 +1277,7 @@ pub(crate) fn data_tree(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .map(|line| match shown {
             Some(path) => line
                 .font_family(theme::code_font())
@@ -1328,9 +1389,8 @@ pub(crate) fn table_view(
         .min_w_full()
         .w(px(total))
         .bg(theme::surface_raised())
-        .border_t_1()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
+        .divider(Side::Bottom)
         .font_weight(theme::strong())
         .text_color(theme::text_muted())
         .child(number(None, NUMBERS).child("#"))
@@ -1388,8 +1448,7 @@ pub(crate) fn table_view(
                         .flex()
                         .items_center()
                         .w(px(total))
-                        .border_b_1()
-                        .border_color(theme::border())
+                        .divider(Side::Bottom)
                         .hover(|s| s.bg(theme::surface_hover()))
                         .child(number(Some(at + 1), NUMBERS))
                         .children((0..drawn.head.len()).map(|column| {
@@ -1571,7 +1630,7 @@ fn log_line(
             .h_full()
             .flex()
             .items_center()
-            .text_color(ink)
+            .text_color(theme::words(ink))
             .map(|cell| match width {
                 Some(width) => cell.w(px(width)).flex_shrink_0().overflow_hidden(),
                 None => cell.flex_1().pr(px(24.0)),
@@ -1645,6 +1704,7 @@ pub(crate) fn log(
     let columns = (room(shape.time), room(shape.target));
     let counts = shape.counts;
     let (count, widest) = (shown.0.len(), shown.1);
+    let numbers = number_width(doc.line_count());
     let drawn = Arc::clone(doc);
     let marks = model.ws_marks(&doc.key);
     let list = uniform_list(
@@ -1662,10 +1722,8 @@ pub(crate) fn log(
                         .flex()
                         .items_center()
                         .whitespace_nowrap()
-                        .when(level == LogLevel::Error, |row| {
-                            row.bg(theme::mix(theme::danger(), theme::bg(), 0.10))
-                        })
-                        .child(number(Some(at + 1), 48.0));
+                        .when(level == LogLevel::Error, |row| row.bg(log_error_ground()))
+                        .child(number(Some(at + 1), numbers));
                     let over = marks.over(at, 0, line.len());
                     match log_parts(line).filter(|_| shape.lines[at].columns) {
                         Some(parts) => log_line(row, line, at, level, &parts, columns, &over, cx),
@@ -1754,8 +1812,7 @@ pub(crate) fn log(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .text_size(px(12.0))
         .text_color(theme::text_subtle())
         .when(levels.is_empty(), |bar| {
@@ -1780,4 +1837,221 @@ pub(crate) fn log(
                 .child(list),
         )
         .into_any_element()
+}
+
+pub(crate) fn data_row_ink(kind: RowKind) -> Rgba {
+    theme::words(match kind {
+        RowKind::Branch => theme::text_subtle(),
+        RowKind::Text => theme::success(),
+        RowKind::Number => theme::amber(),
+        RowKind::Word => theme::purple(),
+    })
+}
+
+pub(crate) fn log_error_ground() -> Rgba {
+    theme::diff_ground(
+        theme::danger(),
+        theme::mix(theme::danger(), theme::bg(), 0.10),
+    )
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::ThemeMode;
+    use gpui::{TestAppContext, rgb};
+
+    #[test]
+    fn appearance_reading_band_keeps_code_and_authors_legible() {
+        use crate::appearance::surface_tests::contrast;
+        let _guard = theme::ThemeTestGuard::new();
+        for profile in &PROFILES {
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let p = look.palette();
+                let floor = if profile.id() == "high-contrast" {
+                    7.
+                } else {
+                    4.5
+                };
+                let code = p.code;
+                for (mark, _, _) in p.agents {
+                    let tint = reading_band(rgb(mark));
+                    assert_ne!(tint, theme::bg());
+                    for ink in [
+                        p.subtle,
+                        p.muted,
+                        code.keyword,
+                        code.kind,
+                        code.text,
+                        code.number,
+                        code.function,
+                        code.property,
+                        code.attribute,
+                        code.removed,
+                    ]
+                    .into_iter()
+                    .chain(p.agents.map(|(_, word, _)| word))
+                    {
+                        let ratio = contrast(rgb(ink), tint);
+                        assert!(
+                            ratio >= floor,
+                            "{} {mode:?} {ink:06x} {ratio}",
+                            profile.id()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn appearance_numbers_fit_without_a_column_jump_between_rows() {
+        for (last, width) in [
+            (0, 44.),
+            (9999, 44.),
+            (99999, 50.),
+            (100000, 58.),
+            (4000000, 66.),
+        ] {
+            assert_eq!(number_width(last), width);
+            assert!(number_width(last) >= last.to_string().len() as f32 * 8. + 10.);
+        }
+    }
+
+    #[test]
+    fn appearance_real_source_and_diff_use_the_eight_code_inks() {
+        let _guard = theme::ThemeTestGuard::new();
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            for profile in &PROFILES {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let p = look.palette();
+                let code = p.code;
+                for (token, expected) in [
+                    (Token::Keyword, code.keyword),
+                    (Token::Type, code.kind),
+                    (Token::Text, code.text),
+                    (Token::Number, code.number),
+                    (Token::Function, code.function),
+                    (Token::Property, code.property),
+                    (Token::Attribute, code.attribute),
+                    (Token::Removed, code.removed),
+                    (Token::Comment, p.subtle),
+                    (Token::Punct, p.muted),
+                ] {
+                    assert_eq!(
+                        token_ink(token),
+                        rgb(expected),
+                        "{} {mode:?} {token:?}",
+                        profile.id()
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn appearance_gutter_changes_with_the_profile_without_reopening_the_file(
+        cx: &mut TestAppContext,
+    ) {
+        use ikore_core::workspace_reading::ProjectFile;
+        let _guard = theme::ThemeTestGuard::new();
+        let model = cx.new(AppModel::new_for_test);
+        let key = FileKey::project("src/lib.rs");
+        let doc = files::read(
+            key.clone(),
+            ProjectFile {
+                size: 2,
+                modified_ms: 0,
+                revision: "r1".into(),
+                bytes: b"x\n".to_vec(),
+            },
+        );
+        model.update(cx, |model, _| {
+            model.workspace_v4.authors.insert(
+                key.path.clone(),
+                Arc::new(vec![LineWriter::Agent {
+                    name: "contract".to_string(),
+                    at_ms: 1,
+                }]),
+            );
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                for profile in PROFILES.iter().chain(PROFILES.iter().rev()) {
+                    profiles::set_active(Look { profile, mode });
+                    let first = gutter(model, &doc);
+                    let again = gutter(model, &doc);
+                    assert!(Rc::ptr_eq(&first.inks, &again.inks));
+                    assert_eq!(
+                        first.writer_of(0).0,
+                        Some(theme::agent_words(
+                            ikore_core::llm::AgentRole::ContractAgent
+                        )),
+                        "{}",
+                        profile.id()
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn appearance_lote3_review_data_tree_and_log_viewer_keep_contrast() {
+        use crate::appearance::surface_tests::contrast;
+        let _guard = theme::ThemeTestGuard::new();
+        for profile in &PROFILES {
+            let floor = if profile.id() == "high-contrast" {
+                7.0
+            } else {
+                4.5
+            };
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+
+                // Finding 4: data_tree values remain legible on bg, surface, hover, and selection.
+                for kind in [
+                    RowKind::Branch,
+                    RowKind::Text,
+                    RowKind::Number,
+                    RowKind::Word,
+                ] {
+                    let ink = data_row_ink(kind);
+                    for ground in [
+                        theme::bg(),
+                        theme::surface(),
+                        theme::surface_hover(),
+                        theme::accent_soft(),
+                    ] {
+                        let ratio = contrast(ink, ground);
+                        assert!(
+                            ratio >= floor,
+                            "{}: data_tree {kind:?} {ink:?} on {ground:?} gave {ratio:.4} < {floor}",
+                            look.label()
+                        );
+                    }
+                }
+
+                // Finding 5: Workspace .log error rows keep line numbers and columns readable.
+                let err_bg = log_error_ground();
+                for ink in [
+                    theme::text_subtle(),
+                    theme::text_muted(),
+                    theme::text(),
+                    theme::danger(),
+                    theme::words(theme::warning()),
+                    theme::running(),
+                ] {
+                    let ratio = contrast(ink, err_bg);
+                    assert!(
+                        ratio >= floor,
+                        "{}: log error row {ink:?} on {err_bg:?} gave {ratio:.4} < {floor}",
+                        look.label()
+                    );
+                }
+            }
+        }
+    }
 }

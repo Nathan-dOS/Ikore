@@ -238,7 +238,37 @@ pub fn text_muted() -> Rgba {
 /// A status colour as the ink of small words over its own soft fill. On a light screen it is
 /// darkened until it reads (about 4.5:1); on a dark one it does already.
 pub fn pill_ink(ink: Rgba) -> Rgba {
-    profiles::active().words(ink)
+    let look = profiles::active();
+    if !look.is_v4() && ink == gray() {
+        text_muted()
+    } else {
+        look.words(ink)
+    }
+}
+
+/// Opaque soft fill for semantic status and method pills in profiles, preserving the v4 mix in v4.
+pub(crate) fn pill_ground(tone: Rgba, legacy: Rgba) -> Rgba {
+    if profiles::active().is_v4() {
+        legacy
+    } else if tone == success() {
+        success_soft()
+    } else if tone == danger() {
+        danger_soft()
+    } else if tone == warning() || tone == amber() {
+        warning_soft()
+    } else if tone == needs() {
+        needs_soft()
+    } else if tone == running() {
+        running_soft()
+    } else if tone == purple() {
+        purple_soft()
+    } else if tone == accent() {
+        accent_soft()
+    } else if tone == gray() {
+        surface_raised()
+    } else {
+        legacy
+    }
 }
 
 /// Ink for a semantic label that used the mark itself in v4. A badge
@@ -252,6 +282,26 @@ pub(crate) fn words(mark: Rgba) -> Rgba {
         text_muted()
     } else {
         look.words(mark)
+    }
+}
+
+/// Syntax colours are approved over these opaque grounds, including the
+/// quietest comment and the weakest keyword in a selected diff.
+pub(crate) fn code_selection(legacy: Rgba) -> Rgba {
+    if profiles::active().is_v4() {
+        legacy
+    } else {
+        rgb(colors().picked)
+    }
+}
+
+pub(crate) fn diff_ground(mark: Rgba, legacy: Rgba) -> Rgba {
+    if profiles::active().is_v4() {
+        legacy
+    } else if mark == success() {
+        rgb(colors().added)
+    } else {
+        rgb(colors().removed)
     }
 }
 

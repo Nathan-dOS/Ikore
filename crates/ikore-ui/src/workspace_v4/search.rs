@@ -1,6 +1,7 @@
 //! The field of the top line (`R57`): files by name, in the order of what the developer uses
 //! and what agents work on; `@` symbols, `#` text of every file, `:` a line.
 
+use crate::appearance::geometry::Surface;
 use std::collections::HashMap;
 
 use gpui::{
@@ -370,10 +371,18 @@ pub(crate) fn field(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
         .into_any_element()
 }
 
+pub(crate) fn selected_hit_ground() -> gpui::Rgba {
+    if crate::appearance::profiles::active().is_v4() {
+        theme::mix(theme::text(), theme::surface_raised(), 0.10)
+    } else {
+        theme::accent_soft()
+    }
+}
+
 fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
     // The one `Enter` opens is told apart from the one under the pointer.
-    let lit = theme::mix(theme::text(), theme::surface_raised(), 0.10);
+    let lit = selected_hit_ground();
     let rows = state.search_hits.iter().enumerate().map(|(at, hit)| {
         let highlights = hit
             .matched
@@ -399,6 +408,7 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .mx(px(6.0))
             .px(px(8.0))
             .rounded(px(7.0))
+            .row_corners()
             .flex()
             .items_center()
             .gap(px(8.0))

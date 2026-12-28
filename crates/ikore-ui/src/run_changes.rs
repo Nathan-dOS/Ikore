@@ -2,6 +2,7 @@
 //! the end of a finished run's console and the work panel's Diff tab, which
 //! compares each file with the text the publication replaced.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -443,6 +444,7 @@ pub(crate) fn changes_card(
                 .gap_2()
                 .px_1()
                 .rounded_sm()
+                .control_corners()
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover_bg()))
                 .tooltip(crate::widgets::text_tooltip(tip))
@@ -486,8 +488,7 @@ pub(crate) fn changes_card(
             .flex_shrink_0()
             .px_2()
             .py_1()
-            .border_t_1()
-            .border_color(theme::border())
+            .divider(Side::Top)
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -545,6 +546,7 @@ pub(crate) fn diff_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEleme
             .px_2()
             .py(px(2.0))
             .rounded_md()
+            .row_corners()
             .text_xs()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme::accent_soft()))
@@ -633,12 +635,17 @@ pub(crate) fn diff_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEleme
 fn diff_line(index: usize, line: &DiffLine, author: Option<&Author>) -> AnyElement {
     let (marker, text, color, background) = match line {
         DiffLine::Context(text) => (" ", text.clone(), theme::text_muted(), None),
-        DiffLine::Removed(text) => ("-", text.clone(), theme::text(), Some(theme::danger_soft())),
+        DiffLine::Removed(text) => (
+            "-",
+            text.clone(),
+            theme::text(),
+            Some(theme::diff_ground(theme::danger(), theme::danger_soft())),
+        ),
         DiffLine::Added(text) => (
             "+",
             text.clone(),
             theme::text(),
-            Some(theme::success_soft()),
+            Some(theme::diff_ground(theme::success(), theme::success_soft())),
         ),
         DiffLine::Skipped(count) => (
             "⋯",

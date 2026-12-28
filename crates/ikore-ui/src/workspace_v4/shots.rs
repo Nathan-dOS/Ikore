@@ -19,6 +19,7 @@ pub(crate) enum Shot {
     Demo,
     Note,
     Code,
+    Selection,
     Authors,
     Live,
     Data,
@@ -64,10 +65,11 @@ pub(crate) enum Shot {
 }
 
 impl Shot {
-    const ALL: [(Self, &'static str); 44] = [
+    const ALL: [(Self, &'static str); 45] = [
         (Self::Demo, "demo-4d4"),
         (Self::Note, "4d4-note"),
         (Self::Code, "4d4-code"),
+        (Self::Selection, "4d4-selection"),
         (Self::Authors, "4d4-authors"),
         (Self::Live, "4d4-live"),
         (Self::Data, "4d4-data"),
@@ -139,9 +141,12 @@ impl Shot {
         match self {
             Self::Demo | Self::Search | Self::Many | Self::Narrow => project("README.md"),
             Self::Note => project(ZOOM_NOTE),
-            Self::Code | Self::Authors | Self::Structure | Self::History | Self::Agents => {
-                project(CAMERA)
-            }
+            Self::Code
+            | Self::Selection
+            | Self::Authors
+            | Self::Structure
+            | Self::History
+            | Self::Agents => project(CAMERA),
             Self::Branch | Self::BranchDiff => project(CAMERA),
             Self::Live => project(LANES),
             Self::Data => project(".github/workflows/ci.yml"),
@@ -430,6 +435,21 @@ impl AppModel {
             }
             // Two more of Ferro's lines arrive.
             Shot::Live => self.ws_tick(cx),
+            Shot::Selection => {
+                use super::pick::{Picked, Spot};
+                if let Some(doc) = self.workspace_v4.doc() {
+                    self.workspace_v4.picked = Some(Picked {
+                        key: doc.key.clone(),
+                        from: Spot {
+                            row: 3,
+                            piece: 0,
+                            at: doc.line(3).len(),
+                        },
+                        to: Spot::default(),
+                        dragging: false,
+                    });
+                }
+            }
             Shot::Authors => self.workspace_v4.show_authors = true,
             Shot::Compare => self.ws_set_mode(Mode::Compare, cx),
             Shot::BranchDiff => self.ws_toggle_diff(cx),

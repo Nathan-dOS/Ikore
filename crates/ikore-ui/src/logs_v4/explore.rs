@@ -1,6 +1,7 @@
 //! The explorer (`R34`–`R36`): the events of every agent by hour, and under it the patterns that
 //! put like events together, or the events one by one. The filters are in the panel.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::rc::Rc;
 
 use gpui::{
@@ -191,8 +192,6 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let choice = |id: &'static str, words: &'static str, on: bool| {
         super::ringed(div().id(id).debug_selector(move || id.into()), on)
             .h(px(24.0))
-            .px(px(10.0))
-            .py_0()
             .flex()
             .items_center()
             .text_size(px(12.0))
@@ -475,8 +474,7 @@ fn inside(level: Level, last: bool, child: AnyElement) -> AnyElement {
             row.pb(px(8.0))
                 .rounded_bl(px(6.0))
                 .rounded_br(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
         })
         .child(
             div()
@@ -560,16 +558,7 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
             let (value, many) = pattern.value(slot);
             slot += 1;
             words.push(
-                div()
-                    .px(px(5.0))
-                    .rounded(px(5.0))
-                    .border_1()
-                    .border_color(theme::border_strong())
-                    .when(many, |chip| chip.border_dashed())
-                    .bg(theme::surface())
-                    .font_family(theme::code_font())
-                    .text_size(px(12.0))
-                    .line_height(px(16.0))
+                slot_chip(many)
                     .child(marked(&value, &query))
                     .into_any_element(),
             );
@@ -629,8 +618,8 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
         .w_full()
         .relative()
         .rounded(px(6.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .row_corners()
+        .when(!open, |row| row.divider(Side::Bottom))
         .px(px(10.0))
         .py(px(9.0))
         .flex()
@@ -641,7 +630,6 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
             row.bg(theme::surface_raised())
                 .rounded_bl(px(0.0))
                 .rounded_br(px(0.0))
-                .border_b_0()
         })
         .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
@@ -801,6 +789,7 @@ fn occurrence_row(
                         .w_full()
                         .relative()
                         .rounded(px(6.0))
+                        .row_corners()
                         .px(px(8.0))
                         .py(px(5.0))
                         .flex()
@@ -853,8 +842,7 @@ fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppMod
         .debug_selector(move || format!("logs-event:{index}"))
         .w_full()
         .relative()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .px(px(8.0))
         .py(px(6.0))
         .flex()
@@ -937,4 +925,19 @@ pub(crate) fn hour_tip(model: &AppModel, hour: usize) -> Option<(String, String)
         )
     };
     Some((title, body))
+}
+
+pub(crate) fn slot_chip(many: bool) -> gpui::Div {
+    div()
+        .px(px(5.0))
+        .rounded(px(5.0))
+        .control_corners()
+        .border_1()
+        .border_color(theme::border_strong())
+        .when(many, |chip| chip.border_dashed())
+        .control_edge(None)
+        .bg(theme::surface())
+        .font_family(theme::code_font())
+        .text_size(px(12.0))
+        .line_height(px(16.0))
 }

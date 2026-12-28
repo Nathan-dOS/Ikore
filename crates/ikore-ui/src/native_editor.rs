@@ -80,6 +80,9 @@ pub struct NativeEditor {
     scroll_x: Pixels,
     max_scroll_x: Pixels,
     reveal_cursor: bool,
+    /// Only a drag begun inside this editor can extend its selection.
+    drag_anchor: Option<usize>,
+    last_face: Option<gpui::Font>,
     autosave_generation: u64,
     syntax: Option<MarkdownSyntax>,
     /// Sorted, deduplicated 1-based line numbers underlined like a linter (`4-Q100`).
@@ -116,6 +119,8 @@ impl NativeEditor {
             scroll_x: px(0.0),
             max_scroll_x: px(0.0),
             reveal_cursor: true,
+            drag_anchor: None,
+            last_face: None,
             autosave_generation: 0,
             syntax: None,
             error_lines: Vec::new(),
@@ -397,6 +402,7 @@ impl NativeEditor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window);
+        self.drag_anchor = None;
         if let Some(index) = self.index_for_point(event.position) {
             let anchor = if event.modifiers.shift {
                 self.buffer
@@ -405,7 +411,9 @@ impl NativeEditor {
             } else {
                 index
             };
-            let _ = self.buffer.set_selection_utf16(anchor, index);
+            if self.buffer.set_selection_utf16(anchor, index).is_ok() {
+                self.drag_anchor = Some(anchor);
+            }
         }
         self.reveal_cursor = true;
         cx.notify();
@@ -471,6 +479,7 @@ impl NativeEditor {
     fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.forget_colors();
         self.marked_range = None;
+        self.drag_anchor = None;
         self.reveal_cursor = true;
         self.autosave_generation = self.autosave_generation.saturating_add(1);
         if let Some(syntax) = self.syntax.as_mut() {
@@ -622,6 +631,7 @@ impl Render for NativeEditor {
             // A source view stands on the ground of the pane that reads the file.
             .when(self.source.is_none(), |editor| editor.bg(theme::canvas()))
             .text_color(theme::text())
+            .when(self.source.is_some(), |v| v.font_family(theme::code_font()))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -644,6 +654,25 @@ impl Render for NativeEditor {
             .on_action(cx.listener(Self::select_line_start))
             .on_action(cx.listener(Self::select_line_end))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(|editor, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    editor.drag_anchor = None;
+                } else if let Some(anchor) = editor.drag_anchor
+                    && let Some(head) = editor.index_for_point(event.position)
+                    && editor.buffer.set_selection_utf16(anchor, head).is_ok()
+                {
+                    editor.reveal_cursor = true;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, _| editor.drag_anchor = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, _| editor.drag_anchor = None),
+            )
             .on_scroll_wheel(cx.listener(Self::scroll_wheel))
             .child(EditorElement {
                 editor: cx.entity(),
@@ -808,7 +837,7 @@ impl Element for EditorElement {
                     .text_system()
                     .shape_line(label.into(), font_size, &[run], None);
                 let at = point(
-                    element_bounds.left() + px(SOURCE_NUMBER_END) - shaped.width,
+                    element_bounds.left() + (px(SOURCE_NUMBER_END) - shaped.width).max(px(1.)),
                     bounds.top() + *y,
                 );
                 numbers.push((shaped, at));
@@ -824,7 +853,10 @@ impl Element for EditorElement {
             - visible_width)
             .max(px(0.0));
         let mut scroll_x = editor.scroll_x;
-        if reveal_cursor
+        // A wider face can move an on-screen caret past the right edge.
+        // Changing the typeface must not pull a scrolled-away line into view.
+        let face = style.font();
+        if (reveal_cursor || editor.last_face.as_ref().is_some_and(|old| *old != face))
             && let Some((line, _)) = caret
                 .line
                 .checked_sub(visible_start)
@@ -858,10 +890,11 @@ impl Element for EditorElement {
         let (selection_start, selection_end) = selection.ordered();
         let mut selections = Vec::new();
         if selection_start != selection_end {
-            for line_number in selection_start.line..=selection_end.line {
-                if line_number < visible_start || line_number >= visible_start + visible_count {
-                    continue;
-                }
+            let first = selection_start.line.max(visible_start);
+            let last = selection_end
+                .line
+                .min(visible_start + visible_count.saturating_sub(1));
+            for line_number in first..=last {
                 let line_index = line_number - visible_start;
                 let Some((line, _)) = lines.get(line_index) else {
                     continue;
@@ -886,7 +919,7 @@ impl Element for EditorElement {
                         ),
                         size((right - left).max(px(2.0)), line_height),
                     ),
-                    rgba(0x54d6a244),
+                    theme::code_selection(rgba(0x54d6a244)),
                 ));
             }
         }
@@ -903,7 +936,7 @@ impl Element for EditorElement {
                             point(bounds.left(), top),
                             size(bounds.size.width, line_height),
                         ),
-                        theme::danger_soft(),
+                        theme::diff_ground(theme::danger(), theme::danger_soft()),
                     ));
                     let underline_height = px(2.0);
                     let underline_width = line.width.max(px(24.0));
@@ -924,6 +957,7 @@ impl Element for EditorElement {
         self.editor.update(cx, |editor, _| {
             editor.buffer.set_scroll_top(scroll_top);
             editor.scroll_x = scroll_x;
+            editor.last_face = Some(face);
             editor.max_scroll_x = max_scroll_x;
             editor.reveal_cursor = false;
         });
@@ -1376,6 +1410,105 @@ mod tests {
         visual.run_until_parked();
         editor.read_with(visual, |editor, _| {
             assert!(editor.error_lines().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn appearance_drag_copy_and_ime_follow_logical_source_positions(cx: &mut TestAppContext) {
+        use crate::appearance::{
+            profiles::{Look, PROFILES},
+            service,
+        };
+        use gpui::Modifiers;
+        let _guard = theme::ThemeTestGuard::new();
+        let (harness, visual) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(NativeEditor::new);
+            editor.read(cx).focus_handle.focus(window);
+            EditorHarness(editor)
+        });
+        let editor = harness.read_with(visual, |harness, _| harness.0.clone());
+        let selected = "Il1\tO0 rn m çã e\u{301} {} [] () 😀 漢字\r\n\tfn";
+        let src = format!("{selected} => result");
+        editor.update(visual, |editor, cx| {
+            editor.show_as_source(Language::Rust, ink);
+            editor.insert_text(&src, cx);
+        });
+        visual.run_until_parked();
+        let len = selected.encode_utf16().count();
+        let (start, end) = editor.update_in(visual, |editor, window, cx| {
+            let bounds = editor.last_bounds.expect("painted editor");
+            let point_at = |editor: &mut NativeEditor,
+                            i,
+                            cx: &mut Context<NativeEditor>,
+                            window: &mut Window| {
+                let at = editor
+                    .bounds_for_range(i..i, bounds, window, cx)
+                    .expect("visible range");
+                point(at.left(), at.center().y)
+            };
+            (
+                point_at(editor, 0, cx, window),
+                point_at(editor, len, cx, window),
+            )
+        });
+        visual.simulate_mouse_down(end, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(start, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        for profile in &PROFILES {
+            editor.update(visual, |_, cx| {
+                service::show_for_qa(
+                    Look {
+                        profile,
+                        mode: theme::ThemeMode::Dark,
+                    },
+                    cx,
+                )
+            });
+            visual.run_until_parked();
+            editor.update_in(visual, |editor, window, cx| {
+                let selection = editor
+                    .selected_text_range(false, window, cx)
+                    .expect("selection");
+                assert!(selection.reversed);
+                assert_eq!(selection.range, 0..len);
+                assert_eq!(editor.buffer.text(), src);
+                editor.copy(&Copy, window, cx);
+            });
+            assert_eq!(
+                visual
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(selected)
+            );
+        }
+        editor.update_in(visual, |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(Some(len..len), "かな", Some(1..1), window, cx);
+        });
+        let generation = editor.read_with(visual, |editor, _| editor.edit_generation());
+        for profile in PROFILES.iter().rev() {
+            editor.update(visual, |_, cx| {
+                service::show_for_qa(
+                    Look {
+                        profile,
+                        mode: theme::ThemeMode::Light,
+                    },
+                    cx,
+                )
+            });
+            visual.run_until_parked();
+            editor.read_with(visual, |editor, _| {
+                assert_eq!(editor.edit_generation(), generation);
+                assert_eq!(editor.marked_range, Some(len..len + 2));
+                assert_eq!(editor.selection_utf16(), len + 1..len + 1);
+                assert_eq!(editor.buffer.text(), format!("{selected}かな => result"));
+            });
+        }
+        editor.update_in(visual, |editor, window, cx| {
+            editor.replace_text_in_range(None, "仮名", window, cx);
+            assert!(!editor.has_marked_text());
+            assert_eq!(editor.buffer.text(), format!("{selected}仮名 => result"));
         });
     }
 }

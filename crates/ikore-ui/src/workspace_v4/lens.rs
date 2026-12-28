@@ -2,6 +2,7 @@
 //! it, and it opens over the whole reading. Inside a page, only `Ctrl` with the wheel zooms, so
 //! scrolling the page never stops on a drawing.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -484,8 +485,7 @@ pub(crate) fn full(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .child(
                     div()
                         .flex_1()
@@ -579,9 +579,11 @@ pub(crate) fn large_hint() -> Div {
         .right(px(6.0))
         .size(px(24.0))
         .rounded(px(6.0))
+        .card_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .items_center()
         .justify_center()

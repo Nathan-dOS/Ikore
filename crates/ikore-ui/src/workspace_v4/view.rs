@@ -1,6 +1,7 @@
 //! The screen: the explorer on the left, then the tabs, the path of the file, what there is to
 //! say about it, and the reading.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Rgba, SharedString, Window, div,
     prelude::*, px, uniform_list,
@@ -179,8 +180,7 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .min_h_0()
         .flex()
         .flex_col()
-        .border_r_1()
-        .border_color(theme::border())
+        .divider(Side::Right)
         .child(header);
     let mut area = div()
         .id("ws-explorer-area")
@@ -275,10 +275,9 @@ fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .flex_shrink_0()
                 .px(px(12.0))
                 .py(px(4.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .text_size(px(11.0))
-                .text_color(theme::warning())
+                .text_color(theme::words(theme::warning()))
                 .child("Only the first 100,000 files are listed."),
         );
     }
@@ -300,6 +299,7 @@ fn tool(
         .items_center()
         .justify_center()
         .rounded(px(6.0))
+        .control_corners()
         .cursor_pointer()
         .text_color(theme::text_subtle())
         .hover(|b| b.bg(theme::surface_hover()).text_color(theme::text()))
@@ -374,8 +374,7 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     if closed {
         return div()
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme::border())
+            .divider(Side::Bottom)
             .child(title)
             .into_any_element();
     }
@@ -462,8 +461,7 @@ fn highlight_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         })
         .flex()
         .flex_col()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(title)
         // Rows that come by themselves do not move the one looked at; the developer's own
         // click, a file opened or a branch read, is not compared with what was there before.
@@ -618,13 +616,25 @@ pub(crate) fn file_icon(key: &FileKey) -> (Icon, Rgba) {
 impl WorkspaceV4 {
     /// The colour of an agent: the one of its role, as in Logs, Pulsations and Pipelines.
     pub(crate) fn agent_ink(&self, name: &str) -> Rgba {
+        theme::agent_color(self.file_role(name))
+    }
+
+    pub(crate) fn agent_words(&self, name: &str) -> Rgba {
+        if crate::appearance::profiles::active().is_v4() {
+            self.agent_ink(name)
+        } else {
+            theme::agent_words(self.file_role(name))
+        }
+    }
+
+    fn file_role(&self, name: &str) -> ikore_core::llm::AgentRole {
         let id = self
             .agents
             .touches
             .iter()
             .find(|touch| touch.agent == name && !touch.agent_id.is_empty())
             .map_or(name, |touch| touch.agent_id.as_str());
-        crate::pipelines_v4::blocks::role_color(&id.replace("_agent", ""))
+        crate::pipelines_v4::blocks::role_of(&id.replace("_agent", ""))
     }
 }
 
@@ -730,7 +740,7 @@ fn highlight_row(
                         .children(who.map(|who| {
                             div()
                                 .font_weight(theme::strong())
-                                .text_color(state.agent_ink(who))
+                                .text_color(state.agent_words(who))
                                 .child(who.to_owned())
                         }))
                         .child(div().min_w_0().truncate().child(what.to_owned())),
@@ -810,6 +820,7 @@ fn nebula_mode(folders: bool, cx: &mut Context<AppModel>) -> AnyElement {
             .flex()
             .items_center()
             .rounded(px(4.0))
+            .control_corners()
             .text_size(px(10.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if folders == value {
@@ -832,8 +843,10 @@ fn nebula_mode(folders: bool, cx: &mut Context<AppModel>) -> AnyElement {
         .p(px(1.0))
         .flex()
         .rounded(px(6.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .child(side("ws-nebula-profile", "Profile", false, cx))
         .child(side("ws-nebula-folders", "Folders", true, cx))
         .into_any_element()
@@ -845,7 +858,7 @@ fn branch_mark(letter: &'static str) -> gpui::Div {
         .font_weight(FontWeight::BOLD)
         .font_family(theme::code_font())
         .text_size(px(10.5))
-        .text_color(theme::purple())
+        .text_color(theme::words(theme::purple()))
         .child(letter)
 }
 
@@ -909,9 +922,7 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
             base(0)
                 .id(("ws-root", at))
                 .debug_selector(move || format!("ws-root:{root:?}"))
-                .when(at > 0, |head| {
-                    head.border_t_1().border_color(theme::border())
-                })
+                .when(at > 0, |head| head.divider(Side::Top))
                 .text_size(px(12.0))
                 .font_weight(theme::strong())
                 .text_color(theme::text())
@@ -930,6 +941,7 @@ fn tree_row(model: &AppModel, at: usize, row: &Row, cx: &mut Context<AppModel>) 
                         .rounded_full()
                         .border_1()
                         .border_color(theme::border_strong())
+                        .control_edge(None)
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::text_subtle())
@@ -1108,13 +1120,12 @@ fn file_tree_row(
     base.id(("ws-file", at))
         .debug_selector(move || format!("ws-file:{selector}"))
         .relative()
-        .text_color(match tint {
-            Some(tint) => theme::mix(tint, theme::text(), 0.8),
-            None if ignored || dim => theme::text_subtle(),
-            None => theme::text(),
-        })
+        .text_color(tree_file_name_ink(tint, ignored || dim))
         .when(ignored, |row| row.italic())
-        .when(dim, |row| row.opacity(0.6))
+        .when(
+            dim && crate::appearance::profiles::active().is_v4(),
+            |row| row.opacity(0.6),
+        )
         .when(selected, |row| {
             row.bg(theme::accent_soft())
                 .text_color(theme::text())
@@ -1178,7 +1189,7 @@ fn file_tree_row(
                 .gap(px(2.0))
                 .font_family(theme::code_font())
                 .text_size(px(10.5))
-                .text_color(ink)
+                .text_color(theme::words(ink))
                 .child(icon(Icon::Star, px(10.0), ink))
                 .child(count.to_string())
         }))
@@ -1194,7 +1205,7 @@ fn file_tree_row(
                 .font_family(theme::code_font())
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(10.5))
-                .text_color(tint.unwrap_or_else(theme::danger))
+                .text_color(tree_change_ink(tint))
                 .child(letter)
         }))
         .children(
@@ -1204,6 +1215,18 @@ fn file_tree_row(
                 .map(branch_mark),
         )
         .into_any_element()
+}
+
+pub(crate) fn tree_file_name_ink(tint: Option<gpui::Rgba>, quiet: bool) -> gpui::Rgba {
+    match tint {
+        Some(tint) => theme::mix(theme::words(tint), theme::text(), 0.8),
+        None if quiet => theme::text_subtle(),
+        None => theme::text(),
+    }
+}
+
+pub(crate) fn tree_change_ink(tint: Option<gpui::Rgba>) -> gpui::Rgba {
+    theme::words(tint.unwrap_or_else(theme::danger))
 }
 
 // ------------------------------------------------------------------ center
@@ -1233,8 +1256,7 @@ fn mapping_question(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
         .flex()
         .items_center()
         .gap(px(8.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .text_size(px(12.0))
         .text_color(theme::text_muted())
         .child(icon(Icon::Star, px(13.0), theme::accent()))
@@ -1327,7 +1349,7 @@ fn center(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>)
     let body = body(model, &key, window, cx);
     column
         .children(mapping_question(model, cx))
-        .child(tabs(model, cx))
+        .child(tabs(model, window, cx))
         .child(super::view_bars::path_bar(model, &key, cx))
         .children(super::view_bars::banners(model, &key, cx))
         .children(super::pick::seek_line(model, cx))
@@ -1471,25 +1493,75 @@ pub(crate) fn tab_name(name: &str) -> (&str, &str) {
 
 /// The name of a tab in `room` pixels: cut in its middle when it is long, so the type is always
 /// there, right after the cut. Measured once for each name in each typeface.
-fn tab_words(name: &str, room: f32, cx: &gpui::App) -> SharedString {
+fn tab_words(name: &str, room: f32, italic: bool, window: &Window) -> SharedString {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    // One unwrapped 12.5 px regular run. Mode changes only its paint.
+    type Metric = (String, u32, &'static str, &'static str, u32, bool, u32);
     thread_local! {
-        static CUT: RefCell<HashMap<(String, u32, &'static str), SharedString>> = RefCell::default();
+        static CUT: RefCell<HashMap<Metric, SharedString>> = RefCell::default();
     }
     let face = theme::ui_font();
-    let asked = (name.to_owned(), room as u32, face);
+    let profile = crate::appearance::profiles::active().profile;
+    let asked = (
+        name.to_owned(),
+        room.to_bits(),
+        face,
+        profile.id(),
+        profile.version,
+        italic,
+        window.scale_factor().to_bits(),
+    );
     if let Some(cut) = CUT.with_borrow(|cut| cut.get(&asked).cloned()) {
         return cut;
     }
-    let system = cx.text_system();
-    let font = system.resolve_font(&gpui::font(face));
+    let system = window.text_system();
+    let mut font = gpui::font(face);
+    if italic {
+        font.style = gpui::FontStyle::Italic;
+    }
+    let id = system.resolve_font(&font);
     let wide = |c: char| {
         system
-            .advance(font, px(12.5), c)
+            .advance(id, px(12.5), c)
             .map_or(7.0, |advance| f32::from(advance.width))
     };
-    let cut = SharedString::from(cut_name(name, room, wide));
+    let mut label = cut_name(name, room, wide);
+    // A fallback glyph, a ligature or kerning can defeat the individual advances.
+    // Check the actual run on a cache miss, including the gap and extension.
+    let measured = |text: &str| {
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        f32::from(system.layout_line(text, px(12.5), &[run], None).width)
+    };
+    if measured(&label) > room {
+        let (stem, ext) = tab_name(name);
+        let tail = format!("…\u{200a}{ext}");
+        let mut prefix = label.strip_suffix(&tail).unwrap_or(stem).to_owned();
+        while prefix.pop().is_some() {
+            label = format!("{}{tail}", prefix.trim_end());
+            if measured(&label) <= room {
+                break;
+            }
+        }
+        // Even the extension may be wider than a tab with every badge.
+        // Keep its end visible. The tooltip always carries the whole path.
+        if prefix.is_empty() && measured(&label) > room {
+            for (index, _) in ext.char_indices().skip(1) {
+                label = format!("…{}", &ext[index..]);
+                if measured(&label) <= room {
+                    break;
+                }
+            }
+        }
+    }
+    let cut = SharedString::from(label);
     CUT.with_borrow_mut(|kept| {
         if kept.len() > 500 {
             kept.clear();
@@ -1517,7 +1589,7 @@ pub(crate) fn cut_name(name: &str, room: f32, wide: impl Fn(char) -> f32) -> Str
     format!("{}…\u{200a}{kind}", kept.trim_end())
 }
 
-fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+fn tabs(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.workspace_v4;
     let tabs: Vec<AnyElement> = state
         .tabs
@@ -1555,8 +1627,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .border_r_1()
-                .border_color(theme::border())
+                .divider(Side::Right)
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .when(tab.preview, |t| t.italic())
@@ -1596,7 +1667,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(tab_words(tab.key.name(), room, cx)),
+                        .child(tab_words(tab.key.name(), room, tab.preview, window)),
                 )
                 .children(sound)
                 .children(held.map(|agent| icon(Icon::Lock, px(11.0), state.agent_ink(&agent))))
@@ -1613,6 +1684,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .items_center()
                         .justify_center()
                         .rounded(px(4.0))
+                        .control_corners()
                         .hover(|s| s.bg(theme::border_strong()))
                         .on_click(cx.listener(move |model, _, _, cx| {
                             cx.stop_propagation();
@@ -1649,8 +1721,7 @@ fn tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 cx.notify();
             }
         }))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .children(tabs)
         .when(state.tab_tail > 0.0, |strip| {
             strip.child(div().flex_shrink_0().w(px(state.tab_tail)))
@@ -1869,5 +1940,83 @@ pub(crate) fn root_label(root: Root) -> &'static str {
         Root::Project => "Project",
         Root::Nebula => "Nebula",
         Root::Wiki => "Wiki",
+    }
+}
+
+#[cfg(all(test, windows))]
+mod appearance_tab_tests {
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::ThemeMode;
+    use gpui::{Application, Empty, TextRun, WindowOptions};
+    #[test]
+    fn appearance_tab_fits_the_measured_space_in_both_orders() {
+        Application::new().run(|cx| {
+            crate::appearance::load_fonts(cx);
+            cx.open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let _guard = theme::ThemeTestGuard::new();
+                    for profile in PROFILES.iter().chain(PROFILES.iter().rev()) {
+                        profiles::set_active(Look {
+                            profile,
+                            mode: ThemeMode::Light,
+                        });
+                        for name in [
+                            "WAVe_Read_Me_Please.rs",
+                            "logs_漢字漢字😀_e\u{301}_end.md",
+                            "very_long_identifier_00001.txt",
+                            "file.WWWWWWWW",
+                        ] {
+                            for (room, italic) in [
+                                (64., true),
+                                (88.25, false),
+                                (88.75, true),
+                                (100., false),
+                                (117., true),
+                            ] {
+                                let label = tab_words(name, room, italic, window);
+                                let mut font = gpui::font(theme::ui_font());
+                                if italic {
+                                    font.style = gpui::FontStyle::Italic;
+                                }
+                                let run = TextRun {
+                                    len: label.len(),
+                                    font,
+                                    color: gpui::black(),
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                };
+                                let line = window.text_system().shape_line(
+                                    label.clone(),
+                                    px(12.5),
+                                    &[run],
+                                    None,
+                                );
+                                assert!(
+                                    line.width <= px(room + 0.01),
+                                    "{} {label} {:?} {room}",
+                                    profile.id(),
+                                    line.width
+                                );
+                                if name == "file.WWWWWWWW" {
+                                    assert!(label.ends_with("WWW"));
+                                } else {
+                                    assert!(label.ends_with(tab_name(name).1));
+                                }
+                            }
+                        }
+                    }
+                    cx.new(|_| Empty)
+                },
+            )
+            .expect("window");
+            cx.quit();
+        });
     }
 }

@@ -115,7 +115,22 @@ pub(crate) fn lines(frames: &[LogFrame]) -> Vec<TermLine> {
     lines
 }
 
+fn dark_palette() -> Option<&'static crate::appearance::profiles::Palette> {
+    let look = crate::appearance::profiles::active();
+    (!look.is_v4()).then(|| look.in_mode(theme::ThemeMode::Dark).palette())
+}
+
 fn ink(tone: Tone) -> Rgba {
+    if let Some(p) = dark_palette() {
+        return rgb(match tone {
+            Tone::Plain => p.text,
+            Tone::Muted => p.subtle,
+            Tone::Good | Tone::Added => p.success,
+            Tone::Bad | Tone::Removed => p.danger,
+            Tone::Warn => p.warning.word,
+            Tone::Prompt => p.accent,
+        });
+    }
     rgb(match tone {
         Tone::Plain => INK,
         Tone::Muted => 0x6b7787,
@@ -129,13 +144,15 @@ fn ink(tone: Tone) -> Rgba {
 /// The recording up to the cursor, or all of it.
 pub(crate) fn view(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.logs_v4;
+    let palette = dark_palette();
+    let quiet = rgb(palette.map_or(QUIET, |p| p.subtle));
     let ground = || {
         div()
             .id("logs-terminal")
             .debug_selector(|| "logs-terminal".into())
             .size_full()
-            .bg(rgb(GROUND))
-            .text_color(rgb(INK))
+            .bg(rgb(palette.map_or(GROUND, |p| p.bg)))
+            .text_color(ink(Tone::Plain))
             .font_family(theme::terminal_font())
             .text_size(px(12.5))
             .line_height(px(LINE))
@@ -157,7 +174,7 @@ pub(crate) fn view(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         return ground()
             .px(px(16.0))
             .py(px(10.0))
-            .text_color(rgb(QUIET))
+            .text_color(quiet)
             .child(words)
             .into_any_element();
     };
@@ -166,7 +183,7 @@ pub(crate) fn view(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         return ground()
             .px(px(16.0))
             .py(px(10.0))
-            .text_color(rgb(QUIET))
+            .text_color(quiet)
             .child("The app no longer keeps the raw output of this run. What it did is in Blocks.")
             .into_any_element();
     }
@@ -222,14 +239,14 @@ pub(crate) fn view(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .filter(|_| index < header.len() + 1 + shown)
                     else {
                         if let Some(words) = header.get(index) {
-                            return row.text_color(rgb(0x6b7787)).child(words.clone());
+                            return row.text_color(ink(Tone::Muted)).child(words.clone());
                         }
                         if index == header.len() {
                             return row;
                         }
                         return row
                             .child(div().w(px(TIME)))
-                            .child(div().w(px(8.0)).h(px(15.0)).bg(rgb(INK)));
+                            .child(div().w(px(8.0)).h(px(15.0)).bg(ink(Tone::Plain)));
                     };
                     let at = index - header.len() - 1;
                     let second = |line: &TermLine| (start + line.elapsed) / 1_000;
@@ -238,7 +255,7 @@ pub(crate) fn view(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         div()
                             .w(px(TIME))
                             .flex_shrink_0()
-                            .text_color(rgb(QUIET))
+                            .text_color(quiet)
                             .when(new_time, |time| {
                                 time.child(clock_seconds(start + line.elapsed))
                             }),
@@ -301,5 +318,32 @@ mod tests {
                 (9, "last", Tone::Plain),
             ]
         );
+    }
+
+    #[test]
+    fn appearance_terminal_uses_the_dark_variant_in_both_modes_without_rewriting_ansi() {
+        use crate::appearance::profiles::{self, Look, PROFILES};
+        use crate::theme::ThemeMode;
+        let _guard = theme::ThemeTestGuard::new();
+        let source = "\x1b[31merror 🦀\x1b[0m\r\n\tvalue => 0";
+        let recording = lines(&[frame(1, source)]);
+        for profile in &PROFILES {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let p = look.in_mode(ThemeMode::Dark).palette();
+                for (tone, code) in [
+                    (Tone::Plain, p.text),
+                    (Tone::Muted, p.subtle),
+                    (Tone::Bad, p.danger),
+                    (Tone::Good, p.success),
+                    (Tone::Warn, p.warning.word),
+                    (Tone::Prompt, p.accent),
+                ] {
+                    assert_eq!(ink(tone), rgb(code), "{} {mode:?} {tone:?}", profile.id());
+                }
+                assert_eq!(recording, lines(&[frame(1, source)]));
+            }
+        }
     }
 }

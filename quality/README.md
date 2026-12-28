@@ -11,6 +11,8 @@ historical check applies to the source and environment identified in that report
 | Feature 28, to revisit at the end | [Caveats left open until the implementation ends](f28-open-items.md) |
 | Redaction of the execution timeline | [Quoted values kept by the redaction of the timeline, the fix and the repair of older rows](timeline-redaction-2026-12-24.md) |
 | Redaction of the audit tables | [Permission refusals, CLI subagent runs and agent summaries kept unredacted, the fix and the repair of older rows](audit-tables-redaction-2026-12-24.md) |
+| Feature 28 Sublayer 4G, technical views (12H) | [Workspace, Diff, editor, Logs, terminal, clean-context review fixes, and paired latency](f28-4g-technical-validation-2026-12-28.md) |
+| Feature 28 Sublayer 4G, shell and reading surfaces (12G) | [Shared shell, `HVC-GPUI-011`, reading surfaces, visual QA, and paired latency](f28-4g-reading-validation-2026-12-27.md) |
 | Feature 28 Sublayer 4G, profiles in Settings | [Six profiles tried on a sample and applied, saving before showing, reopening, and latency](f28-4g-settings-validation-2026-12-26.md) |
 | Feature 28 Sublayer 4G, typefaces | [Twelve embedded families, their origin and license, what Windows serves, cost and latency](f28-4g-fonts-validation-2026-12-26.md) |
 | Feature 28 Sublayer 4F | [Live icons on the rail, the plan quota as rings, `get_usage` as the first source of Claude, and latency](f28-4f-validation-2026-12-26.md) |
