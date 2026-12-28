@@ -21,6 +21,8 @@ use super::replay::{self, BAR_HEIGHT, Speed};
 use super::timeline::{Preset, between, clock, clock_seconds, when};
 use super::{Hover, Level, PulseView, sheet};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::pipelines_v4::world::Point2;
 use crate::theme;
@@ -49,7 +51,7 @@ pub(crate) fn mark_of(state: State) -> StateMark {
 }
 
 /// A state beside its words, in its colour.
-pub(crate) fn state_chip(state: State) -> AnyElement {
+pub(crate) fn state_chip_div(state: State) -> gpui::Div {
     let (ink, soft) = match state {
         State::NeedsYou => (theme::needs(), theme::needs_soft()),
         State::WaitingQuota => (theme::warning(), theme::warning_soft()),
@@ -70,17 +72,35 @@ pub(crate) fn state_chip(state: State) -> AnyElement {
         .flex()
         .items_center()
         .text_size(px(12.0))
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(state.words())
-        .into_any_element()
+}
+
+pub(crate) fn state_chip(state: State) -> AnyElement {
+    state_chip_div(state).into_any_element()
 }
 
 /// The ground of what floats over the stage.
 fn floats(bar: gpui::Div) -> gpui::Div {
-    bar.rounded(px(9.0))
+    floats_with_radius(bar, 9.0)
+}
+
+fn floats_with_radius(bar: gpui::Div, v4_radius: f32) -> gpui::Div {
+    let look = profiles::active();
+    bar.rounded(px(v4_radius))
+        .card_corners()
         .border_1()
-        .border_color(theme::border_strong())
-        .bg(theme::mix(theme::surface(), theme::bg(), 0.95))
+        .border_color(if look.is_v4() {
+            theme::border_strong()
+        } else {
+            look.sheet_edge()
+        })
+        .frame()
+        .bg(if look.is_v4() {
+            theme::mix(theme::surface(), theme::bg(), 0.95)
+        } else {
+            theme::surface()
+        })
         .shadow(theme::card_shadow())
         .occlude()
 }
@@ -355,6 +375,7 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             (runs, 0) => format!("{runs} runs"),
             (runs, failed) => format!("{runs} runs, {failed} failed"),
         };
+        let v4 = profiles::active().is_v4();
         div()
             .id(group.clone())
             .debug_selector(move || selector.clone())
@@ -368,9 +389,20 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             .pl(px(9.0))
             .pr(px(6.0))
             .rounded(px(7.0))
+            .row_corners()
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(theme::accent()))
+            .focus_visible(move |style| {
+                if v4 {
+                    style.border_color(theme::accent())
+                } else {
+                    style
+                        .border_2()
+                        .border_color(theme::accent())
+                        .pl(px(8.0))
+                        .pr(px(5.0))
+                }
+            })
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -437,15 +469,13 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             .opacity(presence)
             .occlude()
             .bg(theme::surface())
-            .border_r_1()
-            .border_color(theme::border())
+            .divider(Side::Right)
             .child(
                 div()
                     .h(px(lanes::RULER))
                     .pl(px(14.0))
                     .pr(px(8.0))
-                    .border_b_1()
-                    .border_color(theme::border())
+                    .divider(Side::Bottom)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -471,6 +501,7 @@ fn back(
     target: Level,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    let v4 = profiles::active().is_v4();
     floats(div())
         .h(px(30.0))
         .child(
@@ -479,16 +510,33 @@ fn back(
                 .debug_selector(move || id.into())
                 .tab_index(0)
                 .h_full()
-                .pl(px(8.0))
-                .pr(px(12.0))
                 .rounded(px(8.0))
+                .control_corners()
+                .when(v4, |btn| {
+                    btn.pl(px(8.0))
+                        .pr(px(12.0))
+                        .focus_visible(|style| style.bg(theme::hover_bg()))
+                })
+                .when(!v4, |btn| {
+                    btn.pl(px(7.0))
+                        .pr(px(11.0))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(|style| {
+                            style
+                                .bg(theme::accent_soft())
+                                .border_2()
+                                .border_color(theme::accent())
+                                .pl(px(6.0))
+                                .pr(px(10.0))
+                        })
+                })
                 .flex()
                 .items_center()
                 .gap(px(5.0))
                 .text_size(px(12.5))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover_bg()))
-                .focus_visible(|style| style.bg(theme::hover_bg()))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     if model.pulsations_v4.settled() {
                         model.go_in_pulsations(target.clone(), cx);
@@ -500,21 +548,33 @@ fn back(
         .into_any_element()
 }
 
-fn segment(
-    id: &'static str,
-    label: &'static str,
-    glyph: Option<Icon>,
-    selected: bool,
-    cx: &mut Context<AppModel>,
-    pick: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
-) -> AnyElement {
+pub(crate) fn segment_frame(id: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
+    let v4 = profiles::active().is_v4();
     div()
         .id(id)
         .debug_selector(move || id.into())
         .tab_index(0)
         .h(px(24.0))
-        .px(px(9.0))
         .rounded(px(6.0))
+        .control_corners()
+        .when(v4, |segment| {
+            segment
+                .px(px(9.0))
+                .focus_visible(|style| style.bg(theme::hover_bg()))
+        })
+        .when(!v4, |segment| {
+            segment
+                .px(px(8.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|style| {
+                    style
+                        .bg(theme::accent_soft())
+                        .border_2()
+                        .border_color(theme::accent())
+                        .px(px(7.0))
+                })
+        })
         .flex()
         .items_center()
         .gap(px(5.0))
@@ -527,11 +587,29 @@ fn segment(
         })
         .when(selected, |segment| {
             segment
-                .bg(theme::surface_hover())
-                .font_weight(FontWeight::MEDIUM)
+                .bg(if v4 {
+                    theme::surface_hover()
+                } else {
+                    theme::accent_soft()
+                })
+                .font_weight(if v4 {
+                    FontWeight::MEDIUM
+                } else {
+                    theme::strong()
+                })
         })
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.bg(theme::hover_bg()))
+}
+
+fn segment(
+    id: &'static str,
+    label: &'static str,
+    glyph: Option<Icon>,
+    selected: bool,
+    cx: &mut Context<AppModel>,
+    pick: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    segment_frame(id, selected)
         .on_click(cx.listener(move |model, _, _, cx| pick(model, cx)))
         .children(glyph.map(|glyph| {
             icon(
@@ -866,6 +944,7 @@ fn arrow(
     } else {
         ("pulse-before", Icon::ChevronLeft)
     };
+    let v4 = profiles::active().is_v4();
     Some(
         div()
             .id(selector)
@@ -874,12 +953,25 @@ fn arrow(
             .w(width)
             .h(height)
             .rounded(px(8.0))
+            .control_corners()
+            .when(!v4, |btn| {
+                btn.border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|style| {
+                        style
+                            .bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                    })
+            })
+            .when(v4, |btn| {
+                btn.focus_visible(|style| style.bg(theme::hover_bg()))
+            })
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover_bg()))
-            .focus_visible(|style| style.bg(theme::hover_bg()))
             .tooltip(text_tooltip(format!("{words}: {}, {began}", run.label())))
             .on_click(cx.listener(move |model, _, _, cx| {
                 model.go_beside_in_pulsations(forward, cx);
@@ -1091,7 +1183,7 @@ fn replay_bar(
             .right_0()
             .bottom_0()
             .child(
-                floats(div())
+                floats_with_radius(div(), 12.0)
                     .id("pulse-replay")
                     .debug_selector(|| "pulse-replay".into())
                     .absolute()
@@ -1099,7 +1191,6 @@ fn replay_bar(
                     .right(px(right))
                     .bottom(px(bottom))
                     .h(px(REPLAY_HEIGHT))
-                    .rounded(px(12.0))
                     .pl(px(8.0))
                     .pr(px(10.0))
                     .flex()
@@ -1179,6 +1270,7 @@ fn replay_bar(
 }
 
 fn live_button(live: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let v4 = profiles::active().is_v4();
     let ink = if live {
         theme::running()
     } else {
@@ -1190,13 +1282,20 @@ fn live_button(live: bool, cx: &mut Context<AppModel>) -> AnyElement {
         .tab_index(0)
         .flex_shrink_0()
         .h(px(26.0))
-        .px(px(9.0))
         .rounded_full()
         .border_1()
         .border_color(if live {
-            theme::mix(theme::running(), theme::border(), 0.55)
+            if v4 {
+                theme::mix(theme::running(), theme::border(), 0.55)
+            } else {
+                theme::running()
+            }
         } else {
             theme::border_strong()
+        })
+        .control_space(9.0, 0.0, theme::accent())
+        .when(v4, |button| {
+            button.focus_visible(|style| style.border_color(theme::accent()))
         })
         .when(live, |button| button.bg(theme::running_soft()))
         .flex()
@@ -1206,7 +1305,6 @@ fn live_button(live: bool, cx: &mut Context<AppModel>) -> AnyElement {
         .text_color(ink)
         .cursor_pointer()
         .hover(|style| style.border_color(theme::running()))
-        .focus_visible(|style| style.border_color(theme::accent()))
         .tooltip(text_tooltip("Back to what happens now"))
         .on_click(cx.listener(|model, _, _, cx| {
             model.pulsations_v4.replay.follow();
@@ -1643,7 +1741,7 @@ fn tip_at(
         )
         .children(lines.into_iter().map(|(text, color)| {
             div()
-                .when_some(color, |line, color| line.text_color(color))
+                .when_some(color, |line, color| line.text_color(theme::words(color)))
                 .child(text)
         }));
     let place = div().absolute().w(px(TIP_WIDTH)).flex();
@@ -1713,6 +1811,7 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
     } else {
         theme::text_muted()
     };
+    let v4 = profiles::active().is_v4();
     div()
         .id("pulsations-branch")
         .debug_selector(|| "pulsations-branch".into())
@@ -1720,13 +1819,16 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
         .flex_shrink_0()
         .tab_index(0)
         .h(px(24.0))
-        .px(px(8.0))
         .rounded(px(12.0))
         .border_1()
         .border_color(if chosen.is_some() {
             theme::accent()
         } else {
             theme::border_strong()
+        })
+        .control_space(8.0, 0.0, theme::accent())
+        .when(v4, |button| {
+            button.focus_visible(|style| style.border_color(theme::accent()))
         })
         .flex()
         .items_center()
@@ -1735,7 +1837,6 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
         .text_color(ink)
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface_hover()))
-        .focus_visible(|style| style.border_color(theme::accent()))
         .tooltip(text_tooltip(
             "See what ran on each branch. Your branch does not change.",
         ))
@@ -1850,16 +1951,24 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             let pulse = &state.pulses.pulses[*pulse];
             let label = state.pulses.pulse_label(pulse);
             let selector = format!("pulsations-found:{index}");
+            let v4 = profiles::active().is_v4();
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector.clone())
                 .h(px(32.0))
                 .px(px(12.0))
+                .row_corners()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .cursor_pointer()
-                .when(index == state.search_pick, |row| row.bg(theme::hover_bg()))
+                .when(index == state.search_pick, |row| {
+                    row.bg(if v4 {
+                        theme::hover_bg()
+                    } else {
+                        theme::accent_soft()
+                    })
+                })
                 .hover(|style| style.bg(theme::hover_bg()))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1925,4 +2034,49 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     )
     .with_priority(2)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use gpui::{Refineable, Style, Styled};
+
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    fn style(mut view: impl Styled) -> Style {
+        let mut style = Style::default();
+        style.refine(view.style());
+        style
+    }
+
+    #[test]
+    fn pulsations_floating_bars_follow_profile_card_corners_and_surface() {
+        let _guard = ThemeTestGuard::new();
+        for profile in &PROFILES {
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let s = style(floats(div()));
+                assert_eq!(
+                    s.corner_radii.top_left,
+                    px(profile.shape.card_radius).into(),
+                    "{}: floats must follow profile card_radius",
+                    look.label()
+                );
+                assert_eq!(
+                    s.background,
+                    Some(gpui::Fill::Color(theme::surface().into())),
+                    "{}: floats must use opaque profile surface",
+                    look.label()
+                );
+                assert_eq!(
+                    s.border_color,
+                    Some(look.sheet_edge().into()),
+                    "{}: floats must use profile sheet_edge",
+                    look.label()
+                );
+            }
+        }
+    }
 }

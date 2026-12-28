@@ -11,6 +11,7 @@ use super::history::{
 use super::lanes::ink_of;
 use super::pen::{Align, Ink, Pen};
 use super::timeline::clock;
+use crate::appearance::profiles;
 use crate::pipelines_v4::blocks::role_color;
 use crate::pipelines_v4::thumb::faded;
 use crate::pipelines_v4::world::{Point2, Rect};
@@ -126,12 +127,13 @@ pub(crate) fn paint(pen: &mut Pen<'_>, layout: &Layout, look: &TraceLook<'_>) {
     let [width, height] = layout.size;
     let body = Rect::new(0.0, TOP - 4.0, width, height - TOP - FOOT + 12.0);
     pen.layer(Rect::new(0.0, 44.0, width, height - 44.0), |pen| {
+        let divider = profiles::active().profile.shape.divider;
         pen.fill(
             Rect::new(0.0, 44.0, layout.left - 8.0, height - 44.0),
             theme::surface(),
         );
         pen.fill(
-            Rect::new(layout.left - 8.0, 44.0, 1.0, height - 44.0),
+            Rect::new(layout.left - 8.0, 44.0, divider, height - 44.0),
             theme::border(),
         );
         scale(pen, layout, body);
@@ -232,7 +234,15 @@ fn paint_row(
         pen.write(
             &run.order.to_string(),
             [18.0 + inside, middle + 3.4],
-            Ink::new(9.5, theme::surface()).strong(),
+            Ink::new(
+                9.5,
+                if reached && !profiles::active().is_v4() {
+                    theme::on_accent()
+                } else {
+                    theme::surface()
+                },
+            )
+            .strong(),
             Align::Centre,
             None,
         );

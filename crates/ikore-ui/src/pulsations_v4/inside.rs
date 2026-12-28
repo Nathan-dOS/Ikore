@@ -9,6 +9,7 @@ use super::lanes::ink_of;
 use super::map::letters;
 use super::pen::{Align, Ink, Pen};
 use super::replay::{Comet, Course, paint_comet};
+use crate::appearance::geometry;
 use crate::pipelines_v4::blocks::{
     action_title, agent_title, model_label, readable_id, role_color,
 };
@@ -349,7 +350,7 @@ pub(crate) fn paint_block(
     let radius = if block.action {
         rect.h * 0.38
     } else {
-        10.0 * k
+        geometry::card_radius(10.0) * k
     };
     pen.layer(rect.inflated(8.0), |pen| {
         if state.live() {
@@ -432,7 +433,7 @@ pub(crate) fn paint_block(
             // A second round is the news of a block: it goes on the right (`N220`).
             let turns = agent.map_or(0, |agent| rounds(agent, look.at));
             if turns > 1 {
-                let ink = Ink::new(small, theme::needs()).strong();
+                let ink = Ink::new(small, theme::words(theme::needs())).strong();
                 let at = [rect.right() - side, first];
                 room -= pen.write(&format!("↺ {turns}"), at, ink, Align::Right, None) + 6.0;
             }
@@ -480,7 +481,7 @@ pub(crate) fn paint_block(
             let color = match state {
                 State::Idle => theme::text_subtle(),
                 State::Done => theme::text_muted(),
-                state => ink_of(state),
+                state => theme::words(ink_of(state)),
             };
             pen.write(
                 &said,

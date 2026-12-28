@@ -9,6 +9,7 @@ use ikore_core::persistence_service::{RunLinkKind, TurnEnd, WaitFor};
 use super::history::{HOUR, Ms, Pulses, Run, State, agent_at, first_start};
 use super::pen::{Align, Ink, Pen, cut_curve};
 use super::timeline::{Span, Tick, next_day, shaded_day, ticks};
+use crate::appearance::profiles;
 use crate::motion;
 use crate::pipelines_v4::thumb::faded;
 use crate::pipelines_v4::world::{Point2, Rect};
@@ -331,12 +332,13 @@ fn ground(pen: &mut Pen<'_>, layout: &Layout, look: &Look<'_>, marks: &[Tick]) {
 
 fn ruler(pen: &mut Pen<'_>, layout: &Layout, marks: &[Tick]) {
     let width = layout.size[0];
+    let divider = profiles::active().profile.shape.divider;
     pen.fill(
         Rect::new(NAMES, 0.0, width - NAMES, RULER),
         theme::surface(),
     );
     pen.fill(
-        Rect::new(NAMES, RULER - 1.0, width - NAMES, 1.0),
+        Rect::new(NAMES, RULER - divider, width - NAMES, divider),
         theme::border(),
     );
     for mark in marks {
@@ -377,7 +379,15 @@ fn now_line(pen: &mut Pen<'_>, layout: &Layout, now: Ms) {
         Rect::new(x.round(), RULER, 1.0, field),
         faded(theme::running(), 0.65),
     );
-    let ink = Ink::new(10.5, theme::surface()).strong();
+    let ink = Ink::new(
+        10.5,
+        if profiles::active().is_v4() {
+            theme::surface()
+        } else {
+            theme::on_accent()
+        },
+    )
+    .strong();
     let wide = pen.measure("now", ink) + 12.0;
     pen.fill_round(
         Rect::new(x - wide * 0.5, RULER + 3.0, wide, 16.0),

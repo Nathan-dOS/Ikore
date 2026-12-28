@@ -634,3 +634,335 @@ fn every_situation_opens_its_card_at_the_narrowest_window(cx: &mut TestAppContex
         );
     }
 }
+
+fn hex_of(color: gpui::Rgba) -> u32 {
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b)
+}
+
+#[test]
+fn quota_ring_face_meets_contrast_and_invariance_across_all_profiles() {
+    use crate::appearance::profiles::{Look, PROFILES};
+    use crate::appearance::surface_tests::contrast;
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+            let p = look.palette();
+            let canvas = gpui::rgb(p.canvas);
+            let marker = gpui::rgb(p.marker);
+            let surface = gpui::rgb(p.surface);
+            let raised = gpui::rgb(p.raised);
+            let lit = gpui::rgb(p.lit);
+            let least = if mode == ThemeMode::Light { 3.15 } else { 3.1 };
+
+            assert_eq!(
+                face::ink(look, CliBackend::Codex, 0.0),
+                gpui::rgb(p.text),
+                "{}: Codex must match palette text",
+                look.label()
+            );
+            assert_eq!(
+                face::ink(look, CliBackend::Opencode, 0.0),
+                gpui::rgb(p.text),
+                "{}: Opencode must match palette text",
+                look.label()
+            );
+
+            for backend in FACES {
+                for slice in 0..=48 {
+                    let at = slice as f32 * 100.0 / 48.0;
+                    let ink = face::ink(look, backend, at);
+                    let inner = theme::mix(ink, canvas, face::inner_tone(mode));
+                    let slim = theme::mix(ink, raised, 0.8);
+
+                    for (label, fg, bg) in [
+                        ("outer on canvas", ink, canvas),
+                        ("inner on canvas", inner, canvas),
+                        ("outer on hover halo", ink, marker),
+                        ("inner on hover halo", inner, marker),
+                        ("card main on surface", ink, surface),
+                        ("card main on raised", ink, raised),
+                        ("card main on lit", ink, lit),
+                        ("card slim on surface", slim, surface),
+                        ("card slim on raised", slim, raised),
+                        ("card slim on lit", slim, lit),
+                    ] {
+                        let ratio = contrast(fg, bg);
+                        assert!(
+                            ratio >= 3.0 && ratio >= least - 0.05,
+                            "{} {backend:?} slice {slice} {label}: {ratio:.3} < {least}",
+                            look.label()
+                        );
+                    }
+                }
+            }
+
+            // No provider reads as failure danger at low quota in any look.
+            let red = theme::danger();
+            for backend in FACES {
+                for at in 0..=30 {
+                    let ink = face::ink(look, backend, at as f32);
+                    let far = (ink.r - red.r).abs() + (ink.g - red.g).abs() + (ink.b - red.b).abs();
+                    assert!(
+                        far > 0.12,
+                        "{} {backend:?} at {at}% reads too close to danger ({far:.3})",
+                        look.label()
+                    );
+                }
+            }
+        }
+    }
+
+    // Ikore Default Dark and High Contrast Dark remain invariant (raw dark stops).
+    for profile in [&PROFILES[0], &PROFILES[5]] {
+        let look = Look {
+            profile,
+            mode: ThemeMode::Dark,
+        };
+        assert_eq!(
+            hex_of(face::ink(look, CliBackend::Antigravity, 0.0)),
+            0x3f8dfc,
+            "{}: Antigravity slice 0 must stay raw",
+            look.label()
+        );
+        assert_eq!(
+            hex_of(face::ink(look, CliBackend::Gemini, 0.0)),
+            0xb877da,
+            "{}: Gemini slice 0 must stay raw",
+            look.label()
+        );
+        assert_eq!(
+            hex_of(face::ink(look, CliBackend::Claude, 0.0)),
+            0xe07f5c,
+            "{}: Claude must stay raw",
+            look.label()
+        );
+    }
+
+    // Industrial, Modern, Compact and Comfortable Dark lift low-contrast slices on hover/card.
+    assert_eq!(
+        hex_of(face::ink(
+            Look {
+                profile: &PROFILES[1],
+                mode: ThemeMode::Dark
+            },
+            CliBackend::Antigravity,
+            0.0
+        )),
+        0x4590fc
+    );
+    assert_eq!(
+        hex_of(face::ink(
+            Look {
+                profile: &PROFILES[2],
+                mode: ThemeMode::Dark
+            },
+            CliBackend::Antigravity,
+            0.0
+        )),
+        0x4b94fc
+    );
+    assert_eq!(
+        hex_of(face::ink(
+            Look {
+                profile: &PROFILES[2],
+                mode: ThemeMode::Dark
+            },
+            CliBackend::Gemini,
+            0.0
+        )),
+        0xba7bdb
+    );
+    assert_eq!(
+        hex_of(face::ink(
+            Look {
+                profile: &PROFILES[3],
+                mode: ThemeMode::Dark
+            },
+            CliBackend::Antigravity,
+            5.0 * 100.0 / 48.0
+        )),
+        0x508ef6
+    );
+    assert_eq!(
+        hex_of(face::ink(
+            Look {
+                profile: &PROFILES[4],
+                mode: ThemeMode::Dark
+            },
+            CliBackend::Antigravity,
+            0.0
+        )),
+        0x5097fc
+    );
+    assert_eq!(
+        hex_of(face::ink(
+            Look {
+                profile: &PROFILES[4],
+                mode: ThemeMode::Dark
+            },
+            CliBackend::Gemini,
+            0.0
+        )),
+        0xba7bdb
+    );
+
+    // Claude is included in light-mode firming across every profile.
+    for (profile, expected) in PROFILES
+        .iter()
+        .zip([0xb2441a, 0xa53f18, 0xb2441a, 0xb2441a, 0xac4119, 0xb9461a])
+    {
+        let look = Look {
+            profile,
+            mode: ThemeMode::Light,
+        };
+        let actual = hex_of(face::ink(look, CliBackend::Claude, 0.0));
+        assert_ne!(actual, 0xc4582f, "{}: Claude was not firmed", look.label());
+        assert_eq!(
+            actual,
+            expected,
+            "{}: Claude expected #{expected:06x}, got #{actual:06x}",
+            look.label()
+        );
+    }
+}
+
+#[test]
+fn quota_ring_profile_switching_in_both_orders_has_no_cache_pollution() {
+    use crate::appearance::profiles::{Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    let _guard = ThemeTestGuard::new();
+    let sample_slices = [0usize, 5, 12, 21, 36, 48];
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let measure = |index: usize| -> Vec<u32> {
+            let look = Look {
+                profile: &PROFILES[index],
+                mode,
+            };
+            profiles::set_active(look);
+            let mut out = Vec::new();
+            for backend in FACES {
+                for slice in sample_slices {
+                    let at = slice as f32 * 100.0 / 48.0;
+                    out.push(hex_of(face::ink(look, backend, at)));
+                }
+            }
+            out
+        };
+
+        let forward: Vec<Vec<u32>> = (0..PROFILES.len()).map(&measure).collect();
+        let mut reverse: Vec<Vec<u32>> = (0..PROFILES.len()).rev().map(&measure).collect();
+        reverse.reverse();
+        assert_eq!(
+            forward, reverse,
+            "switching profiles in reverse order polluted quota ink cache in {mode:?}"
+        );
+        for index in [0, 1, 5, 0, 4, 2, 3, 1, 5, 4] {
+            assert_eq!(
+                measure(index),
+                forward[index],
+                "interleaved switch polluted cache for {} in {mode:?}",
+                PROFILES[index].id()
+            );
+        }
+        // Profiles with distinct grounds must not share cached inks.
+        assert_ne!(
+            forward[0], forward[1],
+            "Default and Industrial must differ in {mode:?}"
+        );
+        assert_ne!(
+            forward[1], forward[5],
+            "Industrial and High Contrast must differ in {mode:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn quota_ring_threshold_counts_and_reduced_motion_hold_across_profiles(cx: &mut TestAppContext) {
+    use crate::appearance::profiles::{Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    let _theme = ThemeTestGuard::new();
+    let _motion = MotionTestGuard::new();
+    for look in [
+        Look {
+            profile: &PROFILES[1],
+            mode: ThemeMode::Light,
+        },
+        Look {
+            profile: &PROFILES[5],
+            mode: ThemeMode::Dark,
+        },
+    ] {
+        profiles::set_active(look);
+        assert_eq!(codex(30.0).centre(), Centre::Empty);
+        assert_eq!(codex(29.9).centre(), Centre::Count("29".into()));
+
+        let mut one = demo(41.0);
+        one.backends
+            .retain(|quota| quota.backend == CliBackend::Claude);
+        let cases: [(QuotaOverview, &[&'static str]); 4] = [
+            (overview(vec![]), &[]),
+            (one, &["quota-ring:claude"]),
+            (
+                demo(29.9),
+                &[
+                    "quota-ring:codex",
+                    "quota-ring:claude",
+                    "quota-ring:antigravity",
+                ],
+            ),
+            (
+                five(),
+                &[
+                    "quota-ring:codex",
+                    "quota-ring:claude",
+                    "quota-ring:antigravity",
+                    "quota-ring:opencode",
+                    "quota-ring:gemini",
+                ],
+            ),
+        ];
+        for (quota, selectors) in cases {
+            let mut cx = cx.clone();
+            crate::motion::set_qa_motion_override(Some(true));
+            let before = frames_asked();
+            let (model, visual) = open(&mut cx, quota);
+            assert_eq!(
+                frames_asked(),
+                before,
+                "{}: reduced motion asked for frames on open",
+                look.label()
+            );
+            assert_eq!(
+                visual.debug_bounds("quota-rings").is_some(),
+                !selectors.is_empty(),
+                "{}",
+                look.label()
+            );
+            for selector in selectors {
+                assert!(
+                    visual.debug_bounds(selector).is_some(),
+                    "{}: missing {selector}",
+                    look.label()
+                );
+            }
+            if selectors.contains(&"quota-ring:claude") {
+                let claude = ring(visual, "claude");
+                click(&model, visual, claude);
+                assert_eq!(card(&model, visual), Some(CliBackend::Claude));
+                assert_eq!(
+                    frames_asked(),
+                    before,
+                    "{}: reduced motion asked for frames on card open",
+                    look.label()
+                );
+            }
+        }
+    }
+}

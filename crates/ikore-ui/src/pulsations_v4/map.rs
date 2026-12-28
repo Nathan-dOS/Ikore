@@ -10,6 +10,7 @@ use super::history::{Ms, Pulse, Pulses, SECOND, State, agent_at, last_end};
 use super::lanes::{alive, ink_of};
 use super::pen::{Align, Ink, Pen, cut_curve, ramp};
 use super::replay::{Comet, Course, paint_comet};
+use crate::appearance::{geometry, profiles};
 use crate::pipelines_v4::InterPipelineArrow;
 use crate::pipelines_v4::stage::TileView;
 use crate::pipelines_v4::thumb::{faded, paint_grid};
@@ -274,7 +275,12 @@ pub(crate) fn paint_tile(
     pen.through(presence, |pen| {
         let area = on_screen.inflated(8.0);
         pen.layer(area, |pen| {
-            let radius = (14.0 * k).clamp(5.0, 14.0);
+            let radius = if profiles::active().is_v4() {
+                (14.0 * k).clamp(5.0, 14.0)
+            } else {
+                let base = geometry::card_radius(14.0);
+                (base * k).clamp((base * 0.35).min(5.0), base)
+            };
             let Some(index) = run else {
                 pen.frame(
                     on_screen,
@@ -353,7 +359,15 @@ fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state:
             theme::accent()
         },
     );
-    let ink = Ink::new(letters(11.0 * k), theme::surface()).strong();
+    let ink = Ink::new(
+        letters(11.0 * k),
+        if state != State::Idle && !profiles::active().is_v4() {
+            theme::on_accent()
+        } else {
+            theme::surface()
+        },
+    )
+    .strong();
     pen.write(
         &run.order.to_string(),
         [number[0], middle + ink.size * 0.36],
@@ -380,7 +394,7 @@ fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state:
         match state {
             State::Idle => theme::text_subtle(),
             State::Done => theme::text_muted(),
-            state => ink_of(state),
+            state => theme::words(ink_of(state)),
         },
     );
     let whole = pen.measure(&run.data.pipeline_name, ink) + 5.0 + wide;

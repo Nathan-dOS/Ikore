@@ -2021,28 +2021,7 @@ fn nav_rail(
         .py(px(py_val))
         .bg(theme::canvas())
         // Single floating Y-sliding elevator marker behind rail items (`N201`, `R141`, `R143`).
-        .child(
-            div()
-                .id("rail-elevator-marker")
-                .debug_selector(|| "rail-elevator-marker".into())
-                .absolute()
-                .top(px(marker_top))
-                .left(px(5.0))
-                .w(px(64.0))
-                .h(item_h)
-                .rounded(px(theme::RADIUS_MD))
-                .bg(theme::rail_marker_bg())
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .ml(px(1.0))
-                        .w(px(3.0))
-                        .h(bar_h)
-                        .rounded_full()
-                        .bg(theme::text()),
-                ),
-        )
+        .child(rail_marker_frame(marker_top, item_h, bar_h))
         .child(rail_screen_item(
             AppView::Home,
             0,
@@ -2128,6 +2107,34 @@ fn nav_rail(
     ))
 }
 
+pub(crate) fn rail_marker_frame(
+    marker_top: f32,
+    item_h: gpui::Pixels,
+    bar_h: gpui::Pixels,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("rail-elevator-marker")
+        .debug_selector(|| "rail-elevator-marker".into())
+        .absolute()
+        .top(px(marker_top))
+        .left(px(5.0))
+        .w(px(64.0))
+        .h(item_h)
+        .rounded(px(theme::RADIUS_MD))
+        .control_corners()
+        .bg(theme::rail_marker_bg())
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .ml(px(1.0))
+                .w(px(3.0))
+                .h(bar_h)
+                .rounded_full()
+                .bg(theme::text()),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rail_screen_item(
     view: AppView,
@@ -2168,6 +2175,7 @@ fn rail_screen_item(
     };
     let has_new = badge_count.is_some_and(|c| c > 0);
 
+    let v4 = crate::appearance::profiles::active().is_v4();
     let button = div()
         .id(id)
         .debug_selector(move || debug_id.to_string())
@@ -2176,6 +2184,7 @@ fn rail_screen_item(
         .w(px(64.0))
         .h(height)
         .rounded(px(theme::RADIUS_MD))
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()
@@ -2189,7 +2198,13 @@ fn rail_screen_item(
         .when(!selected, |item| {
             item.hover(|s| s.bg(theme::rail_marker_bg()).text_color(theme::text()))
         })
-        .focus_visible(|s| s.border_color(theme::accent()))
+        .focus_visible(move |s| {
+            if v4 {
+                s.border_color(theme::accent())
+            } else {
+                s.border_2().border_color(theme::accent())
+            }
+        })
         .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
         .on_click(cx.listener(move |model, _, window, cx| {
             model.dispatch_ui_command(UiCommand::Navigate(view), "rail", window, cx);
@@ -2231,7 +2246,7 @@ fn rail_screen_item(
                     .size(px(7.0))
                     .rounded_full()
                     .bg(if view == AppView::Pulsations {
-                        theme::needs()
+                        theme::words(theme::needs())
                     } else if view == AppView::Agents {
                         theme::danger()
                     } else {
@@ -2264,6 +2279,7 @@ fn rail_action_button(
     } else {
         theme::text_muted()
     };
+    let v4 = crate::appearance::profiles::active().is_v4();
     let button = div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -2272,6 +2288,7 @@ fn rail_action_button(
         .w(px(64.0))
         .h(height)
         .rounded(px(theme::RADIUS_MD))
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .flex()
@@ -2282,7 +2299,13 @@ fn rail_action_button(
         .text_color(ink)
         .when(selected, |b| b.bg(theme::rail_marker_bg()))
         .hover(|s| s.bg(theme::rail_marker_bg()).text_color(theme::text()))
-        .focus_visible(|s| s.border_color(theme::accent()))
+        .focus_visible(move |s| {
+            if v4 {
+                s.border_color(theme::accent())
+            } else {
+                s.border_2().border_color(theme::accent())
+            }
+        })
         .tooltip(crate::widgets::text_tooltip(tooltip_text))
         .on_click(cx.listener(move |model, _, window, cx| {
             handler(model, window, cx);

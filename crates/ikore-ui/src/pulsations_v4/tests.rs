@@ -908,3 +908,48 @@ fn words_say_how_long_and_how_much() {
     assert_eq!(tokens(Some(310_400)), "310k tokens");
     assert_eq!(tokens(Some(1_260_000)), "1.2M tokens");
 }
+
+#[test]
+fn pulsations_lanes_keep_neutral_done_and_orange_reserved_for_decisions() {
+    use crate::appearance::profiles::{self, Look, PROFILES, V4};
+    use crate::theme::{self, ThemeMode, ThemeTestGuard};
+
+    let _guard = ThemeTestGuard::new();
+    for profile in std::iter::once(&V4).chain(PROFILES.iter()) {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+
+            // Neutral completion in the lane: never green (success) and never red (danger).
+            let done = lanes::ink_of(State::Done);
+            assert_eq!(
+                done,
+                theme::text(),
+                "{}: Done must be neutral",
+                look.label()
+            );
+            assert_ne!(done, theme::success(), "{}", look.label());
+            assert_ne!(done, theme::danger(), "{}", look.label());
+
+            // Orange (`theme::needs()`) is strictly reserved for NeedsYou decisions.
+            assert_eq!(lanes::ink_of(State::NeedsYou), theme::needs());
+            for other in [
+                State::WaitingQuota,
+                State::Running,
+                State::Asking,
+                State::Queued,
+                State::Failed,
+                State::Cancelled,
+                State::Done,
+                State::Idle,
+            ] {
+                assert_ne!(
+                    lanes::ink_of(other),
+                    theme::needs(),
+                    "{}: {other:?} must not use decision orange",
+                    look.label()
+                );
+            }
+        }
+    }
+}

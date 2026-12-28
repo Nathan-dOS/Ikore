@@ -54,29 +54,37 @@ const GEMINI: [(f32, u32); 4] = [
     (100.0, 0xb877da),
 ];
 
-/// The provider's colour at `at`, from 0 to 100 along the bar, over the canvas of `look`.
+/// The provider's colour at `at`, from 0 to 100 along the bar, over the grounds of `look`.
 pub(crate) fn ink(look: Look, backend: CliBackend, at: f32) -> Rgba {
-    let light = look.mode == ThemeMode::Light;
-    let one = |dark: u32, bright: u32| gpui::rgb(if light { bright } else { dark });
     match backend {
-        CliBackend::Claude => one(0xe07f5c, 0xc4582f),
+        CliBackend::Claude => claude(look),
         CliBackend::Antigravity | CliBackend::Gemini => {
             let slice = (at / 100.0 * SLICES as f32).round() as usize;
             table(look, backend)[slice.min(SLICES)]
         }
-        _ => one(0xe6ebf1, 0x18202a),
+        _ => gpui::rgb(look.palette().text),
     }
 }
 
 type Table = [Rgba; SLICES + 1];
 
+const LOOKS: usize = PROFILES.len() + 1;
+
+/// Claude's colour is worked out once per look so it keeps contrast over the hover halo and card.
+fn claude(look: Look) -> Rgba {
+    static CLAUDE: [[OnceLock<Rgba>; 2]; LOOKS] = [const { [const { OnceLock::new() }; 2] }; LOOKS];
+    let light = look.mode == ThemeMode::Light;
+    *CLAUDE[look.place()][usize::from(light)].get_or_init(|| {
+        let base = gpui::rgb(if light { 0xc4582f } else { 0xe07f5c });
+        adapt(look, base)
+    })
+}
+
 /// The spectrum is worked out once for each look: the grounds of two profiles are not the same.
 fn table(look: Look, backend: CliBackend) -> &'static Table {
-    const LOOKS: usize = PROFILES.len() + 1;
     static TABLES: [[OnceLock<Table>; 4]; LOOKS] =
         [const { [const { OnceLock::new() }; 4] }; LOOKS];
     let light = look.mode == ThemeMode::Light;
-    let ground = gpui::rgb(look.palette().canvas);
     let stops: &[(f32, u32)] = if backend == CliBackend::Gemini {
         &GEMINI
     } else {
@@ -86,9 +94,50 @@ fn table(look: Look, backend: CliBackend) -> &'static Table {
     TABLES[look.place()][index].get_or_init(|| {
         std::array::from_fn(|slice| {
             let color = between(stops, slice as f32 * 100.0 / SLICES as f32);
-            if light { firm(color, ground) } else { color }
+            adapt(look, color)
         })
     })
+}
+
+fn adapt(look: Look, color: Rgba) -> Rgba {
+    if look.mode == ThemeMode::Light {
+        firm(color, |candidate| passes(look, candidate))
+    } else {
+        lift(color, |candidate| passes(look, candidate))
+    }
+}
+
+fn snap(color: Rgba) -> Rgba {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+    Rgba {
+        r: byte(color.r),
+        g: byte(color.g),
+        b: byte(color.b),
+        a: 1.0,
+    }
+}
+
+/// Whether `color` holds >= 3.1:1 (dark) or >= 3.15:1 (light) on the canvas, under the pointer
+/// hover halo (`marker`), and on every card bar ground (`surface`, `raised`, `lit`).
+fn passes(look: Look, color: Rgba) -> bool {
+    let p = look.palette();
+    let canvas = gpui::rgb(p.canvas);
+    let marker = gpui::rgb(p.marker);
+    let surface = gpui::rgb(p.surface);
+    let raised = gpui::rgb(p.raised);
+    let lit = gpui::rgb(p.lit);
+    let least = if look.mode == ThemeMode::Light {
+        3.15
+    } else {
+        3.1
+    };
+    let inner = snap(theme::mix(color, canvas, inner_tone(look.mode)));
+    let slim = snap(theme::mix(color, raised, 0.8));
+    contrast(inner, canvas) >= least
+        && contrast(inner, marker) >= least
+        && [surface, raised, lit]
+            .into_iter()
+            .all(|ground| contrast(slim, ground) >= least && contrast(color, ground) >= least)
 }
 
 fn between(stops: &[(f32, u32)], at: f32) -> Rgba {
@@ -99,26 +148,39 @@ fn between(stops: &[(f32, u32)], at: f32) -> Rgba {
         .max(1);
     let ((p0, c0), (p1, c1)) = (stops[next - 1], stops[next]);
     let part = ((at - p0) / (p1 - p0)).clamp(0.0, 1.0);
-    theme::mix(gpui::rgb(c1), gpui::rgb(c0), part)
+    snap(theme::mix(gpui::rgb(c1), gpui::rgb(c0), part))
 }
 
-/// On the light theme each colour gets only as dark as it needs to stand out from the ground,
-/// moving away from grey so it stays the same colour.
-fn firm(color: Rgba, ground: Rgba) -> Rgba {
+/// On a light look each colour gets only as dark as it needs to stand out from canvas, hover halo
+/// and card grounds, moving away from grey so it stays the same colour.
+fn firm(color: Rgba, passes: impl Fn(Rgba) -> bool) -> Rgba {
     let (mut out, mut part) = (color, 1.0_f32);
-    while part > 0.4 && contrast(theme::mix(out, ground, INNER_LIGHT), ground) < 3.15 {
+    while part > 0.4 && !passes(out) {
         part -= 0.03;
         let (r, g, b) = (color.r * part, color.g * part, color.b * part);
         let grey = (r + g + b) / 3.0;
         let away = |value: f32| (grey + (value - grey) * 1.25).clamp(0.0, 1.0);
-        out = Rgba {
+        out = snap(Rgba {
             r: away(r),
             g: away(g),
             b: away(b),
             a: 1.0,
-        };
+        });
     }
     out
+}
+
+/// On a dark look each colour gets only as light as it needs to stand out from canvas, hover halo
+/// and card grounds; looks whose dark grounds already pass stay unchanged (`i == 0`).
+fn lift(color: Rgba, passes: impl Fn(Rgba) -> bool) -> Rgba {
+    let white = gpui::rgb(0xffffff);
+    for step in 0..34 {
+        let out = snap(theme::mix(white, color, step as f32 * 0.03));
+        if passes(out) {
+            return out;
+        }
+    }
+    white
 }
 
 const INNER_DARK: f32 = 0.8;
@@ -138,7 +200,7 @@ pub(super) fn inner_tone(mode: ThemeMode) -> f32 {
 pub(super) fn contrast(a: Rgba, b: Rgba) -> f32 {
     let light = |color: Rgba| {
         let part = |value: f32| {
-            if value <= 0.039_28 {
+            if value <= 0.040_45 {
                 value / 12.92
             } else {
                 ((value + 0.055) / 1.055).powf(2.4)

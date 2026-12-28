@@ -144,3 +144,135 @@ fn reduced_motion_and_a_rail_at_rest_ask_for_no_frame(cx: &mut TestAppContext) {
     assert!(take_plays().is_empty());
     assert_eq!(frames_asked(), before, "a rail at rest asked for frames");
 }
+
+#[gpui::test]
+fn rail_live_icons_keep_triggers_reduced_motion_and_contrast_across_profiles(
+    cx: &mut TestAppContext,
+) {
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::appearance::surface_tests::contrast;
+    use crate::theme::{self, ThemeMode, ThemeTestGuard};
+
+    let _theme = ThemeTestGuard::new();
+    let _motion = MotionTestGuard::new();
+
+    // Rail text, icons and attention marks keep contrast over canvas and active marker in all looks.
+    for profile in &PROFILES {
+        let (letter, mark) = if profile.id() == "high-contrast" {
+            (7.0, 4.5)
+        } else {
+            (4.5, 3.0)
+        };
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+            // Inactive buttons paint text_muted() over canvas(); active/hovered buttons paint
+            // text() over rail_marker_bg(); focus rings and attention dots sit over both grounds.
+            for ink in [theme::text(), theme::text_muted()] {
+                let ratio = contrast(ink, theme::canvas());
+                assert!(
+                    ratio >= letter,
+                    "{}: rail ink {ink:?} on canvas gave {ratio:.2} < {letter}",
+                    look.label()
+                );
+            }
+            let active_ratio = contrast(theme::text(), theme::rail_marker_bg());
+            assert!(
+                active_ratio >= letter,
+                "{}: active rail text on marker gave {active_ratio:.2} < {letter}",
+                look.label()
+            );
+            for ground in [theme::canvas(), theme::rail_marker_bg()] {
+                for dot in [
+                    theme::words(theme::needs()),
+                    theme::danger(),
+                    theme::accent(),
+                ] {
+                    let ratio = contrast(dot, ground);
+                    assert!(
+                        ratio >= mark,
+                        "{}: rail mark {dot:?} on {ground:?} gave {ratio:.2} < {mark}",
+                        look.label()
+                    );
+                }
+            }
+        }
+    }
+
+    // Live triggers, zero focus shift and reduced motion hold under 2 px profiles.
+    for look in [
+        Look {
+            profile: &PROFILES[1],
+            mode: ThemeMode::Light,
+        },
+        Look {
+            profile: &PROFILES[5],
+            mode: ThemeMode::Dark,
+        },
+    ] {
+        profiles::set_active(look);
+        crate::motion::set_qa_motion_override(Some(false));
+        let mut cx = cx.clone();
+        cx.update(crate::shell::register_navigation_keybindings);
+        let (model, visual) = open(&mut cx, 900.0);
+        hover(&model, visual, away());
+
+        let rest_bounds: Vec<(&str, gpui::Bounds<Pixels>)> = RAIL
+            .iter()
+            .map(|(sel, _)| (*sel, visual.debug_bounds(sel).expect(sel)))
+            .collect();
+
+        for (selector, icon) in [
+            ("rail-nav-forge", "rail-anim-forge"),
+            ("rail-nav-workspace", "rail-anim-workspace"),
+            ("rail-settings", "rail-action-anim:rail-settings"),
+        ] {
+            let place = visual.debug_bounds(selector).expect(selector).center();
+            crate::animated_icon::forget_plays();
+            hover(&model, visual, place);
+            assert_eq!(
+                take_plays(),
+                [icon],
+                "{}: hovering {selector} did not play {icon}",
+                look.label()
+            );
+            hover(&model, visual, away());
+        }
+
+        // Tabbing through the rail must not shift any button's width or height.
+        for _ in 0..30 {
+            visual.update(|window, _| window.focus_next());
+            settle(&model, visual);
+            for (sel, expected) in &rest_bounds {
+                let now = visual.debug_bounds(sel).expect(sel);
+                assert_eq!(
+                    now.size,
+                    expected.size,
+                    "{}: focus shifted size of {sel}",
+                    look.label()
+                );
+            }
+        }
+
+        // Reduced motion stays completely still.
+        crate::motion::set_qa_motion_override(Some(true));
+        crate::animated_icon::forget_plays();
+        let before = frames_asked();
+        for (selector, _) in [
+            ("rail-nav-forge", "rail-anim-forge"),
+            ("rail-nav-workspace", "rail-anim-workspace"),
+        ] {
+            let place = visual.debug_bounds(selector).expect(selector).center();
+            hover(&model, visual, place);
+            visual.simulate_mouse_down(place, MouseButton::Left, Modifiers::default());
+            settle(&model, visual);
+        }
+        assert_eq!(
+            frames_asked(),
+            before,
+            "{}: reduced motion asked for frames",
+            look.label()
+        );
+        assert!(take_plays().is_empty(), "{}", look.label());
+    }
+}

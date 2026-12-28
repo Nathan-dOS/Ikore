@@ -340,6 +340,7 @@ fn waiting_rows(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement>
                 .px_2()
                 .py_1()
                 .rounded_md()
+                .row_corners()
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()))
                 .on_click(cx.listener(move |model, _, window, cx| match &target {
@@ -441,6 +442,76 @@ fn waiting_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     }
 }
 
+pub(crate) fn step_row_frame(
+    id: SharedString,
+    selector: SharedString,
+    primary: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let v4 = crate::appearance::profiles::active().is_v4();
+    let ink = if primary {
+        theme::accent()
+    } else {
+        theme::text()
+    };
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .tab_index(0)
+        .h(px(30.0))
+        .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(px(13.0))
+        .text_color(ink)
+        .cursor_pointer()
+        .when(v4, |row| {
+            row.px(px(8.0))
+                .focus_visible(|style| style.bg(theme::accent_soft()))
+                .when(primary, |row| {
+                    row.bg(theme::accent_soft())
+                        .font_weight(FontWeight::MEDIUM)
+                        .border_1()
+                        .border_color(theme::accent_soft())
+                        .hover(|style| style.border_color(theme::accent()))
+                })
+                .when(!primary, |row| {
+                    row.hover(|style| style.bg(theme::surface_hover()))
+                })
+        })
+        .when(!v4, |row| {
+            row.when(primary, |row| {
+                row.px(px(8.0))
+                    .bg(theme::accent_soft())
+                    .font_weight(theme::strong())
+                    .border_1()
+                    .border_color(theme::accent_soft())
+                    .hover(|style| style.border_color(theme::accent()))
+                    .focus_visible(|style| {
+                        style
+                            .bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                            .px(px(7.0))
+                    })
+            })
+            .when(!primary, |row| {
+                row.px(px(7.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .focus_visible(|style| {
+                        style
+                            .bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                            .px(px(6.0))
+                    })
+            })
+        })
+}
+
 /// What to do next: the most useful step stands out and the others follow (`UF9`).
 fn actions_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let steps = crate::flow::next_steps(model, cx);
@@ -465,30 +536,7 @@ fn actions_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         } else {
             theme::text()
         };
-        div()
-            .id(id)
-            .debug_selector(move || selector.to_string())
-            .tab_index(0)
-            .h(px(30.0))
-            .px(px(8.0))
-            .rounded(px(theme::RADIUS_BTN))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .text_size(px(13.0))
-            .text_color(ink)
-            .cursor_pointer()
-            .focus_visible(|style| style.bg(theme::accent_soft()))
-            .when(primary, |row| {
-                row.bg(theme::accent_soft())
-                    .font_weight(FontWeight::MEDIUM)
-                    .border_1()
-                    .border_color(theme::accent_soft())
-                    .hover(|style| style.border_color(theme::accent()))
-            })
-            .when(!primary, |row| {
-                row.hover(|style| style.bg(theme::surface_hover()))
-            })
+        step_row_frame(id, selector, primary)
             .on_click(cx.listener(move |model, _, window, cx| {
                 model.run_next_step(target.clone(), window, cx);
             }))

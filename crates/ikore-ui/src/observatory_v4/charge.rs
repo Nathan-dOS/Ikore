@@ -657,12 +657,17 @@ fn fact(name: &'static str, value: String, more: Option<AnyElement>) -> AnyEleme
 }
 
 fn bar(part: f32) -> AnyElement {
+    let track = if crate::appearance::profiles::active().is_v4() {
+        theme::border()
+    } else {
+        theme::rail_marker_bg()
+    };
     div()
         .debug_selector(|| "charge-bar".into())
         .h(px(4.0))
         .flex_shrink_0()
         .rounded_full()
-        .bg(theme::border())
+        .bg(track)
         .overflow_hidden()
         .child(
             div()
@@ -776,7 +781,9 @@ pub(crate) fn onboarding(
         .children(
             ways.into_iter()
                 .map(|(id, title, text, choice, suggested)| {
+                    use crate::appearance::geometry::Surface;
                     let selector = format!("onboarding:{place}:{id}");
+                    let v4 = crate::appearance::profiles::active().is_v4();
                     div()
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector.clone())
@@ -784,9 +791,20 @@ pub(crate) fn onboarding(
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(theme::RADIUS_MD))
+                        .row_corners()
                         .border_1()
                         .border_color(gpui::transparent_black())
-                        .focus_visible(|style| style.border_color(theme::accent()))
+                        .focus_visible(move |style| {
+                            if v4 {
+                                style.border_color(theme::accent())
+                            } else {
+                                style
+                                    .border_2()
+                                    .border_color(theme::accent())
+                                    .px(px(9.0))
+                                    .py(px(7.0))
+                            }
+                        })
                         .flex()
                         .items_start()
                         .gap(px(10.0))
@@ -907,13 +925,36 @@ fn left_out(counts: &ChargeCountsV1, open: bool, cx: &mut Context<AppModel>) -> 
     if files == 0 {
         return Vec::new();
     }
+    use crate::appearance::geometry::Surface;
+    let v4 = crate::appearance::profiles::active().is_v4();
     let more = div()
         .id("charge-left-out")
         .debug_selector(|| "charge-left-out".into())
         .tab_index(0)
         .cursor_pointer()
         .text_color(theme::accent())
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .when(v4, |style| {
+            style.focus_visible(|style| style.bg(theme::accent_soft()))
+        })
+        .when(!v4, |style| {
+            style
+                .mx(px(-4.0))
+                .my(px(-2.0))
+                .px(px(3.0))
+                .py(px(1.0))
+                .rounded_sm()
+                .control_corners()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|style| {
+                    style
+                        .bg(theme::accent_soft())
+                        .border_2()
+                        .border_color(theme::accent())
+                        .px(px(2.0))
+                        .py(px(0.0))
+                })
+        })
         .on_click(cx.listener(|model, _, _, cx| {
             let desk = &mut model.observatory_v4.charge;
             desk.left_out = !desk.left_out;
@@ -1000,6 +1041,8 @@ fn limits(
                 .into_any_element(),
         );
     }
+    use crate::appearance::geometry::Surface;
+    let v4 = crate::appearance::profiles::active().is_v4();
     lines.push(
         div()
             .id("charge-quota")
@@ -1009,8 +1052,27 @@ fn limits(
             .items_center()
             .gap(px(8.0))
             .rounded(px(6.0))
+            .row_corners()
             .cursor_pointer()
-            .focus_visible(|style| style.bg(theme::accent_soft()))
+            .when(v4, |style| {
+                style.focus_visible(|style| style.bg(theme::accent_soft()))
+            })
+            .when(!v4, |style| {
+                style
+                    .mx(px(-5.0))
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|style| {
+                        style
+                            .bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                            .px(px(3.0))
+                            .py(px(1.0))
+                    })
+            })
             .text_size(px(12.5))
             .when(!busy, |line| {
                 line.on_click(cx.listener(move |model, _, _, cx| {
@@ -1311,7 +1373,7 @@ pub(crate) fn card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEl
         lines.push(
             quiet(error.clone())
                 .debug_selector(|| "charge-error".into())
-                .text_color(theme::warning())
+                .text_color(theme::words(theme::warning()))
                 .into_any_element(),
         );
     }

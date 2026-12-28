@@ -14,6 +14,8 @@ use super::chart::{Galaxy, Kind, Note, Reader, RegionId, broken, percent};
 use super::view::{ago, state_words};
 use super::{ObservatoryV4, PanelTab};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::pipelines_v4::world::Rect;
 use crate::pulsations_v4::pen::Pen;
@@ -66,8 +68,13 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                     cx.notify();
                 }))
                 .into_any_element()
-        } else {
+        } else if profiles::active().is_v4() {
             frame.opacity(0.35).cursor_default().into_any_element()
+        } else {
+            frame
+                .text_color(theme::text_subtle())
+                .cursor_default()
+                .into_any_element()
         }
     });
     // Another thing on the panel is another page: only what grows by itself is held still.
@@ -109,8 +116,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .flex_shrink_0()
                 .h(px(38.0))
                 .px(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -150,8 +156,7 @@ fn head(
         .px(px(14.0))
         .pt(px(12.0))
         .pb(px(10.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(5.0))
@@ -198,8 +203,7 @@ fn section(title: impl Into<SharedString>, aside: Vec<AnyElement>) -> gpui::Div 
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -233,8 +237,10 @@ pub(crate) fn next_card() -> gpui::Div {
     div()
         .p(px(10.0))
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -278,19 +284,25 @@ fn mono(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-fn amber_chip(text: String) -> AnyElement {
+pub(crate) fn amber_chip_div(text: String) -> gpui::Div {
     div()
         .flex_shrink_0()
         .h(px(19.0))
         .px(px(7.0))
         .rounded_full()
-        .bg(theme::mix(theme::amber(), theme::surface(), 0.16))
+        .bg(theme::pill_ground(
+            theme::amber(),
+            theme::mix(theme::amber(), theme::surface(), 0.16),
+        ))
         .flex()
         .items_center()
         .text_size(px(11.5))
-        .text_color(theme::amber())
+        .text_color(theme::words(theme::amber()))
         .child(text)
-        .into_any_element()
+}
+
+fn amber_chip(text: String) -> AnyElement {
+    amber_chip_div(text).into_any_element()
 }
 
 fn kv(key: &'static str, value: impl IntoElement) -> AnyElement {
@@ -333,6 +345,7 @@ fn entry(
 ) -> AnyElement {
     let selector = line.id.clone();
     let points = line.points;
+    let v4 = profiles::active().is_v4();
     div()
         .id(SharedString::from(line.id.clone()))
         .child(crate::steady::mark(line.id))
@@ -342,9 +355,20 @@ fn entry(
         .px(px(6.0))
         .py(px(4.0))
         .rounded(px(6.0))
+        .row_corners()
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(move |style| {
+            if v4 {
+                style.border_color(theme::accent())
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(5.0))
+                    .py(px(3.0))
+            }
+        })
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -502,6 +526,7 @@ fn sky_head(model: &AppModel, galaxy: Option<&Galaxy>, cx: &mut Context<AppModel
                 .rounded_full()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface_raised())
                 .flex()
                 .items_center()
@@ -925,6 +950,7 @@ fn region_row(galaxy: &Galaxy, top: usize, cx: &mut Context<AppModel>) -> AnyEle
     let region = &galaxy.land.tops[top];
     let part = region.charted;
     let selector = format!("sky-region:{}", region.path);
+    let v4 = profiles::active().is_v4();
     // The light of a region, from the blue of the Sky to white.
     let (dim, bright) = (gpui::rgb(0x6d8fd6), gpui::rgb(0xcfe0ff));
     let bright = if theme::is_dark() {
@@ -940,9 +966,20 @@ fn region_row(galaxy: &Galaxy, top: usize, cx: &mut Context<AppModel>) -> AnyEle
         .px(px(6.0))
         .py(px(4.0))
         .rounded(px(6.0))
+        .row_corners()
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(move |style| {
+            if v4 {
+                style.border_color(theme::accent())
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(5.0))
+                    .py(px(3.0))
+            }
+        })
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface_hover()))
         .on_click(cx.listener(move |model, _, _, cx| {
@@ -976,18 +1013,25 @@ fn region_row(galaxy: &Galaxy, top: usize, cx: &mut Context<AppModel>) -> AnyEle
             div()
                 .h(px(4.0))
                 .rounded_full()
-                .bg(theme::border())
+                .bg(if v4 {
+                    theme::border()
+                } else {
+                    theme::rail_marker_bg()
+                })
                 .overflow_hidden()
                 .child(
                     div()
                         .h_full()
                         .rounded_full()
                         .w(gpui::relative(part.unwrap_or(0.0)))
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(dim, 0.0),
-                            linear_color_stop(bright, 1.0),
-                        )),
+                        .when(v4, |fill| {
+                            fill.bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(dim, 0.0),
+                                linear_color_stop(bright, 1.0),
+                            ))
+                        })
+                        .when(!v4, |fill| fill.bg(theme::running())),
                 ),
         )
         .into_any_element()
@@ -1001,18 +1045,22 @@ fn kinds(state: &ObservatoryV4, galaxy: &Galaxy, cx: &mut Context<AppModel>) -> 
         .map(|(kind, count)| {
             let chosen = state.kind == Some(kind);
             let selector = format!("sky-kind:{}", kind.words());
+            let v4 = profiles::active().is_v4();
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector.clone())
                 .tab_index(0)
                 .h(px(24.0))
-                .px(px(9.0))
                 .rounded_full()
                 .border_1()
                 .border_color(if chosen {
                     theme::accent()
                 } else {
                     theme::border_strong()
+                })
+                .control_space(9.0, 0.0, theme::accent())
+                .when(v4, |chip| {
+                    chip.focus_visible(|style| style.border_color(theme::accent()))
                 })
                 .when(chosen, |chip| chip.bg(theme::accent_soft()))
                 .flex()
@@ -1026,7 +1074,6 @@ fn kinds(state: &ObservatoryV4, galaxy: &Galaxy, cx: &mut Context<AppModel>) -> 
                 })
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()))
-                .focus_visible(|style| style.border_color(theme::accent()))
                 .on_click(cx.listener(move |model, _, _, cx| model.toggle_sky_kind(kind, cx)))
                 .child(kind.words())
                 .child(number(count))
@@ -1298,8 +1345,7 @@ fn note_tab(
         div()
             .px(px(14.0))
             .py(px(12.0))
-            .border_b_1()
-            .border_color(theme::border())
+            .divider(Side::Bottom)
             .children(facts)
             .into_any_element(),
     );
@@ -1518,8 +1564,7 @@ fn star_tab(
         div()
             .px(px(14.0))
             .py(px(12.0))
-            .border_b_1()
-            .border_color(theme::border())
+            .divider(Side::Bottom)
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -1746,6 +1791,7 @@ fn coordinates(
             .map(|line| line.len() - line.trim_start().len())
             .min()
             .unwrap_or(0);
+        let v4 = profiles::active().is_v4();
         let rows = code.lines.iter().enumerate().map(|(index, text)| {
             let text = text.get(margin..).unwrap_or_default().to_owned();
             let line = code.first + index as u32;
@@ -1756,7 +1802,11 @@ fn coordinates(
                 .gap(px(10.0))
                 .whitespace_nowrap()
                 .when(hit, |row| {
-                    row.bg(theme::mix(gpui::rgb(0x6d8fd6), theme::bg(), 0.2))
+                    row.bg(if v4 {
+                        theme::mix(gpui::rgb(0x6d8fd6), theme::bg(), 0.2)
+                    } else {
+                        theme::accent_soft()
+                    })
                 })
                 .child(
                     div()
@@ -1776,12 +1826,18 @@ fn coordinates(
                 .mt(px(8.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
+                .card_corners()
                 .border_1()
                 .border_color(if bad {
-                    theme::mix(theme::amber(), theme::border(), 0.35)
+                    if v4 {
+                        theme::mix(theme::amber(), theme::border(), 0.35)
+                    } else {
+                        theme::amber()
+                    }
                 } else {
                     theme::border()
                 })
+                .frame()
                 .bg(theme::bg())
                 .font_family(theme::code_font())
                 .text_size(px(11.5))

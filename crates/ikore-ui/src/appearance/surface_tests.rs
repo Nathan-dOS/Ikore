@@ -620,3 +620,131 @@ fn appearance_lote3_review_technical_contrast_and_controls() {
         }
     }
 }
+
+#[test]
+fn appearance_lote4a_exceptions_keep_contrast_corners_and_full_opacity() {
+    use crate::context_rail;
+    use crate::observatory_v4;
+    use crate::pulsations_v4::{self, history::State};
+    use crate::shell;
+    use crate::theme::{self, night};
+
+    let _guard = ThemeTestGuard::new();
+    let plate = gpui::rgb(0x090d15);
+    for profile in &PROFILES {
+        let floor = if profile.id() == "high-contrast" {
+            7.0
+        } else {
+            4.5
+        };
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+
+            // Observatory: accent over the always-night Sky stays readable in Dark and Light.
+            let sky_accent = observatory_v4::view::night_accent();
+            let sky_ratio = contrast(sky_accent, plate);
+            assert!(
+                sky_ratio >= floor,
+                "{}: observatory night_accent gave {sky_ratio:.2} < {floor}",
+                look.label()
+            );
+
+            // Observatory: amber chip uses opaque pill ground and word ink.
+            let amber_chip = style(observatory_v4::panel::amber_chip_div("2 to repair".into()));
+            assert_eq!(
+                amber_chip.text.color,
+                Some(theme::words(theme::amber()).into()),
+                "{}",
+                look.label()
+            );
+            assert_eq!(
+                amber_chip.background,
+                Some(gpui::Fill::Color(theme::warning_soft().into())),
+                "{}",
+                look.label()
+            );
+            assert!(
+                contrast(theme::words(theme::amber()), theme::warning_soft()) >= floor,
+                "{}: amber chip contrast too low",
+                look.label()
+            );
+
+            // Pulsations: state chips use word ink across every state, segments use control_radius,
+            // and dimmed/future rows keep full opacity (1.0) in profiles.
+            for (state, ground, ink) in [
+                (State::NeedsYou, theme::needs_soft(), theme::needs()),
+                (State::WaitingQuota, theme::warning_soft(), theme::warning()),
+                (State::Running, theme::running_soft(), theme::running()),
+                (State::Asking, theme::purple_soft(), theme::purple()),
+                (State::Failed, theme::danger_soft(), theme::danger()),
+                (State::Done, theme::success_soft(), theme::success()),
+                (State::Queued, theme::surface_raised(), theme::text_muted()),
+            ] {
+                let chip = style(pulsations_v4::view::state_chip_div(state));
+                let word = theme::words(ink);
+                assert_eq!(
+                    chip.text.color,
+                    Some(word.into()),
+                    "{}: state_chip {state:?} must use word ink",
+                    look.label()
+                );
+                assert!(
+                    contrast(word, ground) >= floor,
+                    "{}: state_chip {state:?} contrast too low",
+                    look.label()
+                );
+            }
+            let seg = style(pulsations_v4::view::segment_frame("pulse-view-map", true));
+            assert_eq!(
+                seg.corner_radii.top_left,
+                px(profile.shape.control_radius).into(),
+                "{}",
+                look.label()
+            );
+            assert_eq!(
+                pulsations_v4::panel::hidden_pipeline_opacity(),
+                1.0,
+                "{}",
+                look.label()
+            );
+            assert_eq!(
+                pulsations_v4::sheet::future_moment_opacity(),
+                1.0,
+                "{}",
+                look.label()
+            );
+
+            // Rail and context_rail: marker and next-step rows follow profile control_radius.
+            let marker = style(shell::rail_marker_frame(0.0, px(48.0), px(20.0)));
+            assert_eq!(
+                marker.corner_radii.top_left,
+                px(profile.shape.control_radius).into(),
+                "{}",
+                look.label()
+            );
+            let step = style(context_rail::step_row_frame(
+                "rail-step-try".into(),
+                "rail-step-try".into(),
+                true,
+            ));
+            assert_eq!(
+                step.corner_radii.top_left,
+                px(profile.shape.control_radius).into(),
+                "{}",
+                look.label()
+            );
+            assert_eq!(night::ground(), gpui::rgb(0x03050b));
+        }
+    }
+
+    // v4 preserves legacy dimmed opacities and RADIUS_MD rail marker.
+    profiles::set_active(Look {
+        profile: &profiles::V4,
+        mode: ThemeMode::Dark,
+    });
+    assert_eq!(pulsations_v4::panel::hidden_pipeline_opacity(), 0.55);
+    assert_eq!(pulsations_v4::sheet::future_moment_opacity(), 0.36);
+    let v4_marker = style(shell::rail_marker_frame(0.0, px(48.0), px(20.0)));
+    assert_eq!(v4_marker.corner_radii.top_left, px(theme::RADIUS_MD).into());
+}
