@@ -169,4 +169,73 @@ Preflight 1 waited five minutes (50 samples, 19.1–30.6% host CPU) and launched
 | `shell-single-page` | 9.335 | 10.783 | 9.287 | 9.841 | 0.359 | ✓ / ✓ |
 | `workspace-scale` | 9.793 | 12.139 | 10.495 | 12.605 | 1.567 | ✓ / ✓ |
 
-Both releases passed 18/19. Forge exceeded the relative P95 budget by 0.668 ms on the baseline and 0.555 ms on G7c. Both warm appearance operations met P11 in every pair. This is a failed frame-time gate for Forge on both binaries. A low-load pair is still required.
+Both releases passed 18/19. Forge exceeded the relative P95 budget by 0.668 ms on the baseline and 0.555 ms on G7c. Both warm appearance operations met P11 in every pair. This is a failed frame-time gate for Forge on both binaries. See the final pairs and host caveat below.
+
+### Final paired runs · 28 December 2026
+
+The 25-minute wait before pair 8 recorded 100 host samples. The smaller window in pair 8 was a size control. Both binaries passed 19/19 at 960 × 640. Pair 9 returned to 1280 × 800, High Contrast, default scheduling, the same releases, scene counts and thresholds. Before each scenario a separate six-second preflight waited for user CPU ≤ 6% and total CPU ≤ 24%. It ended before the app started. These checks do not guarantee low load throughout the run.
+
+| Series | Passed | Max P99 | Max P95 above idle | Preview¹ | Apply¹ | ADR-039 misses |
+|---|---:|---:|---:|---:|---:|---|
+| `base-g7c-8-narrow` | 19/19 | 12.060 | 1.118 | 9.321 / 193.393 / 149 | 33.051 / 266.356 / 147 | — |
+| `g7c-8-narrow` | 19/19 | 12.422 | 1.253 | 9.564 / 230.802 / 149 | 27.161 / 233.207 / 149 | — |
+| `base-g7c-9` | 14/19 | 56.009 | 16.685 | 16.995 / 220.081 / 149 | 56.356 / 291.251 / 149 | appearance-apply, appearance-preview, dock-three-streams, forge-scale, rail-live |
+| `g7c-9` | 19/19 | 14.383 | 3.187 | 11.954 / 246.979 / 149 | 27.994 / 242.610 / 149 | — |
+
+#### Pair 9 at the reference size
+
+| Scenario | Base P95 | Base P99 | G7c P95 | G7c P99 | G7c P95 above idle | Result (base / G7c) |
+|---|---:|---:|---:|---:|---:|---|
+| `idle` | 9.064 | 9.508 | 9.167 | 9.447 | — | ✓ / ✓ |
+| `agent-dock-streams` | 9.177 | 9.528 | 9.377 | 9.902 | 0.210 | ✓ / ✓ |
+| `agents-canvas-physics` | 9.176 | 9.906 | 9.339 | 9.742 | 0.172 | ✓ / ✓ |
+| `appearance-apply` | 25.749 | 56.009 | 12.338 | 14.383 | 3.171 | ✗ / ✓ |
+| `appearance-preview` | 13.311 | 26.386 | 10.199 | 11.628 | 1.032 | ✗ / ✓ |
+| `companion-scale` | 11.836 | 12.864 | 10.380 | 11.969 | 1.214 | ✓ / ✓ |
+| `dock-closed` | 9.072 | 9.789 | 9.117 | 9.609 | -0.050 | ✓ / ✓ |
+| `dock-three-streams` | 16.526 | 22.995 | 11.329 | 14.260 | 2.162 | ✗ / ✓ |
+| `forge-scale` | 14.504 | 17.976 | 12.354 | 14.044 | 3.187 | ✗ / ✓ |
+| `home-scale` | 10.072 | 10.949 | 10.236 | 10.779 | 1.069 | ✓ / ✓ |
+| `logs-scale` | 10.467 | 12.029 | 10.366 | 12.674 | 1.200 | ✓ / ✓ |
+| `notes-scale` | 10.041 | 10.481 | 9.940 | 10.576 | 0.773 | ✓ / ✓ |
+| `observatory-scale` | 10.165 | 11.036 | 9.588 | 10.014 | 0.421 | ✓ / ✓ |
+| `pipelines-v4-scale` | 9.387 | 9.702 | 9.117 | 9.517 | -0.050 | ✓ / ✓ |
+| `pulsations-scale` | 9.410 | 10.333 | 9.721 | 10.157 | 0.554 | ✓ / ✓ |
+| `rail-live` | 16.947 | 33.865 | 9.999 | 10.431 | 0.833 | ✗ / ✓ |
+| `review-large-diff` | 10.772 | 12.950 | 10.999 | 12.940 | 1.832 | ✓ / ✓ |
+| `shell-single-page` | 9.153 | 9.365 | 9.199 | 9.764 | 0.033 | ✓ / ✓ |
+| `workspace-scale` | 10.465 | 12.755 | 10.371 | 12.997 | 1.204 | ✓ / ✓ |
+
+**G7c passed 19/19.** Max P99 was 14.383 ms and max P95 over idle was 3.187 ms. Forge P95 was 12.354 ms and P99 was 14.044 ms. Warm choice P95 was 11.954 ms for preview and 27.994 ms for Apply, with 149 observations each. The baseline passed 14/19 with spikes up to 56.009 ms at P99. The baseline missed the frame budget in Forge, three dock streams, live rail, preview and Apply. The warm P11 operations passed. This does not establish a clean paired comparison at the reference size or a causal improvement. All 304 reports across pairs 2–9 were checked against the unrounded limits.
+
+**Host caveat.** With Ikore closed, Windows System (PID 4) thread 26956 accumulated 62.484 seconds of kernel time over 62.789 seconds and 61.188 over 62.206 seconds. That is 99.51% and 98.36% of one of eight logical processors. Both user-time deltas were zero. A second counter reported 97% privileged time. These measurements do not identify the driver or prove a cause for the spikes. At the owner's request the investigation stops here. Keep the timings and thread observations with the delivery. Any post-restart retest is separate. The original thresholds stand.
+
+#### Diagnostic timings only
+
+The G5b evidence bundle retains the raw reports, preflights and diagnostic scripts. The first table pools three sets of 38 intervals inside each 40-frame Forge act per binary. The last two columns show P95 per run in ms. +320 samples the same act in the second cycle. The second table gives three complete Forge versus idle deltas for each size, medians of reported percentiles and counts of passing pairs. Short probes do not replace the full scenarios.
+
+| Act | Base P95 | G7c P95 | Base by run | G7c by run |
+|---|---:|---:|---|---|
+| board | 18.65 | 14.61 | 15.73 / 15.19 / 19.88 | 16.22 / 14.61 / 15.06 |
+| drag | 12.10 | 12.99 | 12.15 / 12.34 / 12.10 | 14.17 / 11.64 / 12.03 |
+| drop | 12.47 | 12.79 | 13.42 / 12.47 / 10.92 | 14.71 / 11.21 / 12.73 |
+| zoom | 13.15 | 12.54 | 14.82 / 11.87 / 11.49 | 12.77 / 11.89 / 11.44 |
+| tasks | 9.40 | 9.82 | 9.69 / 9.13 / 9.40 | 9.87 / 9.23 / 9.91 |
+| map | 9.29 | 9.53 | 9.24 / 9.49 / 9.92 | 9.19 / 9.26 / 9.73 |
+| journey | 9.42 | 9.37 | 10.02 / 8.75 / 10.05 | 9.98 / 9.43 / 9.27 |
+| rupture | 9.06 | 8.78 | 9.18 / 9.26 / 8.97 | 9.37 / 8.72 / 8.79 |
+| +320 1280 board | 27.23 | 46.89 | 12.87 / 13.30 / 28.17 | 14.14 / 14.31 / 90.63 |
+| +320 1280 drag | 12.91 | 13.12 | 11.39 / 10.99 / 13.86 | 11.28 / 11.65 / 13.94 |
+| +320 960 board | 13.23 | 13.05 | 13.34 / 13.24 / 11.82 | 13.05 / 12.01 / 14.19 |
+| +320 960 drag | 9.05 | 9.00 | 9.08 / 8.93 / 8.73 | 10.86 / 8.53 / 8.65 |
+
+| Requested | Binary | P95 over idle (3 rounds) | P95 | P99 | CPU P95 | Private MiB P95 | Passed |
+|---|---|---|---:|---:|---:|---:|---:|
+| 1280x640 | base | 3.401 / 2.993 / 4.376 | 12.741 | 14.213 | 15.831% | 307.0 | 2/3 |
+| 1280x640 | g7c | 4.559 / 3.507 / 4.051 | 13.244 | 15.612 | 14.053% | 314.1 | 1/3 |
+| 1280x800 | base | 5.073 / 3.428 / 3.766 | 12.822 | 14.979 | 14.141% | 295.5 | 2/3 |
+| 1280x800 | g7c | 12.051 / 3.553 / 3.885 | 12.939 | 14.762 | 14.264% | 298.9 | 2/3 |
+| 960x640 | base | 1.794 / 1.739 / 3.848 | 11.122 | 13.742 | 12.612% | 241.3 | 3/3 |
+| 960x640 | g7c | 5.903 / 2.079 / 10.825 | 15.396 | 18.825 | 14.877% | 230.4 | 1/3 |
+| 960x800 | base | 9.016 / 2.197 / 2.189 | 11.338 | 12.973 | 14.120% | 230.5 | 2/3 |
+| 960x800 | g7c | 4.295 / 2.086 / 2.283 | 11.466 | 13.014 | 15.433% | 219.0 | 2/3 |
