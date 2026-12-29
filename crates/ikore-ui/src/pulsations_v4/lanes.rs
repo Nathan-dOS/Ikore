@@ -9,6 +9,7 @@ use ikore_core::persistence_service::{RunLinkKind, TurnEnd, WaitFor};
 use super::history::{HOUR, Ms, Pulses, Run, State, agent_at, first_start};
 use super::pen::{Align, Ink, Pen, cut_curve};
 use super::timeline::{Span, Tick, next_day, shaded_day, ticks};
+use crate::appearance::profiles;
 use crate::motion;
 use crate::pipelines_v4::thumb::faded;
 use crate::pipelines_v4::world::{Point2, Rect};
@@ -329,14 +330,22 @@ fn ground(pen: &mut Pen<'_>, layout: &Layout, look: &Look<'_>, marks: &[Tick]) {
     }
 }
 
+/// A clipped date or clock can look like a different time. Leave the tick
+/// in place, but only draw a complete label in the active profile.
+pub(super) fn ruler_label_x(x: f32, width: f32, measure: impl FnOnce() -> f32) -> Option<f32> {
+    let left = x + 4.0;
+    (profiles::active().is_v4() || left + measure() <= width).then_some(left)
+}
+
 fn ruler(pen: &mut Pen<'_>, layout: &Layout, marks: &[Tick]) {
     let width = layout.size[0];
+    let divider = profiles::active().profile.shape.divider;
     pen.fill(
         Rect::new(NAMES, 0.0, width - NAMES, RULER),
         theme::surface(),
     );
     pen.fill(
-        Rect::new(NAMES, RULER - 1.0, width - NAMES, 1.0),
+        Rect::new(NAMES, RULER - divider, width - NAMES, divider),
         theme::border(),
     );
     for mark in marks {
@@ -357,7 +366,9 @@ fn ruler(pen: &mut Pen<'_>, layout: &Layout, marks: &[Tick]) {
             },
         );
         let ink = if mark.day { ink.strong() } else { ink.mono() };
-        pen.write(&mark.label, [x + 4.0, 18.0], ink, Align::Left, None);
+        if let Some(left) = ruler_label_x(x, width, || pen.measure(&mark.label, ink)) {
+            pen.write(&mark.label, [left, 18.0], ink, Align::Left, None);
+        }
     }
 }
 
@@ -377,7 +388,15 @@ fn now_line(pen: &mut Pen<'_>, layout: &Layout, now: Ms) {
         Rect::new(x.round(), RULER, 1.0, field),
         faded(theme::running(), 0.65),
     );
-    let ink = Ink::new(10.5, theme::surface()).strong();
+    let ink = Ink::new(
+        10.5,
+        if profiles::active().is_v4() {
+            theme::surface()
+        } else {
+            theme::on_accent()
+        },
+    )
+    .strong();
     let wide = pen.measure("now", ink) + 12.0;
     pen.fill_round(
         Rect::new(x - wide * 0.5, RULER + 3.0, wide, 16.0),

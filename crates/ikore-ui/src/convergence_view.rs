@@ -23,7 +23,7 @@ pub(crate) fn round_line(status: &ConvergenceStatus) -> Option<AnyElement> {
             .debug_selector(|| "convergence-rounds".into())
             .text_xs()
             .text_color(if reached {
-                theme::warning()
+                theme::words(theme::warning())
             } else {
                 theme::text_muted()
             })

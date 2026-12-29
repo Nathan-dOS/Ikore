@@ -12,6 +12,7 @@ use ikore_core::companion_drawings::{
 
 use crate::{
     AppModel,
+    appearance::geometry::{Side, Surface},
     canvas::{CanvasAction as Action, EditorState, Tool},
     icons::Icon,
     theme,
@@ -203,6 +204,7 @@ fn master(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 })
                 .p_2()
                 .rounded_md()
+                .row_corners()
                 .cursor_pointer()
                 .min_w_0()
                 .flex()
@@ -313,8 +315,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .gap_1()
                 .px_3()
                 .py_2()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .children(list)
                 .child(
                     div()
@@ -360,7 +361,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(theme::danger())
+                        .text_color(theme::pill_ink(theme::danger()))
                         .child("Delete this drawing and its managed files?"),
                 )
                 .child(btn(
@@ -396,7 +397,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .text_color(theme::danger())
+                        .text_color(theme::pill_ink(theme::danger()))
                         .child(error.clone()),
                 )
                 .child(action(
@@ -432,7 +433,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_xs()
-                        .text_color(theme::warning())
+                        .text_color(theme::pill_ink(theme::warning()))
                         .child(notice.clone()),
                 )
                 .child(action(
@@ -535,8 +536,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .px_2()
                 .when(ui.corner_taken, |bar| bar.pr(px(140.0)))
                 .py_1()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .flex()
@@ -591,7 +591,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                             div()
                                 .text_xs()
                                 .text_color(if ui.editor.dirty {
-                                    theme::warning()
+                                    theme::words(theme::warning())
                                 } else {
                                     theme::text_muted()
                                 })
@@ -720,7 +720,7 @@ fn floating_foot(model: &AppModel, enabled: bool, cx: &mut Context<AppModel>) ->
             .px(px(6.))
             .text_size(px(12.))
             .text_color(if ui.editor.dirty {
-                theme::warning()
+                theme::words(theme::warning())
             } else {
                 theme::text_muted()
             })
@@ -836,8 +836,7 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         .gap_2()
         .px_2()
         .py_1()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .text_xs()
@@ -944,7 +943,7 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
             .px_3()
             .py_1()
             .text_xs()
-            .text_color(theme::warning())
+            .text_color(theme::words(theme::warning()))
             .flex()
             .flex_col()
             .gap_1()
@@ -1032,12 +1031,7 @@ fn styles(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .items_center()
         .map(|row| match ui.floating_bars {
             true => row.gap(px(1.)),
-            false => row
-                .gap_1()
-                .px_2()
-                .py_1()
-                .border_b_1()
-                .border_color(theme::border()),
+            false => row.gap_1().px_2().py_1().divider(Side::Bottom),
         });
     for (index, value) in Color::ALL.into_iter().enumerate() {
         row = row.child(
@@ -1314,10 +1308,12 @@ fn surface(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .h(px(178.))
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .border_1()
                 .border_color(theme::accent())
+                .frame()
                 .bg(theme::surface_raised())
-                .shadow_lg()
+                .shadow(theme::floating_shadow())
                 .flex()
                 .flex_col()
                 .gap_1()

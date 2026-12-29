@@ -16,6 +16,8 @@ use ikore_core::sky_ui::{
 };
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::sheet::Node;
 use crate::sky::BranchChoice;
@@ -60,8 +62,10 @@ pub(crate) fn persistent_red_banner(
                     .px_3()
                     .py_2()
                     .rounded_md()
+                    .card_corners()
                     .border_1()
                     .border_color(theme::danger())
+                    .frame()
                     .bg(theme::danger_soft())
                     .flex()
                     .items_center()
@@ -147,8 +151,10 @@ fn ask(
         .debug_selector(move || selector.clone())
         .p(px(10.0))
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -477,7 +483,7 @@ fn blocked_journal_card(
     .children(journal.targets.iter().map(|target| {
         div().child(code(target.display_path.clone())).child(
             aside(target.disk_state_label.clone()).when(target.is_third_revision, |state| {
-                state.text_color(theme::warning())
+                state.text_color(theme::words(theme::warning()))
             }),
         )
     }))
@@ -628,8 +634,7 @@ fn conflicts_and_duplicates_panel(
             let theirs = pick("Theirs", "theirs", SkyConflictSide::Theirs);
             div()
                 .pt(px(7.0))
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -914,8 +919,7 @@ fn branch_menu(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .pr(px(6.0))
                     .flex()
                     .items_center()
-                    .border_b_1()
-                    .border_color(theme::border())
+                    .divider(Side::Bottom)
                     .child(div().absolute().left(px(14.0)).top(px(14.5)).child(
                         crate::widgets::icon(Icon::Search, px(14.0), theme::text_subtle()),
                     ))
@@ -1008,6 +1012,7 @@ fn branch_row(
                     .flex_shrink_0()
                     .size(px(24.0))
                     .rounded(px(7.0))
+                    .control_corners()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1136,13 +1141,21 @@ fn branch_preview(
             .debug_selector(|| "sky-branch-preview-summary".into())
             .into_any_element(),
     ];
+    let v4 = profiles::active().is_v4();
     let warning = |selector: &'static str, text: SharedString, ink| {
-        words(text, ink)
+        let is_warn = ink == theme::warning();
+        let bg = if !v4 && is_warn {
+            theme::warning_soft()
+        } else {
+            theme::danger_soft()
+        };
+        words(text, theme::words(ink))
             .debug_selector(move || selector.into())
             .px(px(12.0))
             .py(px(9.0))
             .rounded(px(9.0))
-            .bg(theme::danger_soft())
+            .card_corners()
+            .bg(bg)
             .into_any_element()
     };
     if let Some(refusal) = &switcher.preview_refusal {
@@ -1245,12 +1258,14 @@ pub(crate) fn companion_fix_card(
         .flex_shrink_0()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(if ctx.send_blocked_for_secret {
             theme::danger()
         } else {
             theme::accent()
         })
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -1298,8 +1313,10 @@ pub(crate) fn companion_fix_card(
                     .debug_selector(move || secret_selector.clone())
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .border_1()
                     .border_color(theme::danger())
+                    .frame()
                     .bg(theme::danger_soft())
                     .text_xs()
                     .text_color(theme::text())
@@ -1334,8 +1351,10 @@ pub(crate) fn companion_fix_card(
                 .debug_selector(move || rule_selector.clone())
                 .p_2()
                 .rounded_md()
+                .row_corners()
                 .border_1()
                 .border_color(theme::warning())
+                .frame()
                 .bg(theme::warning_soft())
                 .text_xs()
                 .text_color(theme::text())
@@ -1350,8 +1369,10 @@ pub(crate) fn companion_fix_card(
             div()
                 .p_2()
                 .rounded_md()
+                .row_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::canvas())
                 .flex()
                 .flex_col()
@@ -1385,8 +1406,10 @@ pub(crate) fn companion_fix_card(
                     .debug_selector(move || sel.clone())
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .border_1()
                     .border_color(theme::border())
+                    .frame()
                     .bg(theme::surface())
                     .text_xs()
                     .text_color(theme::text_muted())
@@ -1401,8 +1424,10 @@ pub(crate) fn companion_fix_card(
                     .debug_selector(move || sel.clone())
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .border_1()
                     .border_color(theme::accent())
+                    .frame()
                     .bg(theme::surface())
                     .text_xs()
                     .text_color(theme::text())
@@ -1417,8 +1442,10 @@ pub(crate) fn companion_fix_card(
                     .debug_selector(move || sel.clone())
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .border_1()
                     .border_color(theme::warning())
+                    .frame()
                     .bg(theme::warning_soft())
                     .text_xs()
                     .text_color(theme::text())
@@ -1433,8 +1460,10 @@ pub(crate) fn companion_fix_card(
                     .debug_selector(move || sel.clone())
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .border_1()
                     .border_color(theme::warning())
+                    .frame()
                     .bg(theme::warning_soft())
                     .text_xs()
                     .text_color(theme::text())
@@ -1464,11 +1493,13 @@ pub(crate) fn companion_fix_card(
                 .debug_selector(move || err_selector.clone())
                 .p_2()
                 .rounded_md()
+                .row_corners()
                 .border_1()
                 .border_color(theme::danger())
+                .frame()
                 .bg(theme::danger_soft())
                 .text_xs()
-                .text_color(theme::danger())
+                .text_color(theme::words(theme::danger()))
                 .child(error.clone()),
         );
     }

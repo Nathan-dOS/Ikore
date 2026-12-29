@@ -258,7 +258,9 @@ impl AppModel {
 
     /// The look in use, or what is known of the saved one, changed.
     pub(crate) fn appearance_changed(&mut self, cx: &mut Context<Self>) {
-        let service = cx.global::<Service>();
+        let Some(service) = cx.try_global::<Service>() else {
+            return;
+        };
         let (look, generation, ended) = (service.look(), service.generation(), service.outcome());
         let kept = service.kept();
         let editor = &mut self.appearance_editor;

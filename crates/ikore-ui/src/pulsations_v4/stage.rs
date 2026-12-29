@@ -15,6 +15,7 @@ use super::pen::{Pen, mix_rect, ramp};
 use super::replay::Comet;
 use super::trace::{self, TraceLook};
 use super::{Hover, Level, PulsationsV4, PulseView};
+use crate::appearance::geometry;
 use crate::motion;
 use crate::pipelines_v4::thumb::faded;
 use crate::pipelines_v4::world::{Camera, Point2, Rect};
@@ -497,7 +498,7 @@ impl Frame {
                 pen.layer(place.inflated(3.0), |pen| {
                     pen.frame(
                         place,
-                        3.0 + 9.0 * shot.camera.k * eased,
+                        3.0 + (geometry::card_radius(12.0) - 3.0) * shot.camera.k * eased,
                         faded(theme::surface(), ramp(0.1, 0.6, part)),
                         1.2,
                         faded(theme::text(), 0.55),
@@ -545,7 +546,7 @@ impl Frame {
             pen.layer(frame.inflated(2.0), |pen| {
                 pen.frame(
                     frame,
-                    12.0,
+                    geometry::card_radius(12.0),
                     faded(theme::surface(), 0.9),
                     1.2,
                     faded(theme::text(), 0.5),

@@ -27,13 +27,14 @@ fn figure(bar: &Bar, words: String, faded: bool, size: f32, icon: f32) -> Div {
     } else {
         bar.is_low().then_some(Icon::TriangleAlert)
     };
+    let word_ink = theme::words(ink);
     div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(5.0))
         .text_size(px(size))
-        .text_color(ink)
+        .text_color(word_ink)
         .children(glyph.map(|glyph| crate::widgets::icon(glyph, px(icon), ink)))
         .child(words)
 }
@@ -311,4 +312,68 @@ pub(crate) fn parts(id: &str, reading: &Reading, now: DateTime<Utc>, opens: bool
         parts.push(slim(None, "model", &reading.models, above));
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Refineable, Style, Styled};
+
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::appearance::surface_tests::contrast;
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    fn style(mut view: impl Styled) -> Style {
+        let mut style = Style::default();
+        style.refine(view.style());
+        style
+    }
+
+    #[test]
+    fn quota_ring_low_figure_uses_word_ink_across_profiles() {
+        let _guard = ThemeTestGuard::new();
+        let low = Bar {
+            name: "Weekly".into(),
+            left: Some(29.9),
+            minutes: Some(10_080),
+            resets_at: None,
+            pace: None,
+            runs_out: None,
+        };
+        let normal = Bar {
+            left: Some(30.0),
+            ..low.clone()
+        };
+        assert!(low.is_low());
+        assert!(!normal.is_low());
+
+        for profile in &PROFILES {
+            let floor = if profile.id() == "high-contrast" {
+                7.0
+            } else {
+                4.5
+            };
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let p = look.palette();
+                let rendered = style(figure(&low, low.words(), false, 15.0, 14.0));
+                let expected = theme::words(theme::warning());
+                assert_eq!(
+                    rendered.text.color,
+                    Some(expected.into()),
+                    "{}: low quota figure must use warning word ink",
+                    look.label()
+                );
+                for ground in [theme::surface(), theme::surface_raised(), gpui::rgb(p.lit)] {
+                    let ratio = contrast(expected, ground);
+                    assert!(
+                        ratio >= floor,
+                        "{}: low quota figure gave {ratio:.2} < {floor}",
+                        look.label()
+                    );
+                }
+            }
+        }
+    }
 }

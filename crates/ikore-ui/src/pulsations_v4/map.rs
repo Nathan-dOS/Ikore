@@ -10,6 +10,7 @@ use super::history::{Ms, Pulse, Pulses, SECOND, State, agent_at, last_end};
 use super::lanes::{alive, ink_of};
 use super::pen::{Align, Ink, Pen, cut_curve, ramp};
 use super::replay::{Comet, Course, paint_comet};
+use crate::appearance::{geometry, profiles};
 use crate::pipelines_v4::InterPipelineArrow;
 use crate::pipelines_v4::stage::TileView;
 use crate::pipelines_v4::thumb::{faded, paint_grid};
@@ -274,7 +275,12 @@ pub(crate) fn paint_tile(
     pen.through(presence, |pen| {
         let area = on_screen.inflated(8.0);
         pen.layer(area, |pen| {
-            let radius = (14.0 * k).clamp(5.0, 14.0);
+            let radius = if profiles::active().is_v4() {
+                (14.0 * k).clamp(5.0, 14.0)
+            } else {
+                let base = geometry::card_radius(14.0);
+                (base * k).clamp((base * 0.35).min(5.0), base)
+            };
             let Some(index) = run else {
                 pen.frame(
                     on_screen,
@@ -341,19 +347,29 @@ fn number_right(tile: Rect, k: f32) -> f32 {
     tile.x + 20.0 * k + (10.0 * k).max(6.5) + 6.0
 }
 
+pub(crate) fn order_disc_colors(reached: bool) -> (gpui::Rgba, gpui::Rgba) {
+    let v4 = profiles::active().is_v4();
+    if v4 {
+        let fill = if reached {
+            theme::accent()
+        } else {
+            faded(theme::text_muted(), 0.6)
+        };
+        return (fill, theme::surface());
+    }
+    if reached {
+        (theme::accent(), theme::on_accent())
+    } else {
+        (theme::text_muted(), theme::surface())
+    }
+}
+
 fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state: State, beat: f32) {
     let middle = tile.y + 22.0 * k;
     let number = [tile.x + 20.0 * k, middle];
-    pen.disc(
-        number,
-        (10.0 * k).max(6.5),
-        if state == State::Idle {
-            faded(theme::text_muted(), 0.6)
-        } else {
-            theme::accent()
-        },
-    );
-    let ink = Ink::new(letters(11.0 * k), theme::surface()).strong();
+    let (disc_fill, disc_ink) = order_disc_colors(state != State::Idle);
+    pen.disc(number, (10.0 * k).max(6.5), disc_fill);
+    let ink = Ink::new(letters(11.0 * k), disc_ink).strong();
     pen.write(
         &run.order.to_string(),
         [number[0], middle + ink.size * 0.36],
@@ -380,7 +396,7 @@ fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state:
         match state {
             State::Idle => theme::text_subtle(),
             State::Done => theme::text_muted(),
-            state => ink_of(state),
+            state => theme::words(ink_of(state)),
         },
     );
     let whole = pen.measure(&run.data.pipeline_name, ink) + 5.0 + wide;

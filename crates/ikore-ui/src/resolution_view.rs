@@ -2,6 +2,7 @@
 //! one per open Specification clarification checkpoint across the whole
 //! project, and an accordion conversation with the Companion used to turn a
 //! question into a confirmable `FILES_NEW:`/`FILES_MOD:`/`FILES:` answer.
+use crate::appearance::geometry::Surface;
 use crate::sizing::text_area;
 use crate::widgets::{ButtonVariant, btn, empty_state};
 use crate::{AppModel, theme};
@@ -32,9 +33,12 @@ pub(crate) fn expanded_conversation(model: &AppModel, cx: &mut Context<AppModel>
         .gap_3()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
-        .bg(theme::surface());
+        .frame()
+        .bg(theme::surface())
+        .shadow(theme::floating_shadow());
 
     let close_id = question_set_id.clone();
     content = content.child(
@@ -65,8 +69,9 @@ pub(crate) fn expanded_conversation(model: &AppModel, cx: &mut Context<AppModel>
             div()
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .bg(theme::danger_soft())
-                .text_color(theme::danger())
+                .text_color(theme::pill_ink(theme::danger()))
                 .text_sm()
                 .child(message),
         );
@@ -109,8 +114,10 @@ pub(crate) fn expanded_conversation(model: &AppModel, cx: &mut Context<AppModel>
             .flex_shrink_0()
             .p_2()
             .rounded_md()
+            .control_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .flex()
             .flex_col()
@@ -159,8 +166,10 @@ pub(crate) fn expanded_conversation(model: &AppModel, cx: &mut Context<AppModel>
                 .flex_shrink_0()
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .border_1()
                 .border_color(theme::accent())
+                .frame()
                 .bg(theme::accent_soft())
                 .flex()
                 .flex_col()
@@ -169,7 +178,7 @@ pub(crate) fn expanded_conversation(model: &AppModel, cx: &mut Context<AppModel>
                     div()
                         .text_xs()
                         .font_weight(theme::strong())
-                        .text_color(theme::accent())
+                        .text_color(theme::pill_ink(theme::accent()))
                         .child("Reply to the agent ↗ (edit before confirming)"),
                 )
                 .child(text_area(synthesis_input))

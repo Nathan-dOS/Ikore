@@ -8,6 +8,7 @@ use gpui::{AnyElement, SharedString, div, prelude::*, px};
 use ikore_core::orchestration::composition::Risk;
 use ikore_core::persistence_service::{PulsationStage, ScopeRequestView};
 
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::icon;
@@ -64,8 +65,10 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::accent())
+        .frame()
         .bg(theme::surface())
         .child(
             div()
@@ -124,7 +127,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(theme::warning())
+                            .text_color(theme::words(theme::warning()))
                             .child("sensitive"),
                     )
                 })
@@ -191,7 +194,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                 .gap_3()
                 .text_xs()
                 .text_color(if risk_changes {
-                    theme::warning()
+                    theme::words(theme::warning())
                 } else {
                     theme::text_muted()
                 })

@@ -218,7 +218,7 @@ fn review_inputs_card(manifest: &ReviewInputManifestV1, changed: &[String]) -> A
             card.child(
                 div()
                     .text_xs()
-                    .text_color(theme::warning())
+                    .text_color(theme::words(theme::warning()))
                     .child(format!(
                         "{limiting} gap(s) limit verdicts: the host turned any `supported` resting on them into `unverified`."
                     )),

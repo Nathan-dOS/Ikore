@@ -14,6 +14,7 @@ use ikore_core::attestation::{
 };
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::pulsations::{AttestationAction, AttestationNotice};
 use crate::settings::SettingsPage;
@@ -209,11 +210,16 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                     crate::time::format_timestamp(&check.checked_at)
                 )),
         )
-        .child(div().text_sm().text_color(signature_color).child(signature))
         .child(
             div()
                 .text_sm()
-                .text_color(rederivation_color)
+                .text_color(theme::words(signature_color))
+                .child(signature),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::words(rederivation_color))
                 .child(rederivation),
         )
         .child(
@@ -222,7 +228,7 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                 .text_color(if flagged.is_empty() {
                     theme::text_muted()
                 } else {
-                    theme::warning()
+                    theme::words(theme::warning())
                 })
                 .child(workspace_summary(check)),
         )
@@ -246,7 +252,7 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::warning())
+                                .text_color(theme::words(theme::warning()))
                                 .child(workspace_word(subject.state)),
                         )
                 }),
@@ -286,8 +292,10 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .min_w_0()
         .flex()
         .flex_col()
@@ -306,7 +314,7 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
                 .debug_selector(|| "attestation-headline".into())
                 .min_w_0()
                 .text_sm()
-                .text_color(color)
+                .text_color(theme::words(color))
                 .child(title),
         )
         .when_some(explanation, |card, text| {
@@ -451,7 +459,12 @@ fn file_check_lines(result: &Result<AttestationFileCheck, String>) -> AnyElement
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_sm().text_color(color).child(signature))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::words(color))
+                .child(signature),
+        )
         .child(hint(key))
         .when_some(check.pulsation_id.clone(), |list, id| {
             list.child(readout(format!(
@@ -541,7 +554,7 @@ pub(crate) fn security_page(
             div()
                 .debug_selector(|| "attestation-key-state".into())
                 .text_sm()
-                .text_color(state_color)
+                .text_color(theme::words(state_color))
                 .child(state_text),
         )
         .children(status.keys.iter().enumerate().map(|(index, key)| {

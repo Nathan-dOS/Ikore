@@ -13,6 +13,7 @@ use ikore_editor::{
 };
 
 use crate::{
+    appearance::geometry::Surface,
     text_input::{Copy, SelectAll},
     theme,
 };
@@ -506,8 +507,10 @@ impl RenderOnce for SelectableMessage {
                             .my_2()
                             .p_3()
                             .rounded_md()
+                            .card_corners()
                             .border_1()
                             .border_color(theme::warning())
+                            .frame()
                             .bg(theme::canvas())
                             .child(
                                 div()
@@ -526,8 +529,10 @@ impl RenderOnce for SelectableMessage {
                                             .mt_2()
                                             .p_2()
                                             .rounded_md()
+                                            .control_corners()
                                             .border_1()
                                             .border_color(theme::border())
+                                            .control_edge(Some(theme::accent()))
                                             .bg(theme::surface_raised())
                                             .cursor_pointer()
                                             .hover(|style| style.border_color(theme::accent()))

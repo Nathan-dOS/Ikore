@@ -14,6 +14,8 @@ use super::timeline::{clock, when};
 use super::view::{mark_of, moment_lines, state_chip};
 use super::{Level, PanelTab, SheetTab};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::needs_you::words::{self, Act};
 use crate::pipelines_v4::blocks::{readable_id, role_color};
@@ -130,8 +132,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .h(px(38.0))
                 .pl(px(6.0))
                 .pr(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .flex()
                 .items_center()
                 .children(tabs)
@@ -155,8 +156,7 @@ fn aside_section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> g
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(11.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(3.0))
@@ -198,8 +198,7 @@ fn head(
         .px(px(14.0))
         .pt(px(12.0))
         .pb(px(11.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -254,6 +253,16 @@ fn meta(text: impl Into<SharedString>) -> AnyElement {
     div().child(text.into()).into_any_element()
 }
 
+/// Opacity used for a hidden pipeline row: v4 dims it, profiles keep full opacity and signal
+/// hidden state through `bg()`, dashed border and `text_subtle()`.
+pub(crate) fn hidden_pipeline_opacity() -> f32 {
+    if profiles::active().is_v4() {
+        0.55
+    } else {
+        1.0
+    }
+}
+
 /// A line of a list: a mark, what it is, a smaller line and how long.
 struct Line {
     id: String,
@@ -262,6 +271,7 @@ struct Line {
     about: Option<String>,
     end: Option<AnyElement>,
     selected: bool,
+    dimmed: bool,
 }
 
 fn line(
@@ -270,6 +280,8 @@ fn line(
     pick: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
     let selector = entry.id.clone();
+    let v4 = profiles::active().is_v4();
+    let profile_dimmed = entry.dimmed && !v4;
     div()
         .id(SharedString::from(entry.id.clone()))
         .child(crate::steady::mark(entry.id))
@@ -279,9 +291,25 @@ fn line(
         .px(px(7.0))
         .py(px(5.0))
         .rounded(px(7.0))
+        .row_corners()
         .border_1()
-        .border_color(gpui::transparent_black())
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .border_color(if profile_dimmed {
+            theme::border().into()
+        } else {
+            gpui::transparent_black()
+        })
+        .when(profile_dimmed, |row| row.border_dashed().bg(theme::bg()))
+        .focus_visible(move |style| {
+            if v4 {
+                style.border_color(theme::accent())
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(6.0))
+                    .py(px(4.0))
+            }
+        })
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -295,7 +323,14 @@ fn line(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().truncate().child(entry.title))
+                .child(
+                    div()
+                        .truncate()
+                        .when(profile_dimmed, |title| {
+                            title.text_color(theme::text_subtle())
+                        })
+                        .child(entry.title),
+                )
                 .children(entry.about.map(|about| {
                     div()
                         .truncate()
@@ -568,6 +603,7 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                 about: queue_words(model, &root, cx).or(about.map(|(_, text)| text)),
                 end: Some(took(duration(now - pulse.start))),
                 selected: false,
+                dimmed: false,
             },
             cx,
             move |model, cx| model.go_in_pulsations(Level::Pulse(root.clone()), cx),
@@ -603,6 +639,7 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
         }
         let hidden = state.hidden.contains(&known.id);
         let (id, toggled) = (known.id.clone(), known.id.clone());
+        let v4 = profiles::active().is_v4();
         let eye = div()
             .id(SharedString::from(format!("pulse-hide:{}", known.id)))
             .debug_selector({
@@ -613,12 +650,26 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             .flex_shrink_0()
             .size(px(20.0))
             .rounded(px(5.0))
+            .control_corners()
             .flex()
             .items_center()
             .justify_center()
-            .opacity(if hidden { 0.45 } else { 0.8 })
-            .hover(|style| style.bg(theme::surface_hover()).opacity(1.0))
-            .focus_visible(|style| style.bg(theme::surface_hover()))
+            .when(v4, |btn| {
+                btn.opacity(if hidden { 0.45 } else { 0.8 })
+                    .hover(|style| style.bg(theme::surface_hover()).opacity(1.0))
+                    .focus_visible(|style| style.bg(theme::surface_hover()))
+            })
+            .when(!v4, |btn| {
+                btn.border_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(|style| style.bg(theme::surface_hover()))
+                    .focus_visible(|style| {
+                        style
+                            .bg(theme::surface_hover())
+                            .border_2()
+                            .border_color(theme::accent())
+                    })
+            })
             .tooltip(text_tooltip(if hidden {
                 "Show its lane"
             } else {
@@ -635,29 +686,38 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             .child(icon(
                 if hidden { Icon::Ban } else { Icon::Eye },
                 px(12.0),
-                theme::text_muted(),
+                if hidden && !v4 {
+                    theme::text_subtle()
+                } else {
+                    theme::text_muted()
+                },
             ));
         list = list.child(
-            div().when(hidden, |entry| entry.opacity(0.55)).child(line(
-                Line {
-                    id: format!("pulse-pipeline:{}", known.id),
-                    mark: None,
-                    title: known.name.clone(),
-                    about: Some(about),
-                    end: Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(spark(model, *lane))
-                            .child(eye)
-                            .into_any_element(),
-                    ),
-                    selected: false,
-                },
-                cx,
-                move |model, cx| model.go_in_pulsations(Level::Grid(id.clone()), cx),
-            )),
+            div()
+                .when(hidden && v4, |entry| {
+                    entry.opacity(hidden_pipeline_opacity())
+                })
+                .child(line(
+                    Line {
+                        id: format!("pulse-pipeline:{}", known.id),
+                        mark: None,
+                        title: known.name.clone(),
+                        about: Some(about),
+                        end: Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(spark(model, *lane))
+                                .child(eye)
+                                .into_any_element(),
+                        ),
+                        selected: false,
+                        dimmed: hidden,
+                    },
+                    cx,
+                    move |model, cx| model.go_in_pulsations(Level::Grid(id.clone()), cx),
+                )),
         );
     }
     column = column.child(list);
@@ -678,14 +738,27 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             continue;
         }
         let selector = format!("pulse-state:{}", each.words().replace(' ', "-"));
+        let v4 = profiles::active().is_v4();
         chips = chips.child(
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector.clone())
                 .tab_index(0)
                 .h(px(24.0))
-                .px(px(8.0))
                 .rounded_full()
+                .when(v4, |chip| {
+                    chip.px(px(8.0))
+                        .focus_visible(|style| style.bg(theme::hover_bg()))
+                })
+                .when(!v4, |chip| {
+                    chip.border_1()
+                        .border_color(if on {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        })
+                        .control_space(8.0, 0.0, theme::accent())
+                })
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -698,7 +771,6 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                 .when(on, |chip| chip.bg(theme::accent_soft()))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover_bg()))
-                .focus_visible(|style| style.bg(theme::hover_bg()))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     let states = &mut model.pulsations_v4.filter.states;
                     if let Some(known) = states.iter().position(|known| *known == each) {
@@ -858,7 +930,7 @@ fn legend() -> AnyElement {
                         .absolute()
                         .left(px(206.0))
                         .top(px(18.0))
-                        .text_color(theme::needs()),
+                        .text_color(theme::words(theme::needs())),
                 ),
         )
         .child(
@@ -995,7 +1067,11 @@ fn pulse_tab(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyE
                     div()
                         .h(px(4.0))
                         .rounded_full()
-                        .bg(theme::border())
+                        .bg(if profiles::active().is_v4() {
+                            theme::border()
+                        } else {
+                            theme::rail_marker_bg()
+                        })
                         .overflow_hidden()
                         .child(div().h_full().w(gpui::relative(share)).rounded_full().bg(
                             if part.waiting {
@@ -1071,6 +1147,7 @@ fn run_line(model: &AppModel, index: usize, now: Ms, cx: &mut Context<AppModel>)
                     .into_any_element(),
             ),
             selected: state.level == Level::Inside(id.clone()),
+            dimmed: false,
         },
         cx,
         move |model, cx| {
@@ -1166,6 +1243,7 @@ fn run_tab(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
                 ),
                 end: Some(end),
                 selected: state.agent.as_ref() == Some(&id),
+                dimmed: false,
             },
             cx,
             move |model, cx| model.select_pulse_agent(Some(id.clone()), cx),

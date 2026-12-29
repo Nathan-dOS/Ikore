@@ -15,6 +15,8 @@ use super::chart::{Galaxy, Note, Reader, RegionId, broken, percent};
 use super::nav::CHIP;
 use super::{DAWN, Found, Hover, ObservatoryV4, VEIL, fade};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::motion;
 use crate::pulsations_v4::pen::Pen;
@@ -38,13 +40,44 @@ pub(crate) fn ago(at: i64, now: i64) -> String {
     }
 }
 
-/// What floats over the Sky.
+fn night_look() -> profiles::Look {
+    profiles::active().in_mode(theme::ThemeMode::Dark)
+}
+
+/// Accent ink over the always-night Sky: preserves v4 in v4 and uses the active profile's dark
+/// accent in profiles so Light mode never puts a dark accent on the black night plate.
+pub(crate) fn night_accent() -> gpui::Rgba {
+    let look = profiles::active();
+    if look.is_v4() {
+        theme::accent()
+    } else {
+        gpui::rgb(look.profile.dark.accent)
+    }
+}
+
+fn night_edge() -> gpui::Rgba {
+    let look = profiles::active();
+    if look.is_v4() {
+        night::edge()
+    } else {
+        night_look().sheet_edge()
+    }
+}
+
+/// What floats over the Sky. Always night-themed, using the active profile's dark elevation
+/// and edge treatment.
 fn floats(element: gpui::Div) -> gpui::Div {
+    let look = profiles::active();
+    let shadow = if look.is_v4() {
+        theme::floating_shadow()
+    } else {
+        night_look().floating_shadow()
+    };
     element
         .bg(night::plate())
         .border_1()
-        .border_color(night::edge())
-        .shadow(theme::floating_shadow())
+        .border_color(night_edge())
+        .shadow(shadow)
         .text_color(night::text())
 }
 
@@ -254,22 +287,25 @@ fn pill(
     cx: &mut Context<AppModel>,
     pick: impl Fn(&mut AppModel, &mut Window, &mut Context<AppModel>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let v4 = profiles::active().is_v4();
+    let focus_ink = night_accent();
     floats(div())
         .id(id)
         .debug_selector(move || id.into())
         .tab_index(0)
         .occlude()
         .h(px(30.0))
-        .pl(px(9.0))
-        .pr(px(12.0))
         .rounded_full()
+        .control_insets(9.0, 12.0, 0.0, focus_ink)
+        .when(v4, |style| {
+            style.focus_visible(|style| style.border_color(theme::accent()))
+        })
         .flex()
         .items_center()
         .gap(px(6.0))
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|style| style.bg(night::hover()))
-        .focus_visible(|style| style.border_color(theme::accent()))
         .on_click(cx.listener(move |model, _, window, cx| pick(model, window, cx)))
         .child(icon(Icon::ChevronLeft, px(13.0), night::text_muted()))
         .child(label.into())
@@ -361,6 +397,9 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     } else {
         changes(galaxy)
     };
+    let v4 = profiles::active().is_v4();
+    let accent = night_accent();
+    let edge = night_edge();
     Some(
         div()
             .absolute()
@@ -377,8 +416,14 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     .pl(px(12.0))
                     .pr(px(5.0))
                     .rounded(px(9.0))
+                    .card_corners()
                     .border_dashed()
-                    .border_color(theme::mix(theme::accent(), night::edge(), 0.6))
+                    .border_color(if v4 {
+                        theme::mix(theme::accent(), night::edge(), 0.6)
+                    } else {
+                        accent
+                    })
+                    .frame()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -393,7 +438,7 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                                     .max_w(px(180.0))
                                     .truncate()
                                     .font_weight(theme::strong())
-                                    .text_color(theme::accent())
+                                    .text_color(accent)
                                     .child(branch),
                             )
                             .child(
@@ -408,16 +453,19 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                             .debug_selector(|| "observatory-own-branch".into())
                             .tab_index(0)
                             .h(px(24.0))
-                            .px(px(9.0))
                             .rounded(px(6.0))
+                            .control_corners()
                             .border_1()
-                            .border_color(night::edge())
+                            .border_color(edge)
+                            .control_space(9.0, 0.0, accent)
+                            .when(v4, |style| {
+                                style.focus_visible(|style| style.border_color(theme::accent()))
+                            })
                             .flex()
                             .items_center()
                             .text_size(px(12.0))
                             .cursor_pointer()
                             .hover(|style| style.bg(night::hover()))
-                            .focus_visible(|style| style.border_color(theme::accent()))
                             .on_click(cx.listener(|model, _, _, cx| {
                                 model.set_inspected_branch(None, cx);
                             }))
@@ -491,22 +539,25 @@ fn aside(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     };
     let open = state.aside;
     let room = (state.screen()[1] - 150.0).max(160.0);
+    let v4 = profiles::active().is_v4();
+    let focus_ink = night_accent();
     let button = floats(div())
         .id("observatory-aside")
         .debug_selector(|| "observatory-aside".into())
         .tab_index(0)
         .occlude()
         .h(px(30.0))
-        .pl(px(12.0))
-        .pr(px(9.0))
         .rounded_full()
+        .control_insets(12.0, 9.0, 0.0, focus_ink)
+        .when(v4, |style| {
+            style.focus_visible(|style| style.border_color(theme::accent()))
+        })
         .flex()
         .items_center()
         .gap(px(7.0))
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|style| style.bg(night::hover()))
-        .focus_visible(|style| style.border_color(theme::accent()))
         .on_click(cx.listener(|model, _, _, cx| {
             model.observatory_v4.aside = !model.observatory_v4.aside;
             cx.notify();
@@ -567,6 +618,8 @@ fn reading_now(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElemen
         return None;
     }
     let title = galaxy.notes[note].title.clone();
+    let v4 = profiles::active().is_v4();
+    let focus_ink = night_accent();
     Some(
         floats(div())
             .id("observatory-now")
@@ -578,15 +631,17 @@ fn reading_now(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElemen
             .top(px(12.0))
             .max_w(px(300.0))
             .h(px(30.0))
-            .px(px(11.0))
             .rounded_full()
+            .control_space(11.0, 0.0, focus_ink)
+            .when(v4, |style| {
+                style.focus_visible(|style| style.border_color(theme::accent()))
+            })
             .flex()
             .items_center()
             .gap(px(7.0))
             .text_size(px(12.5))
             .cursor_pointer()
             .hover(|style| style.bg(night::hover()))
-            .focus_visible(|style| style.border_color(theme::accent()))
             .on_click(cx.listener(move |model, _, _, cx| model.open_sky_note(note, cx)))
             .child(
                 div()
@@ -650,6 +705,8 @@ fn zoom_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     } else {
         format!("×{}", zoom.round())
     };
+    let v4 = profiles::active().is_v4();
+    let focus_ink = night_accent();
     let button = |id: &'static str,
                   glyph: Icon,
                   words: &'static str,
@@ -661,6 +718,7 @@ fn zoom_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .tab_index(0)
             .size(px(28.0))
             .rounded(px(6.0))
+            .control_corners()
             .border_1()
             .border_color(gpui::transparent_black())
             .flex()
@@ -668,7 +726,13 @@ fn zoom_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .justify_center()
             .cursor_pointer()
             .hover(|style| style.bg(night::hover()))
-            .focus_visible(|style| style.border_color(theme::accent()))
+            .focus_visible(move |style| {
+                if v4 {
+                    style.border_color(theme::accent())
+                } else {
+                    style.border_2().border_color(focus_ink)
+                }
+            })
             .tooltip(text_tooltip(words))
             .on_click(cx.listener(move |model, _, _, cx| {
                 act(&mut model.observatory_v4);
@@ -688,6 +752,8 @@ fn zoom_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         }))
         .p(px(3.0))
         .rounded(px(9.0))
+        .card_corners()
+        .frame()
         .flex()
         .items_center()
         .gap(px(2.0))
@@ -944,6 +1010,8 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
             .min_w(px(180.0))
             .max_w(px(TIP_WIDTH))
             .rounded(px(10.0))
+            .card_corners()
+            .frame()
             .px(px(11.0))
             .py(px(9.0))
             .flex()
@@ -1028,8 +1096,10 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                         .w(px(440.0))
                         .p(px(6.0))
                         .rounded(px(10.0))
+                        .card_corners()
                         .border_1()
                         .border_color(theme::border_strong())
+                        .frame()
                         .bg(theme::surface())
                         .text_color(theme::text())
                         .child(super::charge::onboarding(model, "empty", cx))
@@ -1354,19 +1424,25 @@ fn found(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             }
         };
         let selector = format!("sky-found:{place}");
+        let v4 = profiles::active().is_v4();
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .px(px(8.0))
             .py(px(6.0))
             .rounded(px(6.0))
+            .row_corners()
             .flex()
             .items_center()
             .gap(px(8.0))
             .text_size(px(12.5))
             .cursor_pointer()
             .when(place == state.search.pick, |row| {
-                row.bg(theme::surface_hover())
+                row.bg(if v4 {
+                    theme::surface_hover()
+                } else {
+                    theme::accent_soft()
+                })
             })
             .hover(|style| style.bg(theme::surface_hover()))
             .on_mouse_down(
@@ -1400,6 +1476,7 @@ fn found(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     } else {
         (hits > 7).then(|| format!("{} light up in the Sky", counted(hits, "note", "notes")))
     };
+    let look = profiles::active();
     div()
         .debug_selector(|| "sky-search-results".into())
         .occlude()
@@ -1409,8 +1486,14 @@ fn found(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .w(px(360.0))
         .p(px(4.0))
         .rounded(px(9.0))
+        .card_corners()
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(if look.is_v4() {
+            theme::border_strong()
+        } else {
+            look.sheet_edge()
+        })
+        .frame()
         .bg(theme::surface())
         .shadow(theme::floating_shadow())
         .children(rows)
@@ -1424,4 +1507,59 @@ fn found(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(hint)
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use gpui::{Refineable, Style, Styled};
+
+    use super::*;
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::appearance::surface_tests::contrast;
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    fn style(mut view: impl Styled) -> Style {
+        let mut style = Style::default();
+        style.refine(view.style());
+        style
+    }
+
+    #[test]
+    fn observatory_floating_controls_keep_night_shadow_and_profile_edges() {
+        let _guard = ThemeTestGuard::new();
+        for profile in &PROFILES {
+            let dark_look = Look {
+                profile,
+                mode: ThemeMode::Dark,
+            };
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                let look = Look { profile, mode };
+                profiles::set_active(look);
+                let s = style(floats(div()));
+                assert_eq!(
+                    s.background,
+                    Some(gpui::Fill::Color(night::plate().into())),
+                    "{}",
+                    look.label()
+                );
+                assert_eq!(s.text.color, Some(night::text().into()), "{}", look.label());
+                // Floating controls over the night Sky always cast the dark shadow (or none in flat profiles).
+                assert_eq!(
+                    s.box_shadow,
+                    dark_look.floating_shadow(),
+                    "{}: floats over night sky must keep dark-mode shadow",
+                    look.label()
+                );
+                if profile.id() == "high-contrast" {
+                    let edge: gpui::Rgba = s.border_color.expect("floats has border color").into();
+                    let ratio = contrast(edge, night::ground());
+                    assert!(
+                        ratio >= 4.5,
+                        "{}: High Contrast floating border over night sky gave {ratio:.2} < 4.5",
+                        look.label()
+                    );
+                }
+            }
+        }
+    }
 }

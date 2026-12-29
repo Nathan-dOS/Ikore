@@ -10,6 +10,8 @@ use super::draw::{RING, Ring};
 use super::reading::{Centre, Reading, shows};
 use super::rows;
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::theme;
 
@@ -100,13 +102,14 @@ pub(super) fn face(id: String, reading: &Reading, side: f32, first: bool) -> gpu
         .map(|bar| bar.left.unwrap_or(0.0) as f32)
         .collect();
     let scale = side / RING;
+    let warn_ink = theme::words(theme::warning());
     let centre = match reading.centre() {
         Centre::Empty => None,
         Centre::Count(count) => Some(
             div()
                 .text_size(px(if single { 13.0 } else { 10.0 } * scale))
                 .font_weight(FontWeight::BOLD)
-                .text_color(theme::warning())
+                .text_color(warn_ink)
                 .child(count)
                 .into_any_element(),
         ),
@@ -115,14 +118,14 @@ pub(super) fn face(id: String, reading: &Reading, side: f32, first: bool) -> gpu
                 .path("ring/clock.svg")
                 .size(px(if single { RING * 1.35 } else { RING } * scale))
                 .flex_shrink_0()
-                .text_color(theme::warning())
+                .text_color(warn_ink)
                 .into_any_element(),
         ),
         Centre::Dot => Some(
             div()
                 .size(px(6.0 * scale))
                 .rounded_full()
-                .bg(theme::warning())
+                .bg(warn_ink)
                 .into_any_element(),
         ),
     };
@@ -178,7 +181,8 @@ pub(crate) fn rings(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
         let selector = id.clone();
         let open = model.quota.card == Some(backend);
         let first = !reading.rings().is_empty() && model.quota.greeted.borrow_mut().insert(backend);
-        let halo = theme::mix(theme::text(), theme::canvas(), 0.1);
+        let halo = theme::rail_marker_bg();
+        let v4 = profiles::active().is_v4();
         div()
             .id(gpui::SharedString::from(id.clone()))
             .debug_selector(move || selector.clone())
@@ -194,7 +198,13 @@ pub(crate) fn rings(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
             .tab_index(0)
             .when(open, |ring| ring.bg(halo))
             .hover(|ring| ring.bg(halo))
-            .focus_visible(|ring| ring.border_color(theme::accent()))
+            .focus_visible(move |ring| {
+                if v4 {
+                    ring.border_color(theme::accent())
+                } else {
+                    ring.border_2().border_color(theme::accent())
+                }
+            })
             // Before the card takes the same press as one outside of it, and closes.
             .capture_any_mouse_down(cx.listener(move |model, _, _, _| {
                 model.quota.pressed_open = model.quota.card == Some(backend);
@@ -317,8 +327,7 @@ pub(crate) fn card(
             .flex_shrink_0()
             .px(px(16.0))
             .py(px(12.0))
-            .border_t_1()
-            .border_color(theme::border())
+            .divider(Side::Top)
     };
     let notice = model
         .quota
@@ -353,13 +362,13 @@ pub(crate) fn card(
         });
     }
     said.extend(reading.source.map(str::to_owned));
+    let v4 = profiles::active().is_v4();
     let foot = div()
         .flex_shrink_0()
         .min_h(px(34.0))
         .px(px(16.0))
         .py(px(6.0))
-        .border_t_1()
-        .border_color(theme::border())
+        .divider(Side::Top)
         .flex()
         .items_center()
         .gap(px(10.0))
@@ -375,7 +384,26 @@ pub(crate) fn card(
                 .tab_index(0)
                 .text_color(theme::text_muted())
                 .hover(|link| link.text_color(theme::text()))
-                .focus_visible(|link| link.text_color(theme::accent()))
+                .when(v4, |link| {
+                    link.focus_visible(|link| link.text_color(theme::accent()))
+                })
+                .when(!v4, |link| {
+                    link.mx(px(-5.0))
+                        .my(px(-3.0))
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .control_corners()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(|link| {
+                            link.bg(theme::accent_soft())
+                                .border_2()
+                                .border_color(theme::accent())
+                                .px(px(3.0))
+                                .py(px(1.0))
+                        })
+                })
                 .on_click(cx.listener(|model, _, window, cx| {
                     model.close_quota_card(window, cx);
                     model.open_settings(Some(crate::settings::SettingsPage::Connections), cx);

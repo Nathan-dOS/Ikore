@@ -9,8 +9,9 @@
 
     -Workspace opens a real folder with the real core instead, still in a new data folder.
 
-    -Scenario demo-4g offers the profiles in Settings. What is applied there is saved in the
-    data folder of the run: -Again opens the last one, as the next start of the app would.
+    -Scenario demo-4g opens Settings on Appearance over demonstration data. What is applied
+    there is saved in the data folder of the run: -Again opens the last one, as the next
+    start of the app would.
 
 .EXAMPLE
     .\scripts\open-visual-demo.ps1 -Theme light
@@ -31,9 +32,9 @@ param(
     [ValidatePattern('^\d+x\d+$')]
     [string]$WindowSize = '1440x900',
     [switch]$ReducedMotion,
-    # A profile, before the profiles can be chosen in Settings (4G).
+    # Overrides the rendered look for this run (4G), including `v4` for historical comparison.
     [Alias('Fonts')]
-    [ValidateSet('', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
+    [ValidateSet('', 'v4', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
     [string]$Look = '',
     # Makes the first save of a profile fail, to see what the app says.
     [switch]$FailSave,
@@ -52,7 +53,7 @@ if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
     throw "Build it first: cargo build --release -p ikore-app (missing $BinaryPath)"
 }
 
-$offersProfiles = $Scenario -eq 'demo-4g' -or ($Scenario -like '4g-*' -and $Scenario -ne '4g-fonts')
+$keepsSavedTheme = $Scenario -eq 'demo-4g' -or ($Scenario -like '4g-*' -and $Scenario -ne '4g-fonts')
 $lastFile = Join-Path $repositoryRoot 'target\visual-demo\last-profiles.txt'
 if ($Again) {
     if ($Scenario -ne 'demo-4g') { throw '-Again is for -Scenario demo-4g.' }
@@ -67,13 +68,12 @@ if ($Again) {
 
 $env:IKORE_DATA_DIR = $dataDir
 $env:HVC_DATA_DIR = $dataDir
-# With the profiles, the saved choice says which mode it is, unless one is asked for.
-$env:IKORE_VISUAL_QA_THEME = if ($offersProfiles -and -not $PSBoundParameters.ContainsKey('Theme')) { '' } else { $Theme }
+# With `demo-4g`/`4g-*`, the saved choice says which mode it is, unless one is asked for.
+$env:IKORE_VISUAL_QA_THEME = if ($keepsSavedTheme -and -not $PSBoundParameters.ContainsKey('Theme')) { '' } else { $Theme }
 $env:IKORE_VISUAL_QA_REDUCED_MOTION = if ($ReducedMotion) { '1' } else { '0' }
 $env:IKORE_VISUAL_QA_WINDOW_SIZE = $WindowSize
 $env:IKORE_VISUAL_QA_PROFILE = $Look
-Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS -ErrorAction SilentlyContinue
-$env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($offersProfiles) { '1' } else { '' }
+Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS, Env:IKORE_VISUAL_QA_OFFER_PROFILES -ErrorAction SilentlyContinue
 $env:IKORE_VISUAL_QA_FAIL_SAVES = if ($FailSave) { '1' } else { '' }
 if ([string]::IsNullOrWhiteSpace($Workspace)) {
     $env:IKORE_VISUAL_QA_SCENARIO = $Scenario

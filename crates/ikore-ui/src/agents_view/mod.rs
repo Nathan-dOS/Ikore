@@ -21,6 +21,7 @@ use ikore_core::terminals::{
 use crate::agents::{AgentIdentifier, CliModelPickerState, CliModelPickerTarget};
 use crate::agents_canvas::{CanvasAgents, CanvasNode, FREE_FORM_LIMIT, NodeState};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::pipeline_status::PipelineStatus;
 use crate::theme;
@@ -612,12 +613,14 @@ pub(crate) fn cli_model_picker_panel(
         .max_w_full()
         .max_h_full()
         .overflow_y_scroll()
-        .shadow_lg()
+        .shadow(theme::floating_shadow())
         .occlude()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -669,7 +672,12 @@ pub(crate) fn cli_model_picker_panel(
             crate::sizing::INPUT_LONG,
         ))
         .when_some(diagnostic, |panel, message| {
-            panel.child(div().text_xs().text_color(theme::warning()).child(message))
+            panel.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::words(theme::warning()))
+                    .child(message),
+            )
         })
         .child(
             div()
@@ -678,6 +686,8 @@ pub(crate) fn cli_model_picker_panel(
                 .border_1()
                 .border_color(theme::border())
                 .rounded_md()
+                .control_corners()
+                .frame()
                 .when(entries.is_empty(), |list| {
                     list.child(div().p_3().text_sm().text_color(theme::text_muted()).child(
                         if loading {
@@ -750,8 +760,7 @@ pub(crate) fn cli_model_picker_panel(
                                                     .h(px(64.0))
                                                     .px_3()
                                                     .py_2()
-                                                    .border_b_1()
-                                                    .border_color(theme::border())
+                                                    .divider(Side::Bottom)
                                                     .cursor_pointer()
                                                     .hover(|style| {
                                                         style.bg(theme::surface_raised())
@@ -1139,8 +1148,10 @@ pub(crate) fn fallback_panel(
         .mt_3()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(tone)
+        .frame()
         .bg(if is_error {
             theme::danger_soft()
         } else {
@@ -1156,7 +1167,7 @@ pub(crate) fn fallback_panel(
                 .child(
                     div()
                         .font_weight(theme::strong())
-                        .text_color(tone)
+                        .text_color(theme::pill_ink(tone))
                         .child(title),
                 )
                 .child(

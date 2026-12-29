@@ -7,6 +7,8 @@ use gpui::{AnyElement, Context, Div, IntoElement, div, prelude::*, px};
 use ikore_editor::MarkdownBlock;
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
+use crate::appearance::profiles;
 use crate::icons::Icon;
 use crate::theme;
 use crate::workspace::{BrownfieldOnboardingModel, BrownfieldOnboardingState};
@@ -72,8 +74,10 @@ pub(crate) fn brownfield_onboarding_card(
         .when(consent_pending, |card| {
             card.p_3()
                 .rounded_md()
+                .card_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::surface_raised())
         })
         .when(!consent_pending, |part| {
@@ -251,7 +255,13 @@ fn brownfield_ignore_button(
     };
     action("brownfield-ignore-source", None, words, false)
         .tab_index(0)
-        .when(disabled, |button| button.opacity(0.5))
+        .when(disabled, |button| {
+            if profiles::active().is_v4() {
+                button.opacity(0.5)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
+        })
         .when(!disabled, |button| {
             button.on_click(cx.listener(move |model, _, _, cx| {
                 model.set_active_brownfield_ignored(!ignored, cx);
@@ -269,7 +279,13 @@ fn brownfield_action_button(
 ) -> AnyElement {
     action(id, Some(Icon::RotateCw), label, false)
         .tab_index(0)
-        .when(disabled, |button| button.opacity(0.5))
+        .when(disabled, |button| {
+            if profiles::active().is_v4() {
+                button.opacity(0.5)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
+        })
         .when(!disabled, |button| {
             button.on_click(cx.listener(move |model, _, _, cx| {
                 model.set_confirm_brownfield_revoke(false, cx);
@@ -291,12 +307,21 @@ fn brownfield_revoke_button(
     };
     action("brownfield-revoke", None, words, false)
         .tab_index(0)
-        .when(confirming, |button| {
-            button
-                .bg(theme::danger_soft())
-                .text_color(theme::pill_ink(theme::danger()))
+        .when(
+            confirming && (!disabled || profiles::active().is_v4()),
+            |button| {
+                button
+                    .bg(theme::danger_soft())
+                    .text_color(theme::pill_ink(theme::danger()))
+            },
+        )
+        .when(disabled, |button| {
+            if profiles::active().is_v4() {
+                button.opacity(0.5)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
         })
-        .when(disabled, |button| button.opacity(0.5))
         .when(!disabled, |button| {
             button.on_click(cx.listener(move |model, _, _, cx| {
                 if confirming {
@@ -366,6 +391,7 @@ pub(crate) fn render_markdown_block_owned_with(
             .mb_3()
             .p_3()
             .rounded_md()
+            .control_corners()
             .bg(theme::canvas())
             .font_family(theme::code_font())
             .text_sm()
@@ -447,6 +473,7 @@ pub(crate) fn render_markdown_block_with(
             .mb_3()
             .p_3()
             .rounded_md()
+            .control_corners()
             .bg(theme::canvas())
             .font_family(theme::code_font())
             .text_sm()

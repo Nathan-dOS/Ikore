@@ -284,3 +284,73 @@ fn the_row_of_a_project_never_takes_the_numbers_of_another_branch() {
     state.branch = Some("release".into());
     assert_eq!(state.charted_of(PROJECT), None);
 }
+
+#[test]
+fn observatory_sky_stays_night_and_panel_cards_follow_profile_corners() {
+    use gpui::{Refineable, Style, Styled};
+
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::appearance::surface_tests::contrast;
+    use crate::theme::{ThemeMode, ThemeTestGuard, night};
+
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+
+            // The Sky remains night in both Dark and Light across every profile.
+            assert_eq!(night::ground(), gpui::rgb(0x03050b), "{}", look.label());
+            assert_eq!(night::plate(), gpui::rgba(0x090d_15ee), "{}", look.label());
+            let plate = gpui::rgb(0x090d15);
+            for primary in [
+                night::text(),
+                night::title(),
+                night::amber_text(),
+                night::trail_text(),
+            ] {
+                assert!(
+                    contrast(primary, night::ground()) >= 7.0,
+                    "{}: primary sky label contrast too low on ground",
+                    look.label()
+                );
+                assert!(
+                    contrast(primary, plate) >= 7.0,
+                    "{}: primary sky label contrast too low on plate",
+                    look.label()
+                );
+            }
+            for secondary in [
+                night::text_soft(),
+                night::text_muted(),
+                night::text_code(),
+                night::amber(),
+                night::live(),
+                night::name(),
+                night::about(),
+            ] {
+                assert!(
+                    contrast(secondary, night::ground()) >= 4.5,
+                    "{}: sky label contrast too low on ground",
+                    look.label()
+                );
+                assert!(
+                    contrast(secondary, plate) >= 4.5,
+                    "{}: sky label contrast too low on plate",
+                    look.label()
+                );
+            }
+
+            // Overlaid panel cards follow profile card corners.
+            let mut card = panel::next_card();
+            let mut style = Style::default();
+            style.refine(card.style());
+            assert_eq!(
+                style.corner_radii.top_left,
+                px(profile.shape.card_radius).into(),
+                "{}: next_card must follow profile card_radius",
+                look.label()
+            );
+        }
+    }
+}

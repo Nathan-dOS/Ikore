@@ -25,6 +25,75 @@ mod scale;
 
 const SETTLE_FRAMES: u32 = 4;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_ENV: std::cell::RefCell<Option<std::collections::HashMap<String, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn env_var(key: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(found) =
+        TEST_ENV.with(|cell| cell.borrow().as_ref().map(|vars| vars.get(key).cloned()))
+    {
+        return found;
+    }
+    std::env::var(key).ok()
+}
+
+fn env_var_os(key: &str) -> Option<std::ffi::OsString> {
+    #[cfg(test)]
+    if let Some(found) = TEST_ENV.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|vars| vars.get(key).map(std::ffi::OsString::from))
+    }) {
+        return found;
+    }
+    std::env::var_os(key)
+}
+
+fn has_benchmark_env() -> bool {
+    #[cfg(test)]
+    if let Some(found) = TEST_ENV.with(|cell| {
+        cell.borrow().as_ref().map(|vars| {
+            vars.contains_key("IKORE_BENCHMARK_UI_REPORT")
+                || vars.contains_key("HVC_BENCHMARK_UI_REPORT")
+        })
+    }) {
+        return found;
+    }
+    ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some()
+}
+
+/// Thread-local QA environment override for tests. Isolates visual-QA lookups without mutating
+/// process-wide environment variables or affecting parallel test threads.
+#[cfg(test)]
+pub(crate) struct QaEnvGuard {
+    previous: Option<std::collections::HashMap<String, String>>,
+}
+
+#[cfg(test)]
+impl QaEnvGuard {
+    pub(crate) fn set(overrides: &[(&str, &str)]) -> Self {
+        let map = overrides
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let previous = TEST_ENV.with(|cell| cell.borrow_mut().replace(map));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for QaEnvGuard {
+    fn drop(&mut self) {
+        TEST_ENV.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
 pub(crate) enum VisualQaScenario {
@@ -408,26 +477,23 @@ pub(crate) struct VisualQaSession {
 
 impl VisualQaSession {
     pub(crate) fn from_environment() -> Option<Self> {
-        let raw = std::env::var("IKORE_VISUAL_QA_SCENARIO")
-            .ok()
-            .or_else(|| std::env::var("IKORE_DEMO_FIXTURE").ok())
+        let raw = env_var("IKORE_VISUAL_QA_SCENARIO")
+            .or_else(|| env_var("IKORE_DEMO_FIXTURE"))
             .filter(|raw| !["", "0", "false"].contains(&raw.trim()))?;
         // Without its scenario the app would open for real, and read the plans of the CLIs here.
         let scenario = VisualQaScenario::parse(&raw)
             .unwrap_or_else(|| panic!("no visual scenario is called {raw}"));
-        let theme_override = std::env::var("IKORE_VISUAL_QA_THEME")
-            .ok()
-            .and_then(|v| ThemeMode::from_id(&v));
-        let reduced_motion_override = std::env::var("IKORE_VISUAL_QA_REDUCED_MOTION")
-            .ok()
-            .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "on" | "reduced" => Some(true),
-                "0" | "false" | "off" | "normal" => Some(false),
-                _ => None,
+        let theme_override = env_var("IKORE_VISUAL_QA_THEME").and_then(|v| ThemeMode::from_id(&v));
+        let reduced_motion_override =
+            env_var("IKORE_VISUAL_QA_REDUCED_MOTION").and_then(|v| {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "reduced" => Some(true),
+                    "0" | "false" | "off" | "normal" => Some(false),
+                    _ => None,
+                }
             });
-        let ready_file = std::env::var_os("IKORE_VISUAL_QA_READY_FILE").map(PathBuf::from);
-        let exit_after = std::env::var("IKORE_VISUAL_QA_EXIT_AFTER_MS")
-            .ok()
+        let ready_file = env_var_os("IKORE_VISUAL_QA_READY_FILE").map(PathBuf::from);
+        let exit_after = env_var("IKORE_VISUAL_QA_EXIT_AFTER_MS")
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|ms| *ms >= 500)
             .map(Duration::from_millis);
@@ -437,8 +503,7 @@ impl VisualQaSession {
             reduced_motion_override,
             #[cfg(windows)]
             capture_scale: ready_file.as_ref().and_then(|_| {
-                std::env::var("IKORE_VISUAL_QA_SCALE")
-                    .ok()?
+                env_var("IKORE_VISUAL_QA_SCALE")?
                     .parse()
                     .ok()
                     .filter(|scale| matches!(scale, 100 | 125 | 150 | 200))
@@ -454,37 +519,34 @@ impl VisualQaSession {
         })
     }
 
-    /// The profile that draws a scenario or a measure, from `IKORE_VISUAL_QA_PROFILE`, before the
-    /// profiles can be chosen. An unknown name stops the app, so a capture never shows the look of
-    /// today under another name.
+    /// The profile that draws a QA scenario or benchmark, from `IKORE_VISUAL_QA_PROFILE`
+    /// (including `v4` for historical comparison). An unknown name stops the app, so a capture
+    /// never shows another look under a requested name.
     fn profile_from_env() -> Option<&'static Profile> {
         if !Self::under_qa() {
             return None;
         }
-        let id = std::env::var("IKORE_VISUAL_QA_PROFILE").ok()?;
-        (!id.trim().is_empty()).then(|| {
-            profiles::PROFILES
-                .iter()
-                .find(|profile| profile.id() == id.trim())
-                .unwrap_or_else(|| panic!("no profile is called {id}"))
+        let id = env_var("IKORE_VISUAL_QA_PROFILE")?;
+        let id = id.trim();
+        (!id.is_empty()).then(|| {
+            if id == profiles::V4.id() {
+                &profiles::V4
+            } else {
+                profiles::PROFILES
+                    .iter()
+                    .find(|profile| profile.id() == id)
+                    .unwrap_or_else(|| panic!("no profile is called {id}"))
+            }
         })
     }
 
-    /// Whether this is the demonstration that offers the profiles in Settings
-    /// (`IKORE_VISUAL_QA_OFFER_PROFILES`). The app itself does from 12H on.
-    fn offers_profiles() -> bool {
-        Self::under_qa()
-            && std::env::var("IKORE_VISUAL_QA_OFFER_PROFILES").is_ok_and(|v| v.trim() == "1")
-    }
-
     fn under_qa() -> bool {
-        ikore_contracts::var_os_with_legacy("BENCHMARK_UI_REPORT").is_some()
-            || Self::from_environment().is_some()
+        has_benchmark_env() || Self::from_environment().is_some()
     }
 
     /// Reads optional `IKORE_VISUAL_QA_WINDOW_SIZE` (`WxH`) before creating the window.
     pub(crate) fn window_size_from_env() -> Option<(f32, f32)> {
-        let raw = std::env::var("IKORE_VISUAL_QA_WINDOW_SIZE").ok()?;
+        let raw = env_var("IKORE_VISUAL_QA_WINDOW_SIZE")?;
         let (w, h) = raw.trim().split_once(['x', 'X'])?;
         let width = w.trim().parse::<f32>().ok()?;
         let height = h.trim().parse::<f32>().ok()?;
@@ -496,18 +558,17 @@ impl VisualQaSession {
     }
 }
 
-/// Reads the saved appearance. A demonstration may show a profile over it, or make the first
-/// saves fail (`IKORE_VISUAL_QA_FAIL_SAVES`), for a person to see what the app says.
+/// Reads the saved appearance. A QA run or demonstration may show a profile over it, or make the
+/// first saves fail (`IKORE_VISUAL_QA_FAIL_SAVES`), for a person to see what the app says.
 pub(crate) fn start_appearance(
     core: Option<std::sync::Arc<ikore_core::AppCore>>,
     cx: &mut gpui::App,
 ) {
-    let offered = VisualQaSession::offers_profiles();
+    let under_qa = VisualQaSession::under_qa();
     let store = core.map(|core| -> std::sync::Arc<dyn service::Store> {
-        let failures = std::env::var("IKORE_VISUAL_QA_FAIL_SAVES")
-            .ok()
+        let failures = env_var("IKORE_VISUAL_QA_FAIL_SAVES")
             .and_then(|v| v.trim().parse().ok())
-            .filter(|_| offered)
+            .filter(|_| under_qa)
             .unwrap_or(0);
         if failures == 0 {
             return core;
@@ -517,7 +578,7 @@ pub(crate) fn start_appearance(
             left: std::sync::atomic::AtomicU32::new(failures),
         })
     });
-    service::start(store, offered, cx);
+    service::start(store, true, cx);
     if let Some(profile) = VisualQaSession::profile_from_env() {
         let look = Look {
             profile,

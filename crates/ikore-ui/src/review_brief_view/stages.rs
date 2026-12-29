@@ -16,6 +16,7 @@ use ikore_core::orchestration::review_brief::{
 use ikore_core::persistence_service::StageFailureCheckpoint;
 
 use super::{Provenance, card, card_header, file_group, mono, pill, stage_name};
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::icon;
@@ -33,7 +34,7 @@ pub(super) fn badge(glyph: Icon, ink: gpui::Rgba, word: impl Into<SharedString>)
         .items_center()
         .gap_1()
         .text_xs()
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .child(icon(glyph, px(14.0), ink))
         .child(word.into())
         .into_any_element()
@@ -135,12 +136,14 @@ fn interface_group(index: usize, group: &BriefInterfaceGroup) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(if group.intent == GroupIntent::Preserve {
             theme::border()
         } else {
             ink
         })
+        .frame()
         .bg(theme::canvas())
         .child(row_head(
             format!("brief-interface-{index}"),
@@ -153,6 +156,7 @@ fn interface_group(index: usize, group: &BriefInterfaceGroup) -> AnyElement {
                 .px_2()
                 .py_1()
                 .rounded_sm()
+                .control_corners()
                 .bg(theme::surface_raised())
                 .child(mono(group.signature.clone())),
         )
@@ -245,8 +249,10 @@ fn coverage_row(index: usize, row: &BriefCoverage) -> AnyElement {
         .px_3()
         .py_2()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(if attention {
             theme::warning_soft()
         } else {
@@ -387,8 +393,10 @@ fn verdict_row(index: usize, row: &BriefVerdict) -> AnyElement {
         .px_3()
         .py_2()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(match row.verdict {
             Verdict::Supported => theme::canvas(),
             Verdict::Contradicted => theme::danger_soft(),
@@ -459,6 +467,14 @@ pub(super) fn publications_card(files: &[BriefPublication]) -> AnyElement {
 // Stage failure
 // ---------------------------------------------------------------------------
 
+pub(crate) fn failure_choices_border_color() -> gpui::Rgba {
+    if crate::appearance::profiles::active().is_v4() {
+        theme::warning_soft()
+    } else {
+        theme::warning()
+    }
+}
+
 /// What each decision the host permits will do, above the failure's facts.
 pub(crate) fn failure_choices_card(checkpoint: &StageFailureCheckpoint) -> AnyElement {
     let choices = failure_choices(checkpoint);
@@ -470,8 +486,10 @@ pub(crate) fn failure_choices_card(checkpoint: &StageFailureCheckpoint) -> AnyEl
         .gap_2()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
-        .border_color(theme::warning_soft())
+        .border_color(failure_choices_border_color())
+        .frame()
         .bg(theme::surface())
         .child(card_header(
             Icon::Signpost,
@@ -510,8 +528,10 @@ pub(crate) fn failure_choices_card(checkpoint: &StageFailureCheckpoint) -> AnyEl
                 .px_3()
                 .py_2()
                 .rounded_md()
+                .row_corners()
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .bg(theme::canvas())
                 .child(
                     div()
@@ -580,8 +600,10 @@ pub(crate) fn verification_findings_card(
             .px_3()
             .py_2()
             .rounded_md()
+            .row_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::canvas())
             .child(
                 div()
@@ -652,14 +674,13 @@ pub(crate) fn verification_findings_card(
                     .flex_col()
                     .gap_1()
                     .pt_1()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
                             .text_xs()
-                            .text_color(sev_color)
+                            .text_color(theme::words(sev_color))
                             .child(format!("[{sev_label}]{location}")),
                     )
                     .child(

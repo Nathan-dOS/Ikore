@@ -468,6 +468,7 @@ pub(crate) fn disclosure_banner(
             "quota-disclosure-off:claude",
         ),
     };
+    use crate::appearance::geometry::Surface;
     let selector = format!("quota-disclosure:{}", backend.as_str());
     div()
         .debug_selector(move || selector.clone())
@@ -477,6 +478,7 @@ pub(crate) fn disclosure_banner(
         .flex_col()
         .gap_2()
         .rounded_md()
+        .card_corners()
         .bg(theme::accent_soft())
         .child(div().text_sm().font_weight(theme::strong()).child(format!(
             "Plan usage for {}",

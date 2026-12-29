@@ -4,6 +4,7 @@
 use super::history::{Cell, Grid, Ms, Pulses, State, duration};
 use super::lanes::{Layout as Lanes, ink_of, short_branch};
 use super::pen::{Align, Ink, Pen, mix, ramp};
+use crate::appearance::profiles;
 use crate::motion;
 use crate::pipelines_v4::blocks::role_color;
 use crate::pipelines_v4::thumb::faded;
@@ -101,9 +102,13 @@ pub(crate) fn paint(pen: &mut Pen<'_>, look: &GridLook<'_>) {
     let part = motion::ease_in_out_cubic(look.part.clamp(0.0, 1.0));
     let words = ramp(0.35, 1.0, look.part);
     let area = Rect::new(0.0, 0.0, look.size[0], look.size[1]);
+    let divider = profiles::active().profile.shape.divider;
     pen.layer(area, |pen| {
         pen.fill(Rect::new(0.0, 0.0, NAMES, area.h), theme::surface());
-        pen.fill(Rect::new(NAMES - 1.0, 0.0, 1.0, area.h), theme::border());
+        pen.fill(
+            Rect::new(NAMES - divider, 0.0, divider, area.h),
+            theme::border(),
+        );
     });
     pen.layer(area, |pen| {
         for (column, run) in look.grid.runs.iter().enumerate() {
@@ -243,6 +248,12 @@ fn cell(
 ) {
     let side = layout.cell;
     let rect = Rect::new(x - side * 0.5, y - side * 0.5, side, side);
+    let active = profiles::active();
+    let radius = if active.is_v4() {
+        3.5
+    } else {
+        (active.profile.shape.control_radius * 0.5).clamp(1.5, 5.0)
+    };
     match cell {
         Cell::Absent => {
             pen.disc([x, y], 1.6, faded(theme::text_subtle(), 0.7));
@@ -250,7 +261,7 @@ fn cell(
         }
         Cell::NotReached => pen.frame(
             rect,
-            3.5,
+            radius,
             faded(theme::surface(), 0.0),
             1.0,
             faded(theme::text_muted(), 0.5),
@@ -262,7 +273,7 @@ fn cell(
                 State::Cancelled => faded(theme::gray(), 0.4),
                 state => ink_of(state),
             };
-            pen.fill_round(rect, 3.5, color);
+            pen.fill_round(rect, radius, color);
             if state.live() {
                 pen.outline(
                     rect.inflated(2.5),

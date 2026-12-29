@@ -11,8 +11,10 @@ use super::timeline::{clock, when};
 use super::view::{mark_of, state_chip};
 use super::{Level, SheetTab};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::icons::Icon;
-use crate::pipelines_v4::blocks::{readable_id, role_color};
+use crate::pipelines_v4::blocks::{readable_id, role_color, role_of};
 use crate::theme;
 use crate::widgets::{small_icon_button, state_mark};
 
@@ -83,7 +85,13 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
                 theme::text_muted()
             })
             .hover(|style| style.text_color(theme::text()))
-            .focus_visible(|style| style.bg(theme::hover_bg()))
+            .focus_visible(|style| {
+                style.bg(if profiles::active().is_v4() {
+                    theme::hover_bg()
+                } else {
+                    theme::accent_soft()
+                })
+            })
             .on_click(cx.listener(move |model, _, _, cx| model.select_sheet_tab(each, cx)))
             .child(name)
             .when(each == SheetTab::History, |tab| {
@@ -110,6 +118,7 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
         SheetTab::Artifacts => page(artifacts(model, run)),
         SheetTab::Report => page(report(model, run)),
     };
+    let v4 = profiles::active().is_v4();
     Some(
         div()
             .id("pulse-sheet")
@@ -121,8 +130,10 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
             .h(px(height))
             .occlude()
             .bg(theme::surface())
-            .border_t_1()
-            .border_color(theme::border_strong())
+            .when(v4, |sheet| {
+                sheet.border_t_1().border_color(theme::border_strong())
+            })
+            .when(!v4, |sheet| sheet.divider(Side::Top))
             .flex()
             .flex_col()
             .child(
@@ -133,8 +144,7 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
                     .h(px(36.0))
                     .pl(px(8.0))
                     .pr(px(6.0))
-                    .border_b_1()
-                    .border_color(theme::border())
+                    .divider(Side::Bottom)
                     .text_size(px(12.5))
                     .flex()
                     .items_center()
@@ -215,8 +225,7 @@ fn row(first: AnyElement, middle: AnyElement, last: AnyElement) -> AnyElement {
     div()
         .min_h(px(30.0))
         .py(px(5.0))
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -266,35 +275,76 @@ fn number(text: String) -> AnyElement {
 
 // ------------------------------------------------------------------ the history
 
+/// Opacity of future replay moments: v4 fades them, profiles keep full opacity and switch to
+/// approved `text_subtle()` + muted avatar tokens.
+pub(crate) fn future_moment_opacity() -> f32 {
+    if profiles::active().is_v4() {
+        0.36
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn moment_avatar_colors(
+    yours: bool,
+    agent_id: Option<&str>,
+    future: bool,
+) -> (gpui::Rgba, gpui::Rgba) {
+    let v4 = profiles::active().is_v4();
+    if v4 {
+        let color = match (yours, agent_id) {
+            (true, _) => theme::accent(),
+            (false, Some(id)) => role_color(id),
+            (false, None) => theme::border_strong(),
+        };
+        return (color, theme::surface());
+    }
+    if future {
+        (theme::surface_raised(), theme::text_subtle())
+    } else if yours {
+        (theme::accent(), theme::on_accent())
+    } else if let Some(id) = agent_id {
+        let role = role_of(id);
+        (theme::agent_soft_color(role), theme::agent_words(role))
+    } else {
+        (theme::surface_raised(), theme::text_muted())
+    }
+}
+
 fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.pulsations_v4;
     let run = &state.pulses.runs[index];
     let story = state.pulses.story(index);
     let at = state.replay.at(state.now());
     let current = current_moment(&story, at);
+    let v4 = profiles::active().is_v4();
     let rows: Vec<AnyElement> = story
         .iter()
         .enumerate()
         .map(|(place, moment)| {
             let agent = moment.agent.as_deref().and_then(|id| run.agent(id));
             let yours = matches!(moment.kind, MomentKind::You);
-            let (color, letter) = match (yours, agent) {
-                (true, _) => (theme::accent(), "✓".to_owned()),
-                (false, Some(agent)) => (
-                    role_color(&agent.agent_id),
-                    agent
-                        .name
-                        .chars()
-                        .next()
-                        .map(String::from)
-                        .unwrap_or_default(),
-                ),
-                (false, None) => (theme::border_strong(), "·".to_owned()),
+            let future = current.is_none_or(|current| place > current);
+            let letter = match (yours, agent) {
+                (true, _) => "✓".to_owned(),
+                (false, Some(agent)) => agent
+                    .name
+                    .chars()
+                    .next()
+                    .map(String::from)
+                    .unwrap_or_default(),
+                (false, None) => "·".to_owned(),
             };
-            let ink = match moment.kind {
-                MomentKind::Failed => theme::danger(),
-                _ => theme::text(),
+            let ink = if future && !v4 {
+                theme::text_subtle()
+            } else {
+                match moment.kind {
+                    MomentKind::Failed => theme::danger(),
+                    _ => theme::text(),
+                }
             };
+            let (avatar_bg, avatar_ink) =
+                moment_avatar_colors(yours, agent.map(|agent| agent.agent_id.as_str()), future);
             let when_it_was = moment.at;
             let selector = format!("pulse-moment:{place}");
             div()
@@ -304,6 +354,7 @@ fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
                 .px(px(8.0))
                 .py(px(5.0))
                 .rounded(px(7.0))
+                .row_corners()
                 .flex()
                 .items_start()
                 .gap(px(10.0))
@@ -311,9 +362,7 @@ fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
                 .hover(|style| style.bg(theme::hover_bg()))
                 .when(current == Some(place), |row| row.bg(theme::accent_soft()))
                 // What had not happened at this moment of the replay.
-                .when(current.is_none_or(|current| place > current), |row| {
-                    row.opacity(0.36)
-                })
+                .when(future && v4, |row| row.opacity(future_moment_opacity()))
                 .on_click(cx.listener(move |model, _, _, cx| model.seek_replay(when_it_was, cx)))
                 .child(
                     div()
@@ -330,13 +379,16 @@ fn history(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
                         .flex_shrink_0()
                         .size(px(20.0))
                         .rounded_full()
-                        .bg(color)
+                        .bg(avatar_bg)
+                        .when(future && !v4, |dot| {
+                            dot.border_1().border_color(theme::border_strong())
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(theme::surface())
+                        .text_color(avatar_ink)
                         .child(letter),
                 )
                 .child(
@@ -417,7 +469,7 @@ fn review(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> AnyElement
                     .child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(theme::needs())
+                            .text_color(theme::words(theme::needs()))
                             .child(since),
                     )
                     .child(

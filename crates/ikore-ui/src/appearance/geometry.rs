@@ -21,8 +21,8 @@ pub(crate) fn outline<E: Styled + ParentElement>(
     element.child(layer(color, width).rounded(px(radius)))
 }
 
-/// Profiled surfaces keep the original rounding in the normal build. In the
-/// demonstration the radius follows the purpose of the surface, not its size.
+/// Legacy v4 surfaces keep their original rounding. Profiled looks follow the
+/// purpose of the surface, not its size.
 pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
     fn control_corners(self) -> Self {
         let look = super::profiles::active();
