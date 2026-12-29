@@ -2143,6 +2143,35 @@ pub(crate) fn rail_marker_frame(
         )
 }
 
+/// Keep the name readable when the pointer rests on a narrow navigation button.
+/// GPUI anchors a pointer tip at the cursor. Capture that same position once so
+/// moving within the button cannot shift the tip while it is open.
+fn rail_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    struct RailTip {
+        inset: gpui::Pixels,
+        body: gpui::AnyView,
+    }
+
+    impl Render for RailTip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().pl(self.inset).child(self.body.clone())
+        }
+    }
+
+    let tip = crate::widgets::text_tooltip(text);
+    move |window, cx| {
+        let body = tip(window, cx);
+        // Keyboard tips already open below the focused control.
+        if window.focus_visible() || crate::appearance::profiles::active().is_v4() {
+            return body;
+        }
+        let inset = (NAV_RAIL_WIDTH + px(4.0) - window.mouse_position().x).max(px(0.0));
+        cx.new(|_| RailTip { inset, body }).into()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rail_screen_item(
     view: AppView,
@@ -2167,7 +2196,6 @@ fn rail_screen_item(
     let debug_id = id.clone();
     let area_id = format!("rail-area-{}", view.id());
     let anim_id = format!("rail-anim-{}", view.id());
-    let tooltip = crate::widgets::Tooltip::new(view.short_label());
     let ink = if selected {
         theme::text()
     } else if passing {
@@ -2213,7 +2241,7 @@ fn rail_screen_item(
                 s.border_2().border_color(theme::accent())
             }
         })
-        .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
+        .tooltip(rail_tooltip(view.short_label()))
         .on_click(cx.listener(move |model, _, window, cx| {
             model.dispatch_ui_command(UiCommand::Navigate(view), "rail", window, cx);
         }))
@@ -2260,9 +2288,7 @@ fn rail_screen_item(
                     } else {
                         theme::accent()
                     })
-                    .tooltip(crate::widgets::text_tooltip(format!(
-                        "{count} item(s) needing attention"
-                    ))),
+                    .tooltip(rail_tooltip(format!("{count} item(s) needing attention"))),
             )
         });
     crate::live_icon::LiveArea::new(area_id, button, None).into_any_element()
@@ -2314,7 +2340,7 @@ fn rail_action_button(
                 s.border_2().border_color(theme::accent())
             }
         })
-        .tooltip(crate::widgets::text_tooltip(tooltip_text))
+        .tooltip(rail_tooltip(tooltip_text))
         .on_click(cx.listener(move |model, _, window, cx| {
             handler(model, window, cx);
         }))

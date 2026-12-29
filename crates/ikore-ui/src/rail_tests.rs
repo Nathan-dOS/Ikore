@@ -276,3 +276,48 @@ fn rail_live_icons_keep_triggers_reduced_motion_and_contrast_across_profiles(
         assert!(take_plays().is_empty(), "{}", look.label());
     }
 }
+
+/// A tooltip starting at the cursor used to cover part of the label ("For...Forge").
+#[gpui::test]
+fn appearance_rail_tips_clear_the_labels_without_moving_the_buttons(cx: &mut TestAppContext) {
+    use crate::appearance::profiles::{self, Look, PROFILES};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    let _theme = ThemeTestGuard::new();
+    let _motion = MotionTestGuard::new();
+    for (index, mode, height, reduced) in [
+        (1, ThemeMode::Light, 800.0, false),
+        (5, ThemeMode::Dark, 640.0, true),
+    ] {
+        let mut cx = cx.clone();
+        profiles::set_active(Look {
+            profile: &PROFILES[index],
+            mode,
+        });
+        crate::motion::set_qa_motion_override(Some(reduced));
+        let (model, visual) = open(&mut cx, height);
+        visual.simulate_resize(size(px(960.0), px(height)));
+        for selector in ["rail-nav-forge", "rail-nav-vault", "rail-settings"] {
+            for offset in [0.0, -30.0, 30.0] {
+                hover(&model, visual, away());
+                let rail = visual.debug_bounds("rail").unwrap();
+                let button = visual.debug_bounds(selector).unwrap();
+                hover(&model, visual, button.center() + point(px(offset), px(0.0)));
+                visual
+                    .executor()
+                    .advance_clock(std::time::Duration::from_millis(600));
+                visual.run_until_parked();
+                let tip = visual
+                    .debug_bounds("tooltip")
+                    .expect("the rail still names each target");
+                assert!(
+                    tip.left() > rail.right() && tip.left() <= rail.right() + px(12.0),
+                    "{selector} at {offset} must clear the rail at {:?}, got {tip:?}",
+                    rail.right()
+                );
+                assert!(tip.right() <= px(960.0) && tip.bottom() <= px(height));
+                assert_eq!(visual.debug_bounds(selector).unwrap(), button);
+            }
+        }
+    }
+}

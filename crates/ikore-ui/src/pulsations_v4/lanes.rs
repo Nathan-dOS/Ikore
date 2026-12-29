@@ -330,6 +330,13 @@ fn ground(pen: &mut Pen<'_>, layout: &Layout, look: &Look<'_>, marks: &[Tick]) {
     }
 }
 
+/// A clipped date or clock can look like a different time. Leave the tick
+/// in place, but only draw a complete label in the active profile.
+pub(super) fn ruler_label_x(x: f32, width: f32, measure: impl FnOnce() -> f32) -> Option<f32> {
+    let left = x + 4.0;
+    (profiles::active().is_v4() || left + measure() <= width).then_some(left)
+}
+
 fn ruler(pen: &mut Pen<'_>, layout: &Layout, marks: &[Tick]) {
     let width = layout.size[0];
     let divider = profiles::active().profile.shape.divider;
@@ -359,7 +366,9 @@ fn ruler(pen: &mut Pen<'_>, layout: &Layout, marks: &[Tick]) {
             },
         );
         let ink = if mark.day { ink.strong() } else { ink.mono() };
-        pen.write(&mark.label, [x + 4.0, 18.0], ink, Align::Left, None);
+        if let Some(left) = ruler_label_x(x, width, || pen.measure(&mark.label, ink)) {
+            pen.write(&mark.label, [left, 18.0], ink, Align::Left, None);
+        }
     }
 }
 

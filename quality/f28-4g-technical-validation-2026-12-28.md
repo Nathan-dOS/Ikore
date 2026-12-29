@@ -74,3 +74,99 @@ All measurements ran offline on the same Windows machine (`2,880 × 1,800 @ 120 
 | `appearance-apply` | 12.67 | 14.89 | 12.25 | 14.29 | 25.00 (`149` choices, ≤ 250 ms) | PASS |
 
 All `11 / 11` base and `11 / 11` candidate (`g6c.exe`) scenarios passed **ADR-039** (`P99 ≤ 16.67 ms`, `P95 ≤ idle + 4.00 ms`, worst `P99 = 14.76 ms`, worst `P95 − idle = +3.35 ms`) and **P11** (`appearance-preview` choice `P95 = 13.05 ms ≤ 100 ms`, `appearance-apply` choice `P95 = 25.00 ms ≤ 250 ms`), with `fixtureReady = true` throughout and no reproducible latency regression versus `base.exe`.
+
+## Exceptions and normal launch (`feat/f28-camada-4-g7`, Batch 4)
+
+The integration base is `df40334` (#129). The exception migration in `d782691` and normal launch in `d013ca6` include the fixes from the clean-context review. All 350 UI source files were classified, with 21 residual live consumers migrated. The two commits passed 371 strict checks, GPUI structure, script tests and the affected tier (1,260 tests and seven doctests). The incremental changes below address two defects seen during release captures.
+
+### Native visual checks
+
+- Frozen `g7.exe`, 86,680,064 bytes, SHA-256 `869679C243E651C5416DDACEF900594EE7EFDE27FD8E53DB7318F7CE147CBB18`, built with `cargo build --locked --release -p ikore-app`. QA data was offline, with the core detached except for the separate launch test.
+- Six profiles, both modes and both motion settings at 1280 × 800 logical. Two rounds of 14 primary scenes (336 each), 26 edge scenes (624 then 312 with normal motion per 4G-4l), and 72 pointer captures per round for Claude, Antigravity and the rail. The night sky stays dark under Light. Completed lane marks are neutral and orange marks a decision. Gallery and inventory samples cover the other live icons, workspace selection, learning, notifications, pipelines, component and review screens, Settings, Forge and the floating Companion.
+- `audit.py` checks manifests, dimensions, color presence, versions, motion and core flags. `compare.py` samples every fourth pixel on each axis and counts a change above 12 levels in any channel. Review used the rendered images alongside their references. Of 336 primary pairs, five timeline pairs reflected time shifts and one Compact Dark reduced replay was incompletely printed. Repeating the replay on the same build gave 0.02% changed samples versus round one. Another incomplete print of the long Default Light timeline was recaptured with 0.04% difference between motion settings. Of 312 edge pairs, 21 crossed 2% in time-dependent Pulsations views and one Modern Light signed-out pair changed outside the card and rings. The card and ring regions matched exactly.
+- 144 additional captures at simulated 100%, 125%, 150% and 200% scale, including the editor, narrow controls, observatory, timeline, floating Companion and quota. The 2 logical pixel outline had 2, 2, 3 and 4 solid physical rows, with fractional coverage at 125%. The lowest inner stroke contrast against its hover marker was 3.1181:1 across 96 captures. The thin Antigravity bar reached at least 3.1003:1 against the three tested surfaces across 72 cards.
+- A separate debug harness (`g7-quota.exe`) changed only demo inputs in a disposable copy of `visual_qa.rs`. The 349 other UI files were byte-identical to the source snapshot. Two sets of 96 captures covered zero, one, three and five CLI inputs. Claude at 30% leaves the center clear and 29.9% displays 29. Two zero-CLI Industrial Dark pairs differed by 7.27%, concentrated in the console background, with no changed samples above threshold in the quota region. No provider ran.
+
+### Rail regression
+
+A real mouse hover in both rounds obscured part of Forge's label. `appearance_rail_tips_clear_the_labels_without_moving_the_buttons` first failed at x = 38 inside a 74 px rail. A pointer-only inset now places the tooltip outside the rail in the six profiles. The test passed with three horizontal positions on Forge, Vault and Settings in two window heights. Focused keyboard tooltips and compatibility v4 retain their original placement. No GPUI changes.
+
+The focused strict selection passed 111/111. The fast tier passed 1,253/1,253 (`20261228-200557-fast.json`). `forge_v4_tests::a_few_words_become_a_feature_in_its_wave` retried once under capture load, at the wall-clock `light_of` assertion in `forge_v4_tests.rs:414`. The affected tier against `df40334` passed 1,261/1,261 without retries plus seven doctests (`20261228-202021-affected.json`).
+
+The isolated strict retry of the Forge test passed 1/1. Release G7b (86,686,720 bytes, SHA-256 `BADA9E577352B37CCD433A5E618A3466E1BCAE6D0C1AE2104B473C024887F050`) passed two sets of 24 rail hover checks. At 100% the left edge of the tooltip was five pixels past the rail, with at most 1.56% changed samples between rounds. Settings, an attention badge and a narrow Pulsations hover accounted for 72 more captures. Another 12 covered Industrial and High Contrast at 125%, 150% and 200%.
+
+### Timeline regression
+
+On the weekly view in High Contrast Dark the last date read “Tue 2” instead of “Tue 29”. The previous ten-pixel threshold ignored label width and the four-pixel offset. `appearance_ruler_never_paints_a_partial_date_or_clock_at_the_right_edge` reproduced this in Default Light at x = 898 on a 936 px ruler. It passed after measuring the actual shaped label. The tick remains visible. Tests cover dates, times, exact fits and a quarter pixel of overflow, both modes, all six profiles and unchanged v4 compatibility.
+
+The focused strict selection passed 76/76. Fast passed 1,254/1,254 (`20261228-211840-fast.json`). Affected against `df40334` passed 1,262/1,262 plus 7 doctests (`20261228-212544-affected.json`). Neither tier needed retries. The frozen release `target/visual-qa/12H/g7c.exe` is 86,687,232 bytes, SHA-256 `02F536AEBB6AAA4C1F4C0A979AF06524566C18FC9F4BE899ADBFEE2E093E8782`, built with `cargo build --locked --release -p ikore-app`.
+
+### Persistence (T05)
+
+Normal starts used a disposable IKORE_DATA_DIR and local homes, a system-only PATH, disabled quota endpoints and no QA, profile or theme override. After database creation, SQLite triggers recorded all inserts, updates and deletes on `runtime_settings`. In the final run, PID 36024 showed Default Dark with zero appearance writes. After seeding only `ui.theme=light`, PID 19480 showed Default Light. Previewing Industrial left the active profile unchanged and did not write either appearance key. Apply inserted only `ui.appearance` (Industrial Light, schema and profile version 1). PID 34080 reopened in Industrial Light with Apply disabled, still one write total. The legacy theme value and timestamp stayed intact. Visit and activity keys changed independently. Eight native windows were checked against the log. The same procedure also passed on G7 and G7b.
+
+### Final image checks
+
+- Two 432-state preview rounds at 150% cover three window sizes, previews of Runs, Logs and Diff, Details on and off, both modes and motion settings and six profiles. G7c's `previewRelease` had 432 unique captures, no retries. All 11 sheets were checked. A partial print in the original Modern Light 960 × 640 reduced Diff Details baseline accounted for the only pair above 2% (3.68%). Comparing with the same scene recaptured on that baseline gave 0.40%. The 216 motion pairs differed by at most 0.27%. Intermediate runs on G7 and G7b differed from G7c by at most 0.99% and 0.78% respectively.
+- G7c repeated eight Pulsations views twice across all 24 profile, mode and motion combinations (192 + 192). Of 192 pairs, seven large histories, two hovers and a day view exceeded 2% (max 2.30%). Reviewing these cases showed the advancing time window. Across the ten pairs, 90.87% to 98.66% of changed pixels were inside the moving timeline. Full-resolution comparisons of the right edge and 16 additional narrow captures at four scale factors showed either a complete label or the tick alone. The six delivery comparisons all use G7c.
+
+### Full regression on the G7c tree
+
+With 232 GiB free, no other builds or captures and `NEXTEST_TEST_THREADS=4`, `scripts/check-gpui-structure.ps1` and `scripts/test-tier.ps1 -Tier full` passed, including format, crate boundaries and Clippy. Report `20261228-222150-full.json` has 4,775/4,775 nextest cases, 34 skipped and 7/7 doctests. The source state was `d013ca6` with both visual fixes in the working tree. The eight 0A §6 files, `layout_tests.rs`, `agents_canvas/tests.rs` and `third_party/gpui` have empty diffs against `fbdd4c9`.
+
+Three unchanged non-UI tests retried once and then passed again under `cargo nt --profile strict --test-threads 1` in 38.446 s. The first attempts failed for the following reasons.
+
+- `git_tool::tests::p5_backfill_p6_already_in_head_p7_skip_and_g3_user_staged_preserved` saw a ResumeThread suspend count of 2 instead of 1.
+- `claude_run_past_its_output_ceiling_is_killed_and_its_partial_usage_recorded` saw a CLI timeout before the output budget.
+- `canvas_cli_offer_requires_consent_and_publishes_one_localized_drawing_on_all_backends` saw zero Codex drawings instead of one.
+
+CLI tests used local doubles. No live providers ran.
+
+### Paired latency on Windows (28 December, UTC−03)
+
+Compared the frozen post-12G `base.exe` with `g7c.exe` using `scripts/benchmark-ui-latency.ps1` without parallel builds, tests, captures or measurements. Native screen 2880 × 1800 at 120 Hz, Windows scale 225%, requested 1280 × 800, reported GPUI viewport 1280 × 779.11. Each 400-frame run retains 370 after warmup. Appearance uses 1,200 frames with 1,170 retained. Each binary has its own idle baseline. Checks use unrounded P95 ≤ idle + 4 ms and P99 ≤ 16.67 ms. P11 uses warm choice P95 ≤ 100 ms for preview and ≤ 250 ms for Apply, at least 100 observations each. Apply changes profiles and ends on Compact.
+
+Preflight 1 waited five minutes (50 samples, 19.1–30.6% host CPU) and launched no benchmark. A Windows System thread later occupied 99% of one logical processor at rest. This was still present after an hour. The first six pairs below do not establish a low-load pass. Pairs 2 and 3 use normal scheduling. Pair 4 reverses the binaries with Forge immediately after idle and an 80-second rest per binary. Pair 5 is diagnostic only, limiting the harness and its children to logical processors 0, 2, 4–7. This made results worse. The original affinity was restored. Pair 6 uses Ikore Default. Pair 7 returns to High Contrast on all eight processors, with a minute of rest before each binary. All other pairs request High Contrast. No machine settings or thresholds were changed.
+
+¹ Each choice column gives warm P95 in ms, first operation in ms and observation count. Frame times and deltas are in ms. All fixtures were ready. Every raw result remains in `target/stage6/12h/<series>/<scenario>.json`. The evidence package includes the raw measurements, idle preflights and `latencias.csv`.
+
+| Series | Passed | Max P99 | Max P95 above idle | Preview¹ | Apply¹ | ADR-039 misses |
+|---|---:|---:|---:|---:|---:|---|
+| `base-g7c-2` | 17/19 | 18.190 | 4.493 | 12.746 / 251.090 / 149 | 25.577 / 297.431 / 149 | dock-three-streams, forge-scale |
+| `g7c-2` | 18/19 | 15.618 | 5.564 | 13.606 / 265.203 / 149 | 26.098 / 298.866 / 149 | forge-scale |
+| `base-g7c-3` | 18/19 | 15.562 | 4.482 | 13.521 / 272.370 / 149 | 27.659 / 345.274 / 149 | forge-scale |
+| `g7c-3` | 18/19 | 16.767 | 6.143 | 13.316 / 272.637 / 149 | 27.181 / 151.701 / 149 | forge-scale |
+| `base-g7c-4` | 18/19 | 15.630 | 4.068 | 13.310 / 229.614 / 149 | 28.883 / 158.515 / 148 | forge-scale |
+| `g7c-4` | 18/19 | 20.396 | 5.385 | 13.546 / 260.306 / 149 | 27.770 / 148.848 / 147 | forge-scale |
+| `base-g7c-5` | 15/19 | 20.128 | 8.482 | 15.810 / 239.690 / 149 | 28.787 / 291.293 / 149 | appearance-apply, appearance-preview, companion-scale, forge-scale |
+| `g7c-5` | 14/19 | 21.069 | 9.718 | 16.063 / 274.112 / 149 | 31.330 / 129.376 / 148 | appearance-apply, appearance-preview, companion-scale, dock-three-streams, forge-scale |
+| `base-g7c-6-default` | 18/19 | 14.983 | 4.575 | 12.982 / 200.230 / 149 | 28.206 / 308.629 / 148 | forge-scale |
+| `g7c-6-default` | 18/19 | 16.281 | 4.621 | 12.791 / 237.466 / 149 | 25.433 / 112.833 / 148 | forge-scale |
+| `base-g7c-7` | 18/19 | 16.701 | 4.668 | 12.231 / 241.409 / 149 | 26.074 / 350.428 / 148 | forge-scale |
+| `g7c-7` | 18/19 | 15.606 | 4.555 | 13.452 / 78.886 / 149 | 29.645 / 118.081 / 148 | forge-scale |
+
+#### Pair 7 on the original scheduler
+
+| Scenario | Base P95 | Base P99 | G7c P95 | G7c P99 | G7c P95 above idle | Result (base / G7c) |
+|---|---:|---:|---:|---:|---:|---|
+| `idle` | 9.072 | 9.428 | 8.928 | 9.266 | — | ✓ / ✓ |
+| `agent-dock-streams` | 9.122 | 9.544 | 9.180 | 9.589 | 0.252 | ✓ / ✓ |
+| `agents-canvas-physics` | 9.399 | 9.694 | 9.154 | 9.633 | 0.226 | ✓ / ✓ |
+| `appearance-apply` | 12.189 | 14.216 | 12.233 | 13.704 | 3.305 | ✓ / ✓ |
+| `appearance-preview` | 10.414 | 11.903 | 11.547 | 12.885 | 2.619 | ✓ / ✓ |
+| `companion-scale` | 10.096 | 11.436 | 10.352 | 11.273 | 1.424 | ✓ / ✓ |
+| `dock-closed` | 9.038 | 9.419 | 9.004 | 9.728 | 0.076 | ✓ / ✓ |
+| `dock-three-streams` | 10.099 | 11.866 | 11.489 | 15.029 | 2.560 | ✓ / ✓ |
+| `forge-scale` | 13.740 | 16.701 | 13.483 | 15.606 | 4.555 | ✗ / ✗ |
+| `home-scale` | 9.890 | 10.379 | 9.867 | 10.818 | 0.939 | ✓ / ✓ |
+| `logs-scale` | 9.794 | 11.568 | 9.976 | 12.657 | 1.048 | ✓ / ✓ |
+| `notes-scale` | 9.651 | 10.401 | 9.538 | 10.225 | 0.610 | ✓ / ✓ |
+| `observatory-scale` | 9.250 | 10.111 | 9.492 | 10.095 | 0.564 | ✓ / ✓ |
+| `pipelines-v4-scale` | 9.032 | 9.695 | 9.217 | 9.941 | 0.289 | ✓ / ✓ |
+| `pulsations-scale` | 9.755 | 10.758 | 9.737 | 10.381 | 0.809 | ✓ / ✓ |
+| `rail-live` | 9.781 | 10.199 | 9.809 | 10.287 | 0.881 | ✓ / ✓ |
+| `review-large-diff` | 9.669 | 10.175 | 9.904 | 11.352 | 0.976 | ✓ / ✓ |
+| `shell-single-page` | 9.335 | 10.783 | 9.287 | 9.841 | 0.359 | ✓ / ✓ |
+| `workspace-scale` | 9.793 | 12.139 | 10.495 | 12.605 | 1.567 | ✓ / ✓ |
+
+Both releases passed 18/19. Forge exceeded the relative P95 budget by 0.668 ms on the baseline and 0.555 ms on G7c. Both warm appearance operations met P11 in every pair. This is a failed frame-time gate for Forge on both binaries. A low-load pair is still required.

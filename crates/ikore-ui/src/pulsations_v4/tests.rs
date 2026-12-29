@@ -953,3 +953,39 @@ fn pulsations_lanes_keep_neutral_done_and_orange_reserved_for_decisions() {
         }
     }
 }
+
+/// The final day of the visible week used to read "Tue 2" instead of "Tue 29".
+#[test]
+fn appearance_ruler_never_paints_a_partial_date_or_clock_at_the_right_edge() {
+    use crate::appearance::profiles::{self, Look, PROFILES, V4};
+    use crate::theme::{ThemeMode, ThemeTestGuard};
+
+    let _guard = ThemeTestGuard::new();
+    let width = 936.0;
+    for profile in PROFILES.iter().chain(std::iter::once(&V4)) {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let look = Look { profile, mode };
+            profiles::set_active(look);
+            for (label, advance) in [("Tue 29", 34.25), ("09:30", 32.0), ("yesterday", 53.75)] {
+                let at_limit = width - advance - 4.0;
+                assert_eq!(
+                    lanes::ruler_label_x(at_limit, width, || advance),
+                    Some(width - advance)
+                );
+                for x in [at_limit + 0.25, width - 30.0, width - 10.0] {
+                    let origin = lanes::ruler_label_x(x, width, || advance);
+                    if look.is_v4() {
+                        assert_eq!(origin, Some(x + 4.0));
+                    } else {
+                        assert_eq!(
+                            origin,
+                            None,
+                            "{}: {label} at x={x} would lose its last digit or letter",
+                            look.label()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
