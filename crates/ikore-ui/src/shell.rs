@@ -1481,62 +1481,16 @@ fn companion_scope_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElem
         .project_filter
         .as_deref()
         .and_then(|id| model.companion.project_name(id))
-        .map_or_else(|| "All projects".to_owned(), str::to_owned);
-    let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-    let measured = bounds.clone();
-    let key_bounds = bounds.clone();
-    div()
-        .id("companion-project-filter")
-        .debug_selector(|| "companion-project-filter".into())
-        .relative()
-        .flex_shrink_0()
-        .tab_index(0)
-        .h(px(24.0))
-        .px(px(9.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(if model.companion.project_filter.is_some() {
-            theme::accent()
-        } else {
-            theme::border_strong()
-        })
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(12.5))
-        .cursor_pointer()
-        .hover(|style| style.bg(theme::surface_hover()))
-        .focus_visible(|style| style.border_color(theme::accent()))
-        .child(
-            gpui::canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
-        )
-        .child(crate::widgets::icon(
-            Icon::Repo,
-            px(12.0),
-            theme::text_subtle(),
-        ))
-        .child(div().max_w(px(160.0)).truncate().child(name))
-        .child(crate::widgets::icon(
-            Icon::ChevronDown,
-            px(11.0),
-            theme::text_muted(),
-        ))
-        .on_click(
-            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
-                if !crate::select_menu::released_key(event) {
-                    model.open_select("companion-project-filter", bounds.get(), window, cx);
-                }
-            }),
-        )
-        .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
-                model.open_select("companion-project-filter", key_bounds.get(), window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .into_any_element()
+        .map(str::to_owned);
+    crate::select_menu::scope_chip(
+        "companion-project-filter",
+        Icon::Repo,
+        name.unwrap_or_else(|| "All projects".into()),
+        model.companion.project_filter.is_some(),
+        &Default::default(),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// The search over every message of every conversation (`QC2`).
@@ -2115,6 +2069,9 @@ fn nav_rail(
     ))
 }
 
+/// What the name under an icon of the rail takes, with the gap over it.
+const RAIL_NAME: f32 = 14.0;
+
 pub(crate) fn rail_marker_frame(
     marker_top: f32,
     item_h: gpui::Pixels,
@@ -2133,6 +2090,9 @@ pub(crate) fn rail_marker_frame(
         .bg(theme::rail_marker_bg())
         .flex()
         .items_center()
+        // Beside the icon, not the middle of the button: the longest name under it takes the
+        // whole width, and the bar ran into its first letter.
+        .pb(px(RAIL_NAME))
         .child(
             div()
                 .ml(px(1.0))
@@ -2288,7 +2248,11 @@ fn rail_screen_item(
                     } else {
                         theme::accent()
                     })
-                    .tooltip(rail_tooltip(format!("{count} item(s) needing attention"))),
+                    .tooltip(rail_tooltip(if count == 1 {
+                        "1 item needs attention".to_owned()
+                    } else {
+                        format!("{count} items need attention")
+                    })),
             )
         });
     crate::live_icon::LiveArea::new(area_id, button, None).into_any_element()

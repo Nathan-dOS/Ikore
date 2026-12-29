@@ -678,7 +678,6 @@ fn tile_blocks(
                 .rounded(px(5.0 * scale))
                 .border_1()
                 .border_color(theme::border())
-                .frame()
                 .bg(theme::surface())
                 .flex()
                 .items_center()

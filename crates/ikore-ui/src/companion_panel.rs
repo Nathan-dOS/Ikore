@@ -324,7 +324,6 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     .rounded(px(4.0))
                     .border_1()
                     .border_color(theme::border())
-                    .frame()
                     .bg(theme::surface_raised())
                     .text_size(px(10.5))
                     .line_height(px(16.0))
@@ -482,7 +481,7 @@ fn switch_row(
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface_hover()))
-        .focus_visible(|style| style.bg(theme::surface_hover()))
+        .focus_row(theme::surface_hover())
         .on_click(cx.listener(move |model, _, _, cx| toggle(model, cx)))
         .child(div().flex_1().min_w_0().truncate().child(name))
         .child(

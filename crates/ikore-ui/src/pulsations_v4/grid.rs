@@ -9,6 +9,7 @@ use crate::motion;
 use crate::pipelines_v4::blocks::role_color;
 use crate::pipelines_v4::thumb::faded;
 use crate::pipelines_v4::world::{Point2, Rect};
+use crate::quota_ring::contrast;
 use crate::theme;
 
 pub(crate) const NAMES: f32 = 196.0;
@@ -238,6 +239,45 @@ fn paint_run(
     });
 }
 
+/// The strongest look: its marks are filled with the ink of the words, which seven to one of
+/// contrast can be written on.
+fn strongest() -> bool {
+    profiles::active().profile.shape.divider > 1.0
+}
+
+/// The fill of a cell.
+pub(crate) fn cell_fill(state: State) -> gpui::Rgba {
+    let done = if strongest() { 0.3 } else { 0.36 };
+    match state {
+        State::Done => faded(theme::text(), done),
+        State::Cancelled => faded(theme::gray(), done + 0.04),
+        state if strongest() => theme::words(ink_of(state)),
+        state => ink_of(state),
+    }
+}
+
+/// The ink of the rounds written on a cell: the first that is readable there. The marks of the
+/// light looks stand halfway, where neither the surface nor the text is.
+pub(crate) fn number_on(state: State) -> gpui::Rgba {
+    let surface = theme::surface();
+    if profiles::active().is_v4() {
+        return surface;
+    }
+    let fill = cell_fill(state);
+    let solid = gpui::Rgba { a: 1.0, ..fill };
+    let ground = theme::mix(solid, theme::bg(), fill.a);
+    let least = if strongest() { 7.0 } else { 4.5 };
+    [
+        surface,
+        theme::text(),
+        gpui::white().into(),
+        gpui::black().into(),
+    ]
+    .into_iter()
+    .find(|ink| contrast(*ink, ground) >= least)
+    .unwrap_or(surface)
+}
+
 fn cell(
     pen: &mut Pen<'_>,
     layout: &Layout,
@@ -268,12 +308,7 @@ fn cell(
             true,
         ),
         Cell::Ran { state, turns } => {
-            let color = match state {
-                State::Done => faded(theme::text(), 0.36),
-                State::Cancelled => faded(theme::gray(), 0.4),
-                state => ink_of(state),
-            };
-            pen.fill_round(rect, radius, color);
+            pen.fill_round(rect, radius, cell_fill(state));
             if state.live() {
                 pen.outline(
                     rect.inflated(2.5),
@@ -286,7 +321,7 @@ fn cell(
                 pen.write(
                     &turns.to_string(),
                     [x, y + 3.5],
-                    Ink::new(9.5, theme::surface()).strong(),
+                    Ink::new(9.5, number_on(state)).strong(),
                     Align::Centre,
                     None,
                 );

@@ -878,7 +878,7 @@ fn calm(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
             )
             .tab_index(0)
             .text_size(px(13.0))
-            .focus_visible(|row| row.bg(theme::hover_bg()))
+            .focus_row(theme::hover_bg())
             .on_click(cx.listener(move |model, _, window, cx| {
                 model.go_from_home(go.clone(), &key, window, cx);
             }))
@@ -1206,7 +1206,7 @@ fn lane(
         .min_w_0()
         .cursor_pointer()
         .hover(|name| name.text_color(theme::accent()))
-        .focus_visible(|name| name.text_color(theme::accent()))
+        .focus_visible(|name| name.text_color(theme::accent()).underline())
         .tooltip(text_tooltip(if only {
             "Show every project again".to_owned()
         } else {
@@ -1598,7 +1598,14 @@ fn line(
         }))
         .child(placed(model, key.clone()))
         .children(flash(model, &key, at).map(light))
-        .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(dot))
+        .child({
+            let mark = div().size(px(7.0)).flex_shrink_0().rounded_full();
+            if seen {
+                mark.unfilled(dot, dot)
+            } else {
+                mark.bg(dot)
+            }
+        })
         .child(
             project_name(name).when(seen || told.project.is_none(), |name| {
                 name.text_color(theme::text_subtle())
@@ -1742,7 +1749,7 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                     .row_corners()
                     .cursor_pointer()
                     .hover(|link| link.text_color(theme::text()).bg(theme::hover_bg()))
-                    .focus_visible(|link| link.text_color(theme::text()).bg(theme::hover_bg()))
+                    .focus_row(theme::hover_bg())
                     .on_click(cx.listener(|model, _, _, cx| model.show_home_chart(None, cx)))
                     .child("See the charts"),
             ),
@@ -1767,7 +1774,7 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                             .when(index > 0, |cell| cell.divider(Side::Left))
                             .cursor_pointer()
                             .hover(|cell| cell.bg(theme::hover_bg()))
-                            .focus_visible(|cell| cell.bg(theme::hover_bg()))
+                            .focus_row(theme::hover_bg())
                             // The number the panel draws is held by a line, as a tab is.
                             .when(picked, |cell| {
                                 cell.child(
@@ -1822,68 +1829,15 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
 pub(crate) fn project_filter(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.home_v4;
     let only = state.filter.as_deref().and_then(|id| state.project(id));
-    let bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-    let (measured, keyed) = (bounds.clone(), bounds.clone());
-    let ink = if only.is_some() {
-        theme::accent()
-    } else {
-        theme::text_muted()
-    };
-    div()
-        .id("home-filter")
-        .debug_selector(|| "home-filter".into())
-        .relative()
-        .flex_shrink_0()
-        .tab_index(0)
-        .h(px(24.0))
-        .px(px(9.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(if only.is_some() {
-            theme::accent()
-        } else {
-            theme::border_strong()
-        })
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(12.5))
-        .text_color(if only.is_some() {
-            theme::accent()
-        } else {
-            theme::text()
-        })
-        .cursor_pointer()
-        .hover(|chip| chip.bg(theme::surface_hover()))
-        .focus_visible(|chip| chip.border_color(theme::accent()))
-        .control_space(9., 0., theme::accent())
-        .child(
-            canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
-        )
-        .child(icon(Icon::Repo, px(12.0), ink))
-        .child(
-            div()
-                .max_w(px(180.0))
-                .truncate()
-                .child(only.map_or_else(|| "All projects".to_owned(), |only| only.name.clone())),
-        )
-        .child(icon(Icon::ChevronDown, px(11.0), ink))
-        .on_click(
-            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
-                if !crate::select_menu::released_key(event) {
-                    model.open_select("home-filter", bounds.get(), window, cx);
-                }
-            }),
-        )
-        .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
-                model.open_select("home-filter", keyed.get(), window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .into_any_element()
+    crate::select_menu::scope_chip(
+        "home-filter",
+        Icon::Repo,
+        only.map_or_else(|| "All projects".to_owned(), |only| only.name.clone()),
+        only.is_some(),
+        &Default::default(),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// Finds runs, agents, what waits and projects, whatever the filter shows.

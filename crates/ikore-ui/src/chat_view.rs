@@ -198,7 +198,7 @@ fn start(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                                 .tab_index(0)
                                 .rounded(px(9.0))
                                 .control_corners()
-                                .focus_visible(|row| row.bg(theme::surface_hover()))
+                                .focus_row(theme::surface_hover())
                                 .when(!available || busy, |row| row.cursor_default().opacity(0.55))
                                 .when(available && !busy, |row| {
                                     row.on_click(cx.listener(move |model, _, _, cx| {

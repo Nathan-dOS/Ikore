@@ -255,7 +255,7 @@ fn row(model: &AppModel, task: &TaskRow, wide: bool, cx: &mut Context<AppModel>)
         .cursor_pointer()
         .tab_index(0)
         .hover(|style| style.bg(theme::hover_bg()))
-        .focus_visible(|style| style.bg(theme::hover_bg()))
+        .focus_row(theme::hover_bg())
         .on_click(cx.listener(move |model, _, _, cx| {
             model.forge_v4.task = Some(id.clone());
             model.forge_v4.tab = Tab::Task;
@@ -268,7 +268,7 @@ fn row(model: &AppModel, task: &TaskRow, wide: bool, cx: &mut Context<AppModel>)
                 .flex_shrink_0()
                 .size(px(16.0))
                 .rounded(px(4.0))
-                .row_corners()
+                .mark_corners()
                 .border(px(1.5))
                 .border_color(if chosen {
                     theme::accent()

@@ -295,7 +295,7 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .cursor_pointer()
                 .tab_index(0)
                 .hover(|s| s.bg(theme::surface_hover()))
-                .focus_visible(|s| s.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .tooltip(text_tooltip("See this execution in Pulsations"))
                 .on_click(cx.listener(|model, _, window, cx| {
                     model.see_log_in_pulsations(window, cx);
@@ -354,7 +354,7 @@ fn strip(model: &AppModel, run: &data::Run, cx: &mut Context<AppModel>) -> AnyEl
                 .flex_shrink_0()
                 .p(px(1.0))
                 .rounded(px(5.0))
-                .control_corners()
+                .mark_corners()
                 .border_2()
                 .border_color(if mine {
                     theme::accent().into()
@@ -1244,7 +1244,7 @@ fn header(
         .cursor_pointer()
         .tab_index(0)
         .hover(|s| s.bg(theme::surface_hover()))
-        .focus_visible(|s| s.bg(theme::surface_hover()))
+        .focus_row(theme::surface_hover())
         .on_click(cx.listener(move |model, _, _, cx| model.toggle_log_block(key, cx)))
         .child(
             div()

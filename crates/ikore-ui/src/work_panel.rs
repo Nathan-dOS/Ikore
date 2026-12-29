@@ -340,7 +340,13 @@ pub(crate) fn tab_frame(selector: String, selected: bool) -> gpui::Stateful<gpui
             theme::text_muted()
         })
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_visible(move |style| {
+            style.bg(theme::accent_soft()).border_color(if selected {
+                theme::text()
+            } else {
+                theme::accent()
+            })
+        })
 }
 
 fn select_tab(
@@ -389,7 +395,7 @@ pub(crate) fn icon_tab(
         .when(!selected, |button| {
             button.hover(|style| style.bg(theme::surface_hover()))
         })
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_row(theme::accent_soft())
         .tooltip(crate::widgets::text_tooltip(tab.tip()))
         .on_click(select_tab(tab, cx))
         .child(icon(
@@ -540,7 +546,7 @@ pub(crate) fn history_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     .when(!selected, |row| {
                         row.hover(|style| style.bg(theme::hover_bg()))
                     })
-                    .focus_visible(|style| style.bg(theme::accent_soft()))
+                    .focus_row(theme::accent_soft())
                     .on_click(cx.listener(move |model, _, window, cx| {
                         model.open_sidebar_session(&project, kind, id.clone(), Some(window), cx);
                     }))
@@ -647,7 +653,7 @@ fn file_row(row: TreeRow, active: Option<&str>, cx: &mut Context<AppModel>) -> A
         .when(!is_active, |row| {
             row.hover(|style| style.bg(theme::hover_bg()))
         })
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_row(theme::accent_soft())
         .tooltip(crate::widgets::text_tooltip(tip))
         .on_click(cx.listener(move |model, _, _, cx| {
             if is_dir {
@@ -671,7 +677,9 @@ fn file_row(row: TreeRow, active: Option<&str>, cx: &mut Context<AppModel>) -> A
 /// Omission of an oversized file also makes a search partial, even below the match limit.
 fn search_summary(matches: usize, scanned_files: usize, truncated: bool) -> String {
     format!(
-        "{matches} result(s) in {scanned_files} file(s){}",
+        "{} in {}{}",
+        crate::widgets::plural(matches, "result", "results"),
+        crate::widgets::plural(scanned_files, "file", "files"),
         if truncated { " · partial results" } else { "" }
     )
 }
@@ -778,7 +786,7 @@ fn result_row(index: usize, matched: &SearchMatch, cx: &mut Context<AppModel>) -
         .gap(px(2.0))
         .cursor_pointer()
         .hover(|style| style.bg(theme::hover_bg()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_row(theme::accent_soft())
         .tooltip(crate::widgets::text_tooltip(tip))
         .on_click(cx.listener(move |model, _, _, cx| {
             model.open_workspace_file_at(path.clone(), Some(cursor), cx);
@@ -1147,17 +1155,17 @@ pub(crate) mod tests {
     fn partial_search_results_do_not_claim_the_match_limit_was_reached() {
         assert_eq!(
             search_summary(1, 1, true),
-            "1 result(s) in 1 file(s) · partial results"
+            "1 result in 1 file · partial results"
         );
         assert_eq!(
             search_summary(0, 0, true),
-            "0 result(s) in 0 file(s) · partial results"
+            "0 results in 0 files · partial results"
         );
         assert_eq!(
             search_summary(MAX_RESULTS, 7, true),
-            "100 result(s) in 7 file(s) · partial results"
+            "100 results in 7 files · partial results"
         );
-        assert_eq!(search_summary(1, 1, false), "1 result(s) in 1 file(s)");
+        assert_eq!(search_summary(1, 1, false), "1 result in 1 file");
     }
 
     #[derive(Default)]

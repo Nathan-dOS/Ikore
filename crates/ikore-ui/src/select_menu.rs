@@ -1,4 +1,5 @@
 use crate::appearance::geometry::{Side, Surface};
+use crate::icons::Icon;
 use crate::{AppModel, text_input::NativeTextInput, theme};
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
@@ -751,6 +752,71 @@ impl AppModel {
             }));
         cx.notify();
     }
+}
+
+/// The field of the top line that says of which project, or of which branch, the screen shows
+/// things. It takes the action colour only while something is left out, on every screen.
+pub(crate) fn scope_chip(
+    id: &'static str,
+    glyph: Icon,
+    words: impl Into<SharedString>,
+    narrowed: bool,
+    anchor: &std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    cx: &mut Context<AppModel>,
+) -> gpui::Stateful<gpui::Div> {
+    let (measured, clicked, keyed) = (anchor.clone(), anchor.clone(), anchor.clone());
+    let (ink, letters) = if narrowed {
+        (theme::accent(), theme::accent())
+    } else {
+        (theme::text_muted(), theme::text())
+    };
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .relative()
+        .flex_shrink_0()
+        .tab_index(0)
+        .h(px(24.0))
+        .rounded(px(12.0))
+        .control_corners()
+        .border_1()
+        .border_color(if narrowed {
+            theme::accent()
+        } else {
+            theme::border_strong()
+        })
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(12.5))
+        .text_color(letters)
+        .cursor_pointer()
+        .hover(|chip| chip.bg(theme::surface_hover()))
+        .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(9.0, 0.0, theme::accent())
+        .child(
+            gpui::canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(crate::widgets::icon(glyph, px(12.0), ink))
+        .child(div().max_w(px(180.0)).truncate().child(words.into()))
+        .child(crate::widgets::icon(Icon::ChevronDown, px(11.0), ink))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if !released_key(event) {
+                    model.open_select(id, clicked.get(), window, cx);
+                }
+            }),
+        )
+        .on_key_down(
+            cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                    model.open_select(id, keyed.get(), window, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
 }
 
 #[cfg(test)]

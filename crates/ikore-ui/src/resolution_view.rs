@@ -227,7 +227,7 @@ fn backdrop(content: gpui::Div, cx: &mut Context<AppModel>) -> AnyElement {
                     cx.stop_propagation();
                 }
             }))
-            .bg(gpui::rgba(0x000000aa))
+            .bg(theme::scrim())
             .child(content),
     )
     .with_priority(25)

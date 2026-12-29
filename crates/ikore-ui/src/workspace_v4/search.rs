@@ -395,6 +395,14 @@ fn results(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     HighlightStyle {
                         color: Some(theme::accent().into()),
                         font_weight: Some(theme::strong()),
+                        // In most looks the action colour is close to the text.
+                        underline: (!crate::appearance::profiles::active().is_v4()).then(|| {
+                            gpui::UnderlineStyle {
+                                thickness: px(1.0),
+                                color: Some(theme::accent().into()),
+                                wavy: false,
+                            }
+                        }),
                         ..Default::default()
                     },
                 )

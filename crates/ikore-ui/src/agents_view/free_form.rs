@@ -57,9 +57,13 @@ pub(super) fn archived_free_form_card(
                         .text_xs()
                         .text_color(theme::text_muted())
                         .child(format!(
-                            "{} · {} local run(s)",
+                            "{} · {}",
                             slot.backend.label(),
-                            free_form.recent_runs.len()
+                            crate::widgets::plural(
+                                free_form.recent_runs.len(),
+                                "local run",
+                                "local runs"
+                            )
                         )),
                 ),
         )

@@ -3,6 +3,7 @@
 
 use gpui::{AnyElement, Div, Rgba, SharedString, canvas, div, prelude::*, px, relative};
 
+use crate::appearance::geometry::Surface;
 use crate::pipelines_v4::world::Point2;
 use crate::pulsations_v4::pen::Pen;
 use crate::theme;
@@ -239,7 +240,7 @@ pub(crate) fn rows(values: Vec<(String, f32, String)>, ink: Rgba) -> Div {
                         .flex_1()
                         .h(px(5.0))
                         .rounded_full()
-                        .bg(theme::mix(theme::text(), theme::surface(), 0.08))
+                        .track(theme::mix(theme::text(), theme::surface(), 0.08))
                         .child(
                             div()
                                 .h_full()

@@ -526,7 +526,6 @@ fn sky_head(model: &AppModel, galaxy: Option<&Galaxy>, cx: &mut Context<AppModel
                 .rounded_full()
                 .border_1()
                 .border_color(theme::border())
-                .frame()
                 .bg(theme::surface_raised())
                 .flex()
                 .items_center()
@@ -1013,11 +1012,7 @@ fn region_row(galaxy: &Galaxy, top: usize, cx: &mut Context<AppModel>) -> AnyEle
             div()
                 .h(px(4.0))
                 .rounded_full()
-                .bg(if v4 {
-                    theme::border()
-                } else {
-                    theme::rail_marker_bg()
-                })
+                .track(theme::border())
                 .overflow_hidden()
                 .child(
                     div()

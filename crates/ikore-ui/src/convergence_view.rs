@@ -28,10 +28,14 @@ pub(crate) fn round_line(status: &ConvergenceStatus) -> Option<AnyElement> {
                 theme::text_muted()
             })
             .child(format!(
-                "Revision rounds: {} of {} · {} technical attempt(s){}",
+                "Revision rounds: {} of {} · {}{}",
                 status.rounds,
                 status.threshold,
-                status.technical_attempts,
+                crate::widgets::plural(
+                    status.technical_attempts as usize,
+                    "technical attempt",
+                    "technical attempts"
+                ),
                 if reached {
                     " · each further revision needs a decision"
                 } else {

@@ -778,16 +778,20 @@ pub(super) fn backlog_body(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         if unmet_prereqs > 0 {
             composer_body =
                 composer_body.child(div().text_xs().text_color(theme::warning()).child(format!(
-                    "{unmet_prereqs} unresolved prerequisite(s) outside batch"
+                    "{} outside batch",
+                    crate::widgets::plural(
+                        unmet_prereqs,
+                        "unresolved prerequisite",
+                        "unresolved prerequisites"
+                    )
                 )));
         }
         if model.forge.snapshot.composition_enabled && missing_criteria > 0 {
-            composer_body = composer_body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::warning())
-                    .child(format!("{missing_criteria} task(s) missing criteria")),
-            );
+            composer_body =
+                composer_body.child(div().text_xs().text_color(theme::warning()).child(format!(
+                    "{} missing criteria",
+                    crate::widgets::plural(missing_criteria, "task", "tasks")
+                )));
         }
     } else {
         composer_body = composer_body.child(

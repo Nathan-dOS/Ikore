@@ -272,6 +272,7 @@ pub(crate) fn paint_tile(
 ) {
     let k = on_screen.w / TILE_WIDTH;
     let presence = if run.is_some() { 1.0 } else { 0.42 };
+    let v4 = profiles::active().is_v4();
     pen.through(presence, |pen| {
         let area = on_screen.inflated(8.0);
         pen.layer(area, |pen| {
@@ -290,14 +291,9 @@ pub(crate) fn paint_tile(
                     theme::border_strong(),
                     true,
                 );
-                let ink = Ink::new(letters(13.0 * k).max(10.5), theme::text_muted());
-                pen.write(
-                    &tile.title,
-                    [on_screen.x + 14.0 * k, on_screen.y + 24.0 * k],
-                    ink,
-                    Align::Left,
-                    Some(on_screen.w - 28.0 * k),
-                );
+                if v4 {
+                    idle_name(pen, tile, on_screen, k, theme::text_muted());
+                }
                 return;
             };
             let run = &look.pulses.runs[index];
@@ -335,6 +331,20 @@ pub(crate) fn paint_tile(
             pen.layer(area, |pen| last_pulses(pen, tile, run, on_screen, k, look));
         }
     });
+    // What did not run in this pulse is quiet, and its name can still be read.
+    if run.is_none() && !v4 {
+        idle_name(pen, tile, on_screen, k, theme::text_subtle());
+    }
+}
+
+fn idle_name(pen: &mut Pen<'_>, tile: &MapTile, on_screen: Rect, k: f32, ink: gpui::Rgba) {
+    pen.write(
+        &tile.title,
+        [on_screen.x + 14.0 * k, on_screen.y + 24.0 * k],
+        Ink::new(letters(13.0 * k).max(10.5), ink),
+        Align::Left,
+        Some(on_screen.w - 28.0 * k),
+    );
 }
 
 /// Letters keep to half points, so a flight does not draw a new size on every frame.

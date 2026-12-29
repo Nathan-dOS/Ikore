@@ -1067,11 +1067,7 @@ fn pulse_tab(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyE
                     div()
                         .h(px(4.0))
                         .rounded_full()
-                        .bg(if profiles::active().is_v4() {
-                            theme::border()
-                        } else {
-                            theme::rail_marker_bg()
-                        })
+                        .track(theme::border())
                         .overflow_hidden()
                         .child(div().h_full().w(gpui::relative(share)).rounded_full().bg(
                             if part.waiting {

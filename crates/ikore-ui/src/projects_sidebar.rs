@@ -259,6 +259,12 @@ struct SidebarFocus {
 }
 
 impl ProjectsSidebar {
+    /// Nothing of the reading on its way comes back.
+    pub(crate) fn stop_reading(&mut self) {
+        self.task = None;
+        self.loading = false;
+    }
+
     pub(crate) fn unfolded(&self, entry: &ProjectSessions, open_project: bool) -> bool {
         let live = matches!(entry.state, SessionState::Waiting | SessionState::Running);
         (open_project || live) != self.toggled.contains(&entry.project.id)
@@ -714,7 +720,7 @@ fn more_runs(key: String, hidden: usize, all: bool, cx: &mut Context<AppModel>) 
         .text_color(theme::text_subtle())
         .cursor_pointer()
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_row(theme::chosen_on_canvas())
         .on_click(cx.listener(move |model, _, _, cx| {
             let expanded = &mut model.projects_sidebar.expanded_branches;
             if !expanded.remove(&key) {
@@ -761,9 +767,11 @@ fn branch_row(
         .gap(px(6.0))
         .cursor_pointer()
         .text_size(px(12.5))
-        .when(is_inspected_readonly, |row| row.bg(theme::accent_soft()))
+        .when(is_inspected_readonly, |row| {
+            row.bg(theme::chosen_on_canvas())
+        })
         .hover(|s| s.bg(theme::hover_bg()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_row(theme::chosen_on_canvas())
         .tooltip(crate::widgets::text_tooltip(if is_active {
             if unfolded {
                 "Current branch. Click to fold its runs.".to_owned()
@@ -888,7 +896,7 @@ fn project_row(
             .items_center()
             .justify_center()
             .hover(|style| style.bg(theme::surface_hover()))
-            .focus_visible(|style| style.bg(theme::accent_soft()))
+            .focus_row(theme::chosen_on_canvas())
             .tooltip(crate::widgets::text_tooltip(tip))
             .child(crate::animated_icon::AnimatedIcon::interactive(
                 format!("sidebar-project-icon:{}:{glyph:?}", entry.project.id),
@@ -911,7 +919,7 @@ fn project_row(
         .gap(px(8.0))
         .cursor_pointer()
         .hover(|style| style.bg(theme::hover_bg()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .focus_row(theme::chosen_on_canvas())
         .tooltip(crate::widgets::text_tooltip(crate::widgets::display_path(
             &entry.project.workspace_path,
         )))
@@ -1032,7 +1040,7 @@ fn project_row(
 }
 
 /// A row that shows the selection: a soft fill and a bar on its edge, readable in both themes.
-fn selectable_row(selector: String, selected: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn selectable_row(selector: String, selected: bool) -> gpui::Stateful<gpui::Div> {
     let debug = selector.clone();
     div()
         .id(SharedString::from(selector.clone()))
@@ -1047,11 +1055,10 @@ fn selectable_row(selector: String, selected: bool) -> gpui::Stateful<gpui::Div>
             gpui::transparent_black()
         })
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme::accent_soft()))
+        .when(selected, |row| row.bg(theme::chosen_on_canvas()))
         .when(!selected, |row| {
             row.hover(|style| style.bg(theme::hover_bg()))
         })
-        .focus_visible(|style| style.bg(theme::accent_soft()))
 }
 
 /// A run in two lines: what runs and since when, then who has the turn and on which model.
@@ -1076,6 +1083,7 @@ fn run_row(
         .pl(px(32.0))
         .pr(px(10.0))
         .py(px(5.0))
+        .focus_row(theme::chosen_on_canvas())
         .flex()
         .gap(px(8.0))
         .tooltip(crate::widgets::text_tooltip(session_summary(
@@ -1185,6 +1193,7 @@ fn session_row(
         .h(px(24.0))
         .pl(px(24.0))
         .pr(px(10.0))
+        .focus_row(theme::chosen_on_canvas())
         .flex()
         .items_center()
         .gap(px(8.0))

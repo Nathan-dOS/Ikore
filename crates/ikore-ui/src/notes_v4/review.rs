@@ -71,20 +71,21 @@ fn head(review: &Review, cx: &mut Context<AppModel>) -> AnyElement {
     let at = review.at.min(total.saturating_sub(1));
     let progress = if total <= DOTS {
         div().flex().gap(px(5.0)).children((0..total).map(|n| {
-            div().size(px(8.0)).rounded_full().bg(if n < at {
-                theme::accent()
+            let dot = div().size(px(8.0)).rounded_full();
+            if n < at {
+                dot.bg(theme::accent())
             } else if n == at {
-                theme::text()
+                dot.bg(theme::text())
             } else {
-                theme::border_strong()
-            })
+                dot.unfilled(theme::border_strong(), theme::border_strong())
+            }
         }))
     } else {
         div()
             .w(px(120.0))
             .h(px(4.0))
             .rounded_full()
-            .bg(theme::border_strong())
+            .track(theme::border_strong())
             .child(
                 div()
                     .h_full()

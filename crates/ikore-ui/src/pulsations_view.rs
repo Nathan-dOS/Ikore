@@ -838,8 +838,8 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             "Nothing left on disk from this pulsation.".to_string()
         }
         Some(plan) => format!(
-            "This pulsation published {} file(s): {} can be removed, {} kept.",
-            plan.entries.len(),
+            "This pulsation published {}: {} can be removed, {} kept.",
+            crate::widgets::plural(plan.entries.len(), "file", "files"),
             removable,
             kept
         ),
@@ -850,7 +850,10 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     } else if armed {
         "Confirm removal".to_string()
     } else {
-        format!("Remove {removable} file(s)")
+        format!(
+            "Remove {}",
+            crate::widgets::plural(removable, "file", "files")
+        )
     };
     div()
         .id("pulsation-cleanup")
@@ -912,8 +915,12 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             }))
             .when(!plan.candidate_dirs.is_empty(), |card| {
                 card.child(div().text_xs().text_color(theme::text_muted()).child(format!(
-                    "+ {} disposable staging dir(s) in app data",
-                    plan.candidate_dirs.len()
+                    "+ {} in app data",
+                    crate::widgets::plural(
+                        plan.candidate_dirs.len(),
+                        "disposable staging folder",
+                        "disposable staging folders"
+                    )
                 )))
             })
         })
@@ -1149,7 +1156,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
             tokens(snapshot.usage.reasoning_tokens), tokens(snapshot.usage.cached_input_tokens)
         )))
         .child(div().mt_1().text_xs().text_color(theme::text_muted()).child(format!(
-            "Remaining budget: {} initial / {} extra invocation(s) · {} / {} output tokens · {} / {} prompt characters.",
+            "Remaining budget: {} initial / {} extra invocations · {} / {} output tokens · {} / {} prompt characters.",
             budget.initial_invocations, budget.extra_invocations,
             budget.initial_output_tokens, budget.extra_output_tokens,
             budget.initial_prompt_characters, budget.extra_prompt_characters

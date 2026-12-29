@@ -126,7 +126,7 @@ fn fact(name: &'static str, value: impl Into<SharedString>) -> Div {
         .text_size(px(12.5))
         .child(
             div()
-                .w(px(96.0))
+                .w(px(106.0))
                 .flex_shrink_0()
                 .text_color(theme::text_muted())
                 .child(name),

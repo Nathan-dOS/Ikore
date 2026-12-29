@@ -365,13 +365,17 @@ pub(crate) fn step_dots(done: &[bool; 6], at: usize) -> Div {
         .items_center()
         .gap(px(3.0))
         .children(done.iter().enumerate().map(|(index, done)| {
-            div().flex_1().h(px(4.0)).rounded_full().bg(if *done {
-                theme::accent()
+            let step = div().flex_1().h(px(4.0)).rounded_full();
+            if *done {
+                step.bg(theme::accent())
             } else if index == at {
-                theme::mix(theme::accent(), theme::border_strong(), 0.45)
+                step.unfilled(
+                    theme::mix(theme::accent(), theme::border_strong(), 0.45),
+                    theme::accent(),
+                )
             } else {
-                theme::border_strong()
-            })
+                step.track(theme::border_strong())
+            }
         }))
 }
 

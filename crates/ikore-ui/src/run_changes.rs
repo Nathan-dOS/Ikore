@@ -553,7 +553,7 @@ pub(crate) fn diff_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEleme
             .when(!selected, |row| {
                 row.hover(|style| style.bg(theme::hover_bg()))
             })
-            .focus_visible(|style| style.bg(theme::accent_soft()))
+            .focus_row(theme::accent_soft())
             .tooltip(crate::widgets::text_tooltip(file.relative_path.clone()))
             .on_click(cx.listener(move |model, _, _, cx| {
                 model.select_run_change(artifact_id.clone(), cx);

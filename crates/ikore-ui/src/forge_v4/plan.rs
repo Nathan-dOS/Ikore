@@ -759,7 +759,7 @@ fn versions(
                 .when(on, |tab| tab.bg(theme::surface_hover()))
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme::text()))
-                .focus_visible(|style| style.bg(theme::hover_bg()))
+                .focus_row(theme::hover_bg())
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.look_at_plan(&id, (each != version).then_some(each), cx);
                 }))
@@ -1142,7 +1142,7 @@ fn checks(
                         .text_size(px(12.5))
                         .cursor_pointer()
                         .hover(|style| style.bg(theme::hover_bg()))
-                        .focus_visible(|style| style.bg(theme::hover_bg()))
+                        .focus_row(theme::hover_bg())
                         .on_click(cx.listener(|model, _, _, cx| {
                             let open = &mut model.forge_v4.journey.checks_open;
                             *open = !*open;

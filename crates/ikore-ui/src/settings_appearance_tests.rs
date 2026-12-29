@@ -1098,3 +1098,66 @@ fn appearance_normal_boot_shows_profiles_in_settings_and_persists_apply(cx: &mut
     cx.update(|cx| cx.remove_global::<Service>());
     runtime.block_on(core.shutdown());
 }
+
+/// The list of pages without a pointer: one stop for Tab, the arrows walk it and only a press
+/// opens; among the results of a search, Tab stops at each and Enter is of the one it is on.
+#[gpui::test]
+fn every_page_opens_without_a_pointer(cx: &mut TestAppContext) {
+    let (model, _store, visual) = editor(cx, &[]);
+    let page = |visual: &VisualTestContext| {
+        model.read_with(visual, |model, cx| model.settings.read(cx).page)
+    };
+    let on = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| model.read(cx).settings_modal.page_in_focus(window))
+    };
+    let key = |visual: &mut VisualTestContext, key: &str| {
+        visual.simulate_keystrokes(key);
+        visual.run_until_parked();
+    };
+    assert_eq!(page(visual), SettingsPage::General);
+    key(visual, "tab");
+    assert_eq!(on(visual), Some(SettingsPage::General), "the open page");
+    for (press, place) in [("down", 1), ("up", 0), ("up", 20), ("home", 0), ("end", 20)] {
+        key(visual, press);
+        assert_eq!(on(visual), Some(SettingsPage::ALL[place]), "{press}");
+        assert_eq!(page(visual), SettingsPage::General, "walking opens nothing");
+    }
+    // What has the keyboard is in sight.
+    let row = visual.debug_bounds("settings-nav:about").unwrap();
+    let list = visual.debug_bounds("settings-nav-list").unwrap();
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "{row:?} {list:?}"
+    );
+    press(visual, "enter");
+    assert_eq!(page(visual), SettingsPage::About);
+    assert_eq!(
+        on(visual),
+        Some(SettingsPage::About),
+        "it keeps the keyboard"
+    );
+    key(visual, "tab");
+    assert_eq!(on(visual), None, "the list is one stop");
+
+    // The second page of a search, not the first, which is what Enter in the field opens.
+    model.update_in(visual, |model, window, cx| {
+        let search = model.settings_modal.search.clone();
+        search.update(cx, |input, cx| {
+            input.set_value("quota", cx);
+            gpui::Focusable::focus_handle(input, cx).focus(window);
+        });
+    });
+    visual.run_until_parked();
+    let second = model.read_with(visual, |model, _| {
+        model.settings_modal.results().unwrap()[1].page
+    });
+    for _ in 0..20 {
+        key(visual, "tab");
+        if on(visual) == Some(second) {
+            break;
+        }
+    }
+    assert_eq!(on(visual), Some(second));
+    press(visual, "enter");
+    assert_eq!(page(visual), second);
+}

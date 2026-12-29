@@ -115,6 +115,113 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
             })
     }
 
+    /// A square of a few pixels: a checkbox, a run of a strip. The corner of a control would
+    /// make a circle of it, which says another thing.
+    fn mark_corners(self) -> Self {
+        let look = super::profiles::active();
+        self.when(!look.is_v4(), |s| {
+            s.rounded(px(look.profile.shape.control_radius.min(4.0)))
+        })
+    }
+
+    /// What is left of a meter, under its fill. Where the divider is as strong as a mark, an
+    /// empty bar would read as a full one: the rest of the way is then a thin line, and only
+    /// what is done has the height of the bar.
+    fn track(self, legacy: gpui::Rgba) -> Self {
+        let look = super::profiles::active();
+        let ink = crate::theme::border();
+        if look.is_v4() {
+            return self.bg(legacy);
+        }
+        if look.profile.shape.divider <= 1.0 {
+            return self.bg(ink);
+        }
+        self.relative().child(
+            div()
+                .debug_selector(|| "track-line".into())
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(gpui::relative(0.5))
+                .mt(px(-0.5))
+                .h(px(1.0))
+                .bg(ink),
+        )
+    }
+
+    /// The dot or the step of what did not happen yet. It is a ring where its fill would show
+    /// more than what is done.
+    fn unfilled(self, legacy: gpui::Rgba, ring: gpui::Rgba) -> Self {
+        let look = super::profiles::active();
+        if look.profile.shape.divider <= 1.0 {
+            self.bg(legacy)
+        } else {
+            self.border_1().border_color(ring)
+        }
+    }
+
+    /// The keyboard focus of a row, a line or an icon with no border of its own: the ring of the
+    /// design, 2 px inside in the action colour, over `ground`. It takes its room from the insets
+    /// the element has by now, or from around it, so nothing moves: call it after them.
+    fn focus_row(mut self, ground: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        let look = super::profiles::active();
+        if look.is_v4() {
+            return self.focus_visible(move |s| s.bg(ground));
+        }
+        let own = self.style().clone();
+        let ring = focus_ring_color(own.border_color, crate::theme::accent());
+        let (padding, margin, border) = (own.padding, own.margin, own.border_widths);
+        let free_height = own.size.height.is_none();
+        let free_width = own.size.width.is_none();
+        self.focus_visible(move |mut s| {
+            s = s.bg(ground).border_2().border_color(ring);
+            for (free, pad, around, had, new_pad, new_margin) in [
+                (
+                    free_height,
+                    padding.top,
+                    margin.top,
+                    border.top,
+                    &mut s.padding.top,
+                    &mut s.margin.top,
+                ),
+                (
+                    free_height,
+                    padding.bottom,
+                    margin.bottom,
+                    border.bottom,
+                    &mut s.padding.bottom,
+                    &mut s.margin.bottom,
+                ),
+                (
+                    free_width,
+                    padding.left,
+                    margin.left,
+                    border.left,
+                    &mut s.padding.left,
+                    &mut s.margin.left,
+                ),
+                (
+                    free_width,
+                    padding.right,
+                    margin.right,
+                    border.right,
+                    &mut s.padding.right,
+                    &mut s.margin.right,
+                ),
+            ] {
+                match room_for_ring(free, pad, around, had) {
+                    Room::Inset(inset) => *new_pad = Some(inset),
+                    Room::Around(margin) => *new_margin = Some(margin),
+                    Room::Centred => {}
+                }
+            }
+            s
+        })
+    }
+
     /// A card, track or frame. Its border already takes one pixel.
     fn frame(self) -> Self {
         self.inner_edge(super::profiles::active().profile.shape.divider, None)
@@ -171,6 +278,48 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
 }
 
 impl<E: Styled + ParentElement + FluentBuilder> Surface for E {}
+
+/// Where the ring of the keyboard focus finds its two pixels on one side.
+enum Room {
+    /// The inset gives them.
+    Inset(gpui::DefiniteLength),
+    /// There is no inset: the element grows into what is around it.
+    Around(gpui::Length),
+    /// A side of a fixed size keeps its content in the middle.
+    Centred,
+}
+
+fn room_for_ring(
+    free: bool,
+    pad: Option<gpui::DefiniteLength>,
+    margin: Option<gpui::Length>,
+    border: Option<gpui::AbsoluteLength>,
+) -> Room {
+    use gpui::{AbsoluteLength, DefiniteLength, Length, Rems};
+    // The interface is laid out for 16 px a rem; a zoomed one is off by less than a pixel.
+    const REM: f32 = 16.0;
+    let pixels = |length: AbsoluteLength| match length {
+        AbsoluteLength::Pixels(length) => f32::from(length),
+        AbsoluteLength::Rems(length) => length.0 * REM,
+    };
+    let need = (2.0 - border.map_or(0.0, pixels)).max(0.0);
+    match pad {
+        Some(DefiniteLength::Absolute(length)) if pixels(length) >= need => {
+            Room::Inset(DefiniteLength::Absolute(match length {
+                AbsoluteLength::Pixels(length) => AbsoluteLength::Pixels(length - px(need)),
+                AbsoluteLength::Rems(length) => AbsoluteLength::Rems(Rems(length.0 - need / REM)),
+            }))
+        }
+        _ if !free => Room::Centred,
+        _ => match margin {
+            None => Room::Around(px(-need).into()),
+            Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(margin)))) => {
+                Room::Around((margin - px(need)).into())
+            }
+            Some(_) => Room::Centred,
+        },
+    }
+}
 
 const EDGE_GROUP: &str = "appearance-control-edge";
 

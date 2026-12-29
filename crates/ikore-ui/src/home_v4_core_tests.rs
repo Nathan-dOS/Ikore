@@ -225,3 +225,42 @@ fn the_app_opens_on_the_home_with_every_project_and_goes_to_any_of_them(cx: &mut
     visual.update(|window, _| window.remove_window());
     visual.run_until_parked();
 }
+
+/// The app opens on the Home and starts to read the database. What comes back after the
+/// demonstration took the screen is of another place, and must not empty it.
+#[gpui::test]
+fn a_reading_on_its_way_does_not_empty_the_demonstration(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    crate::motion::set_qa_motion_override(Some(true));
+    let harness = CoreTestHarness::new();
+    let core = harness.core();
+    let handle = core.runtime_handle().clone();
+    handle.block_on(core.shutdown());
+    let _entered = handle.enter();
+    let (model, visual) = cx.add_window_view(|_, cx| AppModel::new(core, cx));
+    wait(&model, visual, "the Home is read", |model, _| {
+        model.home_v4.loaded && !model.home_v4.is_reading()
+    });
+    let shown = model.update(visual, |model, cx| {
+        model.home_v4.forget_reading();
+        model.refresh_home(cx);
+        assert!(model.home_v4.is_reading());
+        drop(model.detach_core(cx));
+        model.seed_home_demo(false, cx);
+        model.home_v4.projects.len()
+    });
+    assert!(shown > 1);
+    // Long enough for the answer of the empty database to come.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline {
+        visual.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    model.read_with(visual, |model, _| {
+        assert_eq!(model.home_v4.projects.len(), shown);
+    });
+    // A closing app waits for its last write, and a test cannot: the window closes before.
+    drop(model);
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}

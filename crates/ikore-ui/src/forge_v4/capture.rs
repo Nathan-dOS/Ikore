@@ -127,7 +127,7 @@ pub(crate) fn overlay(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             .items_center()
             .justify_center()
             .occlude()
-            .bg(gpui::rgba(0x0000_008c))
+            .bg(theme::scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|model, _, _, cx| {
@@ -184,7 +184,7 @@ fn draft(model: &AppModel, index: usize, several: bool, cx: &mut Context<AppMode
                 .when(on, |chip| chip.bg(theme::accent_soft()))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover_bg()).text_color(theme::text()))
-                .focus_visible(|style| style.bg(theme::hover_bg()))
+                .focus_row(theme::hover_bg())
                 .on_click(cx.listener(move |model, _, _, cx| {
                     if let Some(draft) = model.forge.drafts.get_mut(index) {
                         draft.kind = kind;
@@ -275,7 +275,7 @@ fn after(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> Div {
         .text_color(theme::text_muted())
         .cursor_pointer()
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.text_color(theme::text()))
+        .focus_visible(|style| style.text_color(theme::text()).underline())
         .on_click(cx.listener(move |model, _, _, cx| {
             let state = &mut model.forge_v4;
             state.after_open = (state.after_open != Some(index)).then_some(index);

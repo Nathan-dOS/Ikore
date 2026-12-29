@@ -323,6 +323,24 @@ pub fn accent_soft() -> Rgba {
     rgb(colors().accent_soft)
 }
 
+/// The chosen row of a list that stands on the canvas itself. The soft fill was mixed for the
+/// surfaces: on the canvas of a light look it may show less than the row under the pointer, and
+/// the chosen row is then a piece of the surface.
+pub(crate) fn chosen_on_canvas() -> Rgba {
+    let apart = |a: Rgba, b: Rgba| {
+        let part = |a: f32, b: f32| (a - b).powi(2);
+        part(a.r, b.r) + part(a.g, b.g) + part(a.b, b.b)
+    };
+    let soft = accent_soft();
+    // By the square: under three quarters of what the row under the pointer shows.
+    let enough = 0.5625 * apart(surface_hover(), canvas());
+    if profiles::active().is_v4() || apart(soft, canvas()) > enough {
+        soft
+    } else {
+        surface()
+    }
+}
+
 /// High-contrast text painted on top of solid `accent()` controls.
 pub fn on_accent() -> Rgba {
     rgb(colors().on_accent)

@@ -166,7 +166,7 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .id("logs-chip-range-target")
                 .rounded_full()
                 .tab_index(0)
-                .focus_visible(|s| s.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .on_click(cx.listener(|model, _, _, cx| model.set_log_range(None, cx)))
                 .child(chip("logs-chip-range".into(), words))
                 .into_any_element(),
@@ -180,7 +180,7 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .id(("logs-chip", index))
                 .rounded_full()
                 .tab_index(0)
-                .focus_visible(|s| s.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.toggle_log_facet(facet, &value, cx);
                 }))
@@ -633,7 +633,7 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
         })
         .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
-        .focus_visible(|row| row.bg(theme::surface_hover()))
+        .focus_row(theme::surface_hover())
         .on_click(cx.listener(move |model, _, _, cx| model.toggle_log_pattern(&key, cx)))
         .child(place(model, row_key))
         .child(
@@ -799,12 +799,12 @@ fn occurrence_row(
                         .cursor_pointer()
                         .tab_index(0)
                         .hover(|row| row.bg(theme::surface_hover()))
-                        .focus_visible(|row| row.bg(theme::surface_hover()))
+                        .focus_row(theme::surface_hover())
                         .on_click(cx.listener(move |model, _, _, cx| {
                             model.open_log_event(spot, grows.clone(), cx);
                         }))
                         .child(place(model, row_key))
-                        .child(quiet_mono(96.0, when(block.at, now)))
+                        .child(quiet_mono(TIME, when(block.at, now)))
                         .child(
                             div()
                                 .w(px(84.0))
@@ -827,6 +827,9 @@ fn occurrence_row(
         )
         .into_any_element()
 }
+
+/// "yesterday 10:46" in the widest letters of the looks: a cut one loses its minutes.
+const TIME: f32 = 104.0;
 
 fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppModel>) -> AnyElement {
     let book = &model.logs_v4.book;
@@ -852,12 +855,12 @@ fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppMod
         .cursor_pointer()
         .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
-        .focus_visible(|row| row.bg(theme::surface_hover()))
+        .focus_row(theme::surface_hover())
         .on_click(cx.listener(move |model, _, _, cx| {
             model.open_log_event(spot, grows.clone(), cx);
         }))
         .child(place(model, row_key))
-        .child(quiet_mono(100.0, when(block.at, now)))
+        .child(quiet_mono(TIME, when(block.at, now)))
         .child(
             div()
                 .flex_shrink_0()
@@ -935,7 +938,6 @@ pub(crate) fn slot_chip(many: bool) -> gpui::Div {
         .border_1()
         .border_color(theme::border_strong())
         .when(many, |chip| chip.border_dashed())
-        .control_edge(None)
         .bg(theme::surface())
         .font_family(theme::code_font())
         .text_size(px(12.0))

@@ -880,7 +880,7 @@ pub(crate) fn cli_model_picker_panel(
             .justify_end()
             .items_start()
             .occlude()
-            .bg(gpui::rgba(0x00000066))
+            .bg(theme::scrim())
             .on_key_down(cx.listener(|model, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     model.close_cli_model_picker(cx);

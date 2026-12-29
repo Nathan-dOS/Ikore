@@ -393,7 +393,7 @@ pub(crate) fn question_rail(
                 .cursor_pointer()
                 .rounded_sm()
                 .row_corners()
-                .focus_visible(|style| style.bg(theme::accent_soft()))
+                .focus_row(theme::accent_soft())
                 // Tab reaches the questions around the one being read, not hundreds of them.
                 .when(near, |marker| marker.tab_index(0))
                 .child(

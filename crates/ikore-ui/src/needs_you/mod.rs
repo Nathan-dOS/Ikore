@@ -288,6 +288,12 @@ impl NeedsYouState {
         new
     }
 
+    /// Nothing of the reading on its way comes back.
+    pub(crate) fn stop_reading(&mut self) {
+        self.task = None;
+        self.loading = false;
+    }
+
     /// Shows a list that no core stands behind.
     pub(crate) fn seed(&mut self, items: Vec<NeedsYouItem>) {
         self.loaded = false;

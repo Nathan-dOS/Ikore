@@ -333,6 +333,26 @@ impl Default for HomeV4 {
 }
 
 impl HomeV4 {
+    /// Nothing of the reading on its way comes back.
+    pub(crate) fn stop_reading(&mut self) {
+        self.load_task = None;
+        self.load_again = false;
+    }
+}
+
+#[cfg(test)]
+impl HomeV4 {
+    pub(crate) fn is_reading(&self) -> bool {
+        self.load_task.is_some()
+    }
+
+    /// The next reading is new, even of the same runs.
+    pub(crate) fn forget_reading(&mut self) {
+        self.read = None;
+    }
+}
+
+impl HomeV4 {
     pub(crate) fn now(&self) -> Ms {
         self.fixed_now
             .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())

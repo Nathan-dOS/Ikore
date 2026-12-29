@@ -1031,6 +1031,11 @@ pub(crate) fn badge(count: usize, bg: gpui::Rgba, fg: gpui::Rgba) -> AnyElement 
         .into_any_element()
 }
 
+/// A count with its word, in the number it asks for.
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 /// 8px status dot; the shell's cheapest live indicator.
 pub(crate) fn status_dot(color: gpui::Rgba) -> AnyElement {
     div()

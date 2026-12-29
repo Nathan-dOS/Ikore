@@ -348,7 +348,7 @@ pub(crate) fn header(
                 .text_color(theme::text_muted())
                 .cursor_pointer()
                 .hover(|link| link.text_color(theme::text()))
-                .focus_visible(|link| link.text_color(theme::accent()))
+                .focus_visible(|link| link.text_color(theme::accent()).underline())
                 .child(icon(Icon::Sparkles, px(12.0), theme::purple()))
                 .child(
                     div()
@@ -671,7 +671,7 @@ pub(crate) fn execution(
             .text_size(px(12.5))
             .cursor_pointer()
             .hover(|style| style.bg(theme::hover_bg()))
-            .focus_visible(|style| style.bg(theme::accent_soft()))
+            .focus_row(theme::accent_soft())
     };
 
     let page = format!(

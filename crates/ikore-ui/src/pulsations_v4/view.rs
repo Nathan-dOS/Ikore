@@ -423,12 +423,28 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     .flex_col()
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .line_height(px(17.0))
-                            .font_weight(theme::strong())
-                            .text_color(theme::text())
-                            .child(lane.name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .line_height(px(17.0))
+                                    .font_weight(theme::strong())
+                                    .text_color(theme::text())
+                                    .child(lane.name.clone()),
+                            )
+                            // Beside the name only: under it the words have the whole width.
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .opacity(0.0)
+                                    .group_hover(group, |style| style.opacity(1.0))
+                                    .child(icon(Icon::Grid, px(13.0), theme::text_muted())),
+                            ),
                     )
                     .when(big && !about.is_empty(), |words| {
                         words.child(
@@ -440,12 +456,6 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                                 .child(about),
                         )
                     }),
-            )
-            .child(
-                div()
-                    .opacity(0.0)
-                    .group_hover(group, |style| style.opacity(1.0))
-                    .child(icon(Icon::Grid, px(13.0), theme::text_muted())),
             )
             .when_some(open, |row, open| {
                 row.child(
@@ -1804,69 +1814,19 @@ pub(crate) fn place_words(model: &AppModel) -> Vec<(String, Option<Level>)> {
 /// Which branches the lanes show (`N196`): it filters, and never changes the checkout.
 pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let chosen = model.pulsations_v4.filter.branch.clone();
-    let bounds = model.pulsations_v4.branch_anchor.clone();
-    let (measured, keyed) = (bounds.clone(), bounds.clone());
-    let ink = if chosen.is_some() {
-        theme::accent()
-    } else {
-        theme::text_muted()
-    };
-    let v4 = profiles::active().is_v4();
-    div()
-        .id("pulsations-branch")
-        .debug_selector(|| "pulsations-branch".into())
-        .relative()
-        .flex_shrink_0()
-        .tab_index(0)
-        .h(px(24.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(if chosen.is_some() {
-            theme::accent()
-        } else {
-            theme::border_strong()
-        })
-        .control_space(8.0, 0.0, theme::accent())
-        .when(v4, |button| {
-            button.focus_visible(|style| style.border_color(theme::accent()))
-        })
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(12.5))
-        .text_color(ink)
-        .cursor_pointer()
-        .hover(|style| style.bg(theme::surface_hover()))
-        .tooltip(text_tooltip(
-            "See what ran on each branch. Your branch does not change.",
-        ))
-        .child(
-            canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
-        )
-        .child(icon(Icon::GitBranch, px(12.0), ink))
-        .child(
-            div()
-                .max_w(px(180.0))
-                .truncate()
-                .child(chosen.unwrap_or_else(|| "Every branch".into())),
-        )
-        .child(icon(Icon::ChevronDown, px(11.0), ink))
-        .on_click(
-            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
-                if !crate::select_menu::released_key(event) {
-                    model.open_select("pulsations-branch", bounds.get(), window, cx);
-                }
-            }),
-        )
-        .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
-                model.open_select("pulsations-branch", keyed.get(), window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .into_any_element()
+    let narrowed = chosen.is_some();
+    crate::select_menu::scope_chip(
+        "pulsations-branch",
+        Icon::GitBranch,
+        chosen.unwrap_or_else(|| "Every branch".into()),
+        narrowed,
+        &model.pulsations_v4.branch_anchor,
+        cx,
+    )
+    .tooltip(text_tooltip(
+        "See what ran on each branch. Your branch does not change.",
+    ))
+    .into_any_element()
 }
 
 /// The search of the top line, with what it found under it.

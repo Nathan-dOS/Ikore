@@ -129,7 +129,6 @@ pub(crate) fn tag_chip(label: &'static str, lit: bool) -> Div {
         .rounded(px(5.0))
         .border_1()
         .border_color(theme::border())
-        .frame()
         .bg(if lit {
             theme::accent_soft()
         } else {
@@ -150,7 +149,6 @@ pub(crate) fn project_pill(name: String) -> Div {
         .rounded(px(4.0))
         .border_1()
         .border_color(theme::border())
-        .frame()
         .bg(theme::surface_raised())
         .flex()
         .items_center()
@@ -291,7 +289,7 @@ fn actions(model: &AppModel, note: &CompanionNote, cx: &mut Context<AppModel>) -
             .tab_index(0)
             .cursor_pointer()
             .hover(|style| style.bg(theme::surface_raised()))
-            .focus_visible(|style| style.bg(theme::surface_raised()))
+            .focus_row(theme::surface_raised())
             .reveal_action(group.clone())
             .tooltip(crate::widgets::text_tooltip(tip))
             .on_click(cx.listener(move |model, _, _, cx| {

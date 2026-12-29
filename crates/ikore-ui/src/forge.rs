@@ -1844,8 +1844,12 @@ impl AppModel {
                                 for prerequisite in prerequisites {
                                     forge.set_dependency(&project, &id, &prerequisite, None)?;
                                 }
-                                notice =
-                                    Some(format!("Removed {removed} agent-proposed relation(s)."));
+                                let relations = crate::widgets::plural(
+                                    removed,
+                                    "agent-proposed relation",
+                                    "agent-proposed relations",
+                                );
+                                notice = Some(format!("Removed {relations}."));
                             }
                         }
                         Ok(())

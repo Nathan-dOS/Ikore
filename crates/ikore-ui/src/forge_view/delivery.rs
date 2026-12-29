@@ -226,7 +226,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     theme::warning(),
                 )))
                 .child(div().flex_1().min_w_0().child(format!(
-                    "Blocked by pending prerequisite(s): {}",
+                    "Blocked until these are done: {}",
                     pending_prereqs.join(", ")
                 ))),
         );
@@ -406,7 +406,11 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                             )
                             .when(!evidence.artifact_positions.is_empty(), |row| {
                                 row.child(mono_pill(
-                                    format!("{} artifact(s)", evidence.artifact_positions.len()),
+                                    crate::widgets::plural(
+                                        evidence.artifact_positions.len(),
+                                        "artifact",
+                                        "artifacts",
+                                    ),
                                     theme::surface(),
                                     theme::success(),
                                 ))
@@ -531,7 +535,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     )
                 } else if remaining > 0 {
                     pill(
-                        format!("{remaining} task(s) remaining"),
+                        format!("{} remaining", crate::widgets::plural(remaining, "task", "tasks")),
                         theme::warning_soft(),
                         theme::warning(),
                     )
