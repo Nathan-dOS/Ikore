@@ -83,3 +83,13 @@ was seen and how it is known. Remove an item when it is handled.
 - **Where**: messages written by `ikore-core` and shown as they come, such as the ones in
   `crates/ikore-core/src/host/close.rs`. The interface writes its own in full since 12I.
 - **Why it was left**: the finish of 12I had no change outside the interface.
+
+### 9. A race in a test of the default pipelines
+
+- **Where**: `integrated_charge_yields_to_implementation_and_applies_only_accepted_rules_at_close` in
+  `crates/ikore-test-support/tests/f28_default_pipelines_e2e.rs`, at the reconciliation of the base.
+- **What happens**: it cancels a pulsation and reconciles at once. When a unit is still on its way out,
+  the core answers "Wait for the running or publishing unit to finish before reconciling."
+- **How it is known**: it failed once in the first Windows test shard of the CI of PR #131 (run
+  52463059589), and passed in the two runs before it. That PR changes nothing outside the interface.
+- **Note for the fix**: wait for the unit to end, as the other steps of the same test do.
