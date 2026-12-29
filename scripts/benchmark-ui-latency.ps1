@@ -2,7 +2,7 @@
 param(
     [string]$BinaryPath = '',
     [string]$OutputPath = '',
-    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics')]
+    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff', 'companion-scale', 'pulsations-scale', 'home-scale', 'forge-scale', 'logs-scale', 'observatory-scale', 'workspace-scale', 'notes-scale', 'rail-live', 'appearance-preview', 'appearance-apply')]
     [string]$Scenario = 'idle',
     [ValidatePattern('^\d{3,4}x\d{3,4}$')]
     [string]$WindowSize = '1440x900',
@@ -12,7 +12,12 @@ param(
     [int]$WarmupSamples = 20,
     [ValidateRange(5, 120)]
     [int]$TimeoutSeconds = 30,
-    [switch]$EnforceThresholds
+    [switch]$EnforceThresholds,
+    # The idle report of this session. Left out, a scenario measures idle first.
+    [string]$IdleReport = '',
+    # The profile the scenario is drawn with (4G), including `v4` for legacy comparison. Left out, the look of the app.
+    [ValidateSet('', 'v4', 'ikore-default', 'industrial', 'modern', 'compact', 'comfortable', 'high-contrast')]
+    [string]$Look = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +30,21 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 }
 $resolvedBinary = (Resolve-Path -LiteralPath $BinaryPath).Path
 $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
+. (Join-Path $PSScriptRoot 'lib\latency-verdict.ps1')
+if ($Scenario -ne 'idle' -and [string]::IsNullOrWhiteSpace($IdleReport)) {
+    $IdleReport = [System.IO.Path]::ChangeExtension($resolvedOutput, $null).TrimEnd('.') + '-idle.json'
+    & $PSCommandPath -BinaryPath $resolvedBinary -OutputPath $IdleReport -Scenario idle `
+        -WindowSize $WindowSize -Samples $Samples -WarmupSamples $WarmupSamples `
+        -TimeoutSeconds $TimeoutSeconds -Look $Look | Out-Null
+}
+$idleP95 = $null
+if (-not [string]::IsNullOrWhiteSpace($IdleReport)) {
+    $idle = Get-Content -LiteralPath $IdleReport -Raw | ConvertFrom-Json
+    if ($idle.scenario -ne 'idle' -or $idle.status -ne 'completed') {
+        throw "$IdleReport is not a completed idle report."
+    }
+    $idleP95 = [double]$idle.p95Ms
+}
 
 if ($null -eq ('IkoreUiBenchmark.NativeWindow' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -62,6 +82,56 @@ namespace IkoreUiBenchmark
             return result;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        private static volatile bool walking;
+
+        /// Moves the pointer of that window, and only of that window, over the rail and the quota
+        /// rings (`rail-live`): down and up the rail, over the rings, and between two of them. The
+        /// scenario itself opens the cards. The mouse of the machine is not touched.
+        public static void StartWalk(uint processId)
+        {
+            walking = true;
+            var thread = new System.Threading.Thread(delegate()
+            {
+                SetThreadDpiAwarenessContext(new IntPtr(-4));
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                IntPtr window = IntPtr.Zero;
+                while (walking && clock.ElapsedMilliseconds < 120000)
+                {
+                    if (window == IntPtr.Zero) { window = FindVisibleForProcess(processId); }
+                    Rect area;
+                    if (window != IntPtr.Zero && GetClientRect(window, out area))
+                    {
+                        double scale = GetDpiForWindow(window) / 96.0;
+                        double height = area.Bottom / scale;
+                        double at = (clock.ElapsedMilliseconds % 3400) / 1000.0;
+                        double x = 37, y = 22;
+                        if (at < 0.8) { y = 60 + at / 0.8 * (height - 100); }
+                        else if (at < 1.6) { y = 60 + (1.6 - at) / 0.8 * (height - 100); }
+                        else if (at < 2.0) { x = 37 + (at - 1.6) / 0.4 * 88; }
+                        else if (at < 2.6) { x = 81; }
+                        else { x = 37 + 88 * ((int)((at - 2.6) / 0.2) % 2); }
+                        const uint WmMouseMove = 0x0200;
+                        int packed = ((int)(y * scale) << 16) | ((int)(x * scale) & 0xFFFF);
+                        PostMessage(window, WmMouseMove, IntPtr.Zero, new IntPtr(packed));
+                    }
+                    System.Threading.Thread.Sleep(8);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        public static void StopWalk() { walking = false; }
+
         public static bool RequestClose(IntPtr window)
         {
             const uint WmClose = 0x0010;
@@ -86,6 +156,9 @@ $previousSamples = if ($env:IKORE_BENCHMARK_UI_SAMPLES) { $env:IKORE_BENCHMARK_U
 $previousWarmup = if ($env:IKORE_BENCHMARK_UI_WARMUP) { $env:IKORE_BENCHMARK_UI_WARMUP } else { $env:HVC_BENCHMARK_UI_WARMUP }
 $previousScenario = if ($env:IKORE_BENCHMARK_UI_SCENARIO) { $env:IKORE_BENCHMARK_UI_SCENARIO } else { $env:HVC_BENCHMARK_UI_SCENARIO }
 $previousWindowSize = if ($env:IKORE_BENCHMARK_UI_WINDOW_SIZE) { $env:IKORE_BENCHMARK_UI_WINDOW_SIZE } else { $env:HVC_BENCHMARK_UI_WINDOW_SIZE }
+$previousOffer = $env:IKORE_VISUAL_QA_OFFER_PROFILES
+$previousFailSaves = $env:IKORE_VISUAL_QA_FAIL_SAVES
+$previousLook = $env:IKORE_VISUAL_QA_PROFILE
 $process = $null
 $processMetrics = [System.Collections.Generic.List[object]]::new()
 
@@ -114,10 +187,19 @@ try {
     $env:HVC_BENCHMARK_UI_WARMUP = $WarmupSamples.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     $env:IKORE_BENCHMARK_UI_SCENARIO = $Scenario
     $env:HVC_BENCHMARK_UI_SCENARIO = $Scenario
+    # 12H+ binaries offer profiles by default and ignore IKORE_VISUAL_QA_OFFER_PROFILES;
+    # keep setting it on `appearance-*` so paired runs against pre-12H baseline binaries stay valid.
+    # A demonstration opened from this shell may have left the first save failing.
+    $env:IKORE_VISUAL_QA_FAIL_SAVES = ''
+    $env:IKORE_VISUAL_QA_PROFILE = $Look
+    $env:IKORE_VISUAL_QA_OFFER_PROFILES = if ($Scenario -like 'appearance-*') { '1' } else { '' }
     $env:IKORE_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
     $env:HVC_BENCHMARK_UI_WINDOW_SIZE = $WindowSize
     # Uma janela oculta/minimizada deixa de receber animation frames no backend Win32.
     $process = Start-Process -FilePath $resolvedBinary -PassThru -WindowStyle Normal
+    if ($Scenario -eq 'rail-live') {
+        [IkoreUiBenchmark.NativeWindow]::StartWalk([uint32]$process.Id)
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $lastSampleAt = [DateTime]::UtcNow
     $process.Refresh()
@@ -195,7 +277,20 @@ try {
         privateMemoryBytes = [pscustomobject]@{
             p50 = Get-NearestRankPercentile -Values $privateMemory -Percentile 50
             p95 = Get-NearestRankPercentile -Values $privateMemory -Percentile 95
+            last = if ($privateMemory.Count) { $privateMemory[-1] } else { $null }
         }
+    }) -Force
+    $verdict = Get-LatencyVerdict -P95Ms $report.p95Ms -P99Ms $report.p99Ms -IdleP95Ms $idleP95
+    $ready = -not $report.PSObject.Properties['fixtureReady'] -or [bool]$report.fixtureReady
+    # `appearance-*`: from a choice to the frame that shows it, against the limits of P11.
+    if ($report.PSObject.Properties['choices'] -and $null -ne $report.choices) {
+        $ready = $ready -and [bool]$report.choices.passed
+    }
+    $report | Add-Member -NotePropertyName passed -NotePropertyValue ($ready -and $verdict.passed) -Force
+    $report | Add-Member -NotePropertyName idleP95Ms -NotePropertyValue $idleP95 -Force
+    $report | Add-Member -NotePropertyName thresholds -NotePropertyValue ([pscustomobject]@{
+        p99Ms = $LatencyP99LimitMs
+        p95AboveIdleMs = $LatencyP95AboveIdleMs
     }) -Force
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resolvedOutput -Encoding utf8
 
@@ -208,10 +303,11 @@ try {
     }
     $report | ConvertTo-Json -Depth 8
     if ($EnforceThresholds -and -not $report.passed) {
-        throw "Gate de latência reprovado: P95=$($report.p95Ms) ms; P99=$($report.p99Ms) ms."
+        throw "Gate de latência reprovado: P95=$($report.p95Ms) ms (idle $idleP95 ms); P99=$($report.p99Ms) ms."
     }
 }
 finally {
+    [IkoreUiBenchmark.NativeWindow]::StopWalk()
     if ($null -ne $process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force
         $process.WaitForExit()
@@ -227,6 +323,9 @@ finally {
         @{ Name = 'HVC_BENCHMARK_UI_WARMUP'; Value = $previousWarmup },
         @{ Name = 'IKORE_BENCHMARK_UI_SCENARIO'; Value = $previousScenario },
         @{ Name = 'HVC_BENCHMARK_UI_SCENARIO'; Value = $previousScenario },
+        @{ Name = 'IKORE_VISUAL_QA_OFFER_PROFILES'; Value = $previousOffer },
+        @{ Name = 'IKORE_VISUAL_QA_FAIL_SAVES'; Value = $previousFailSaves },
+        @{ Name = 'IKORE_VISUAL_QA_PROFILE'; Value = $previousLook },
         @{ Name = 'IKORE_BENCHMARK_UI_WINDOW_SIZE'; Value = $previousWindowSize },
         @{ Name = 'HVC_BENCHMARK_UI_WINDOW_SIZE'; Value = $previousWindowSize }
     )) {

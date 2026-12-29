@@ -183,7 +183,12 @@ impl AppModel {
             FlowTarget::View(view) => self.select_view(view, cx),
             FlowTarget::ForgeSection(section) => {
                 self.forge.section = section;
-                self.select_view(AppView::Forge, cx);
+                let look = match section {
+                    ForgeSection::Backlog => crate::forge_v4::Look::Tasks,
+                    ForgeSection::Dependencies => crate::forge_v4::Look::Map,
+                    _ => crate::forge_v4::Look::Board,
+                };
+                self.show_forge_look(look, cx);
             }
             FlowTarget::Forge(action) => self.forge_action(action, cx),
             FlowTarget::PulsationSection(id, section) => {
@@ -229,25 +234,26 @@ pub(crate) fn next_steps(model: &AppModel, cx: &App) -> Vec<NextStep> {
                     .any(|c| c.pulsation_id == p.id)
         });
         if let Some(active) = checkpoint {
-            let already_reviewing = model.active_view() == AppView::Pulsations
-                && pulsations.detail_section == PulsationDetailSection::Review;
+            // Only what the developer has in front may be decided by the primary step.
+            let already_reviewing =
+                model.active_view() == AppView::Pulsations && model.reads_the_review(cx);
             Some(if already_reviewing {
                 vec![
                     NextStep {
                         id: "flow-hitl-approve",
-                        label: "Approve (Enter)".into(),
+                        label: "Approve".into(),
                         icon: Icon::Check,
                         target: FlowTarget::Hitl(HitlDecision::Approve),
                     },
                     NextStep {
                         id: "flow-hitl-revise",
-                        label: "Request revision (R)".into(),
+                        label: "Request revision".into(),
                         icon: Icon::RotateCw,
                         target: FlowTarget::Hitl(HitlDecision::RequestRevision),
                     },
                     NextStep {
                         id: "flow-hitl-reject",
-                        label: "Reject (D)".into(),
+                        label: "Reject".into(),
                         icon: Icon::X,
                         target: FlowTarget::Hitl(HitlDecision::Reject),
                     },

@@ -61,8 +61,8 @@ pub use model_catalog::{validate_catalog_effort, validate_catalog_model_selectio
 pub use observation_report::{
     CliObservationGroup, CliObservationRun, ObservationOutcome, PulsationTimeBreakdown,
 };
-pub(crate) use plan_usage::read_codex_app_server_usage;
 pub use plan_usage::{CliConnectionStatus, CliConnectionsSnapshot};
+pub(crate) use plan_usage::{read_claude_usage, read_codex_app_server_usage};
 
 pub mod dock_buffer;
 pub mod isolation;
@@ -3284,6 +3284,11 @@ impl TerminalRepository {
             )
             .optional()
             .map_err(TerminalError::from)
+    }
+
+    /// The most processes of one CLI that run at once, as [`Self::set_process_limit`] keeps it.
+    pub fn process_limit(&self, backend: CliBackend) -> Result<u32, TerminalError> {
+        process_limit(&self.db_path, backend, None)
     }
 
     pub fn set_process_limit(

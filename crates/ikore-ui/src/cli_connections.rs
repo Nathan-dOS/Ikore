@@ -2,6 +2,7 @@
 //! from the plan-quota meter (ADR-028); this page also names each CLI's usage sources and holds
 //! the switch of the collectors that read a CLI's own sign-in.
 
+use crate::appearance::geometry::Surface;
 use chrono::Utc;
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*};
 use ikore_core::quota::{BackendQuota, QuotaOverview};
@@ -120,8 +121,10 @@ fn connection_card(
         .flex_col()
         .gap_2()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .child(
             div()
                 .flex()
@@ -132,10 +135,15 @@ fn connection_card(
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(cli.backend.label()),
                 )
-                .child(div().text_xs().text_color(color).child(status)),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::words(color))
+                        .child(status),
+                ),
         );
     if let Some(version) = &cli.version {
         card = card.child(
@@ -175,7 +183,13 @@ fn connection_card(
                 card = card.child(quota_bar::disclosure_banner(disclosure, cx));
             }
             if cli.state == CliAvailabilityState::Available {
-                card = card.child(quota_bar::windows_block(quota, "settings", Utc::now()));
+                card = card.child(quota_bar::windows_block(
+                    quota,
+                    // The page is of the main sign-in of each CLI, whatever project is open.
+                    &crate::quota_ring::Account::Main,
+                    "settings",
+                    Utc::now(),
+                ));
             }
             card = card.child(sources(quota));
             if let Some(switch) = endpoint_switch(quota, overview, cx) {

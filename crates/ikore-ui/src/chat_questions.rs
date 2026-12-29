@@ -12,6 +12,7 @@ use gpui::{
 };
 use ikore_core::chat_service::ChatMessage;
 
+use crate::appearance::geometry::Surface;
 use crate::{AppModel, theme};
 
 /// Width of the rail, and of the gutter that balances it on the other side of the conversation.
@@ -324,10 +325,12 @@ impl gpui::Render for QuestionPreview {
             .w(px(320.0))
             .p_2()
             .rounded_md()
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .text_xs()
             .text_color(theme::text())
             .flex()
@@ -389,7 +392,8 @@ pub(crate) fn question_rail(
                 .justify_center()
                 .cursor_pointer()
                 .rounded_sm()
-                .focus_visible(|style| style.bg(theme::accent_soft()))
+                .row_corners()
+                .focus_row(theme::accent_soft())
                 // Tab reaches the questions around the one being read, not hundreds of them.
                 .when(near, |marker| marker.tab_index(0))
                 .child(

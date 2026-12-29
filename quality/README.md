@@ -8,9 +8,30 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Layer 4, closing Stage 7 and release latency (2026-12-29) | [Stage 7 gate (10/10), all 19 ADR-039 release scenarios, 4F at-rest proof, 4G choices and isolated SQLite write, and 12E distribution limits](f28-camada-4-closing-2026-12-29.md) |
 | Feature 28, to revisit at the end | [Caveats left open until the implementation ends](f28-open-items.md) |
 | Redaction of the execution timeline | [Quoted values kept by the redaction of the timeline, the fix and the repair of older rows](timeline-redaction-2026-12-24.md) |
 | Redaction of the audit tables | [Permission refusals, CLI subagent runs and agent summaries kept unredacted, the fix and the repair of older rows](audit-tables-redaction-2026-12-24.md) |
+| Feature 28 Sublayer 4G, third finish and acceptance (12I) | [Joint visual review across all Layer 4 screens, keyboard focus, real-database persistence, read-only diff review, and clean paired latency](f28-4g-acceptance-2026-12-29.md) |
+| Feature 28 Sublayer 4G, technical views (12H) | [Workspace, Diff, editor, Logs, terminal, clean-context review fixes, and paired latency](f28-4g-technical-validation-2026-12-28.md) |
+| Feature 28 Sublayer 4G, shell and reading surfaces (12G) | [Shared shell, `HVC-GPUI-011`, reading surfaces, visual QA, and paired latency](f28-4g-reading-validation-2026-12-27.md) |
+| Feature 28 Sublayer 4G, profiles in Settings | [Six profiles tried on a sample and applied, saving before showing, reopening, and latency](f28-4g-settings-validation-2026-12-26.md) |
+| Feature 28 Sublayer 4G, typefaces | [Twelve embedded families, their origin and license, what Windows serves, cost and latency](f28-4g-fonts-validation-2026-12-26.md) |
+| Feature 28 Sublayer 4F | [Live icons on the rail, the plan quota as rings, `get_usage` as the first source of Claude, and latency](f28-4f-validation-2026-12-26.md) |
+| Feature 28 Layer 4 finishing pass 2 | [Workspace and Notes against the v4 prototype, the review of 4D6 and latency before and after](f28-acabamento-2-validation-2026-12-26.md) |
+| Feature 28 Sublayer 4D6 | [Notes: the wall of every project, the note page with Undo, Review new, the way to the Forge and latency with 170 notes](f28-4d6-validation-2026-12-25.md) |
+| Feature 28 Sublayer 4D4 | [The Workspace: the reading room, a reader per type, live agents, the review of 4D1 and latency with 12,000 files](f28-4d4-validation-2026-12-25.md) |
+| Feature 28 Sublayer 4D1 | [The Observatory: the Sky, the load of a project, the review of 4D3 and latency with 10,000 notes](f28-4d1-validation-2026-12-24.md) |
+| Feature 28 Layer 4 finishing pass 1 | [Companion, Settings and Logs against the v4 prototype, the keyboard after a click and latency](f28-acabamento-1-validation-2026-12-24.md) |
+| Feature 28 Sublayer 4D3 | [The Logs: explorer, a run with its tape, blocks, replay and terminal, the review of 4D5b and latency](f28-4d3-validation-2026-12-24.md) |
+| Feature 28 Sublayer 4D5b | [The Forge, the journey of a feature, deliberate breaks of a rule, the review of 4D5a and latency](f28-4d5b-validation-2026-12-24.md) |
+| Feature 28 Sublayer 4D5a | [The Home of every project, its zoom to the other screens, the review of 4D2 and latency](f28-4d5a-validation-2026-12-23.md) |
+| Feature 28 Sublayer 4E | [The Companion over every project, the floating chat, Settings, the reserve and latency](f28-4e-validation-2026-12-23.md) |
+| Feature 28 Sublayer 4D2 | [Pulsations as lanes, map, trace, replay and grid, the review of 4E and latency](f28-4d2-validation-2026-12-23.md) |
+| Feature 28 Sublayer 4C | [What needs you, the review by line, sounds, `ComponentTreeV1` and latency](f28-4c-validation-2026-12-22.md) |
+| Feature 28 Sublayers 4A and 4B, finish | [Review, corrections, visual finish and latency of the shell and the Pipelines screen](f28-4a-4b-finish-2026-12-22.md) |
+| Feature 28 Sublayer 4B | [Unified Pipelines screen, N303 thumbnails, Instructions editor + Skills Chest, F28-Q56/Q58, Visual QA, and ADR-039 scale validation](f28-4b-validation-2026-12-21.md) |
+| Feature 28 Sublayer 4A | [Common shell, themes, motion engine, unified icons, visual QA, and ADR-039 validation](f28-4a-validation-2026-12-21.md) |
 | Feature 28 Sublayer 3C | [Durable pipeline checkpoints, line notes, reminders and the Visualizer](f28-3c-checkpoints-2026-12-17.md) |
 | Feature 28 Sublayer 3D | [Schedules, action nodes, linked pipelines and the Sky matrix](f28-3d-schedules-actions-and-linked-pipelines-2026-12-18.md) |
 | Feature 28 Sublayer 3E | [Default pipelines outside the pulsation and the Feature 27 template swap](f28-3e-default-pipelines-2026-12-18.md) |

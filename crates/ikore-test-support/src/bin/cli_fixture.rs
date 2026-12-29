@@ -138,6 +138,16 @@ fn main() {
         );
         return;
     }
+    // Claude Code's own usage request (`get_usage`): one control request in, one reply out, and it
+    // waits for its input to close, as the real one does. `claude.fixture-usage.json` beside the
+    // executable says other numbers. The Companion starts the same CLI with some of the same
+    // arguments, so only the whole list tells this request.
+    if official_backend == Some("claude")
+        && args.iter().map(String::as_str).eq(CLAUDE_USAGE_ARGUMENTS)
+    {
+        exercise_claude_usage(&fixture_state);
+        return;
+    }
     if official_backend == Some("antigravity")
         && args.first().is_some_and(|argument| argument == "models")
     {
@@ -711,7 +721,28 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            if stdin.contains("canvas-authoring-fixture") {
+            if stdin.contains("companion-journey-seven") {
+                // Asks for the run it was asked about, then answers from what came back.
+                let response = if stdin.contains("earlierEventsOmitted") {
+                    serde_json::json!({
+                        "type":"final",
+                        "text":"companion-journey-seven: Ferro is implementing the store."
+                    })
+                } else {
+                    let run = stdin
+                        .split("run=")
+                        .nth(1)
+                        .and_then(|rest| {
+                            rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                                .next()
+                        })
+                        .unwrap_or_default();
+                    serde_json::json!({"type":"tool_calls","calls":[
+                        {"id":"journey-1","name":"inspect_run","arguments":{"runId":run}}
+                    ]})
+                };
+                emit_companion_envelope(backend, response);
+            } else if stdin.contains("canvas-authoring-fixture") {
                 emit_companion_envelope(
                     backend,
                     serde_json::json!({
@@ -3041,5 +3072,75 @@ fn run_external_server(args: &[String]) {
             serde_json::json!({"jsonrpc":"2.0","id":id,"result":result})
         );
         std::io::stdout().flush().unwrap();
+    }
+}
+
+/// `CLAUDE_USAGE_ARGUMENTS` of `ikore-terminal`, as the host launches the request.
+const CLAUDE_USAGE_ARGUMENTS: [&str; 14] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--no-chrome",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--setting-sources",
+    "",
+];
+
+fn exercise_claude_usage(state: &str) {
+    if state == "usage_old" {
+        eprintln!("error: unknown option '--no-session-persistence'");
+        std::process::exit(1);
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["request"]["subtype"], "get_usage");
+    // What the real one leaves behind in the temporary folder.
+    std::fs::create_dir_all(env::temp_dir().join("claude")).unwrap();
+    let usage = env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name("claude.fixture-usage.json"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_else(|| include_str!("../../fixtures/cli/claude/current/usage.json").to_owned());
+    let usage: serde_json::Value = serde_json::from_str(&usage).unwrap();
+    let subtype = if state == "usage_error" {
+        "error"
+    } else {
+        "success"
+    };
+    let reply = serde_json::json!({"type": "control_response", "response": {
+        "subtype": subtype, "request_id": request["request_id"], "response": usage
+    }})
+    .to_string();
+    if state == "usage_cut" {
+        print!("{}", &reply[..reply.len() / 2]);
+        return;
+    }
+    // In the middle of a sign-in that is being renewed, the real one says nothing for a while.
+    if state == "usage_renewing_first" {
+        let asked = env::current_exe()
+            .unwrap()
+            .with_file_name("claude.fixture-asked");
+        std::fs::write(asked, "").unwrap();
+    } else {
+        println!("{reply}");
+        std::io::stdout().flush().unwrap();
+    }
+    let mut rest = String::new();
+    let _ = std::io::stdin().read_to_string(&mut rest);
+    if state.starts_with("usage_renewing") {
+        // The provider already changed the sign-in: ended before this, the CLI would lose it.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let kept = env::current_exe()
+            .unwrap()
+            .with_file_name("claude.fixture-sign-in");
+        std::fs::write(kept, "renewed").unwrap();
     }
 }

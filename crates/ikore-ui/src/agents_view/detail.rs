@@ -3,15 +3,16 @@
 //! and the `Configure`, `History` and `Run…` drawers. The console is the
 //! dock's.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, Rgba, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, Rgba, SharedString, div, prelude::*, px};
 use ikore_core::terminals::{
     AgentExecutionMode, CanonicalAgentDescriptor, CliAvailabilityState, TerminalRunStatus,
 };
 
 use crate::agents::{AgentDetailTab, AgentIdentifier};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode};
+use crate::animated_icon::AnimatedIcon;
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use super::config::{StageConfiguration, stage_configuration};
@@ -213,7 +214,10 @@ pub(super) fn agent_detail_panel(
                                 busy,
                                 history_copied,
                             },
-                            model.quota.backend(agent.config.backend).cloned(),
+                            (
+                                model.quota.backend(agent.config.backend).cloned(),
+                                model.quota.account(agent.config.backend),
+                            ),
                             detail_tab,
                             history,
                             transport,
@@ -278,7 +282,10 @@ pub(super) fn agent_card(
     selected_run: Option<&ikore_core::terminals::TerminalRun>,
     facts: SynthesisFacts,
     flags: CardFlags,
-    quota: Option<ikore_core::quota::BackendQuota>,
+    (quota, quota_account): (
+        Option<ikore_core::quota::BackendQuota>,
+        crate::quota_ring::Account,
+    ),
     tab: AgentDetailTab,
     history: AnyElement,
     transport: AnyElement,
@@ -340,6 +347,7 @@ pub(super) fn agent_card(
                     custom_executable_input: inputs.custom_executable,
                     custom_args_input: inputs.custom_args,
                     quota,
+                    quota_account,
                     transport,
                     thinking_available,
                     running,
@@ -581,7 +589,7 @@ pub(super) struct DetailHeader {
     /// The pipeline stage, for a stage's agent.
     pub(super) subtitle: Option<String>,
     pub(super) color: Rgba,
-    pub(super) clip: AnimClip,
+    pub(super) clip: LiveIcon,
     pub(super) status: &'static str,
     pub(super) status_color: Rgba,
     pub(super) model_chip: String,
@@ -614,21 +622,15 @@ pub(super) fn detail_header(header: DetailHeader, cx: &mut Context<AppModel>) ->
         .gap_2()
         // The agent's colour marks the title instead of outlining the whole card.
         .child(
-            AnimatedIcon::clip(
-                format!("agent-header-icon:{key}"),
-                clip,
-                PlayMode::HoverOneshot,
-                px(16.0),
-                color,
-            )
-            .hover_pad(px(4.0)),
+            AnimatedIcon::live(format!("agent-header-icon:{key}"), clip, px(16.0), color)
+                .hover_pad(px(4.0)),
         )
         .child(
             div()
                 .min_w_0()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(name),
                 )

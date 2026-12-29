@@ -1,0 +1,1258 @@
+{
+ "round": "R3",
+ "agents": {
+  "intake": "Intake router",
+  "specifier": "Task specifier",
+  "contract": "Contract",
+  "backend": "Backend",
+  "test": "Tests",
+  "integrator": "Integrator",
+  "learning": "Learning",
+  "feature": "Feature",
+  "visualizer": "Visualizer",
+  "scribe": "Notes scribe",
+  "retired": "Retired role"
+ },
+ "code": {
+  "dark": {
+   "keyword": "#AA8EFD",
+   "type": "#A1CCF9",
+   "string": "#4ADE80",
+   "number": "#FFB35C",
+   "func": "#22D3EE",
+   "prop": "#73B7FF",
+   "attr": "#F2C66D",
+   "removed": "#FF7B72"
+  },
+  "darkHigh": {
+   "keyword": "#B6A1FF",
+   "type": "#A1CCF9",
+   "string": "#4ADE80",
+   "number": "#FFB35C",
+   "func": "#22D3EE",
+   "prop": "#73B7FF",
+   "attr": "#F2C66D",
+   "removed": "#FF8F85"
+  },
+  "light": {
+   "keyword": "#6C49CC",
+   "type": "#265992",
+   "string": "#007239",
+   "number": "#925300",
+   "func": "#006B85",
+   "prop": "#0562B9",
+   "attr": "#825C00",
+   "removed": "#C0201C"
+  },
+  "lightHigh": {
+   "keyword": "#552DAF",
+   "type": "#174B83",
+   "string": "#005629",
+   "number": "#703E00",
+   "func": "#005165",
+   "prop": "#004A90",
+   "attr": "#634500",
+   "removed": "#9A0006"
+  }
+ },
+ "weights": {
+  "strong": {
+   "ikore-default": 600,
+   "industrial": 600,
+   "modern": 600,
+   "compact": 600,
+   "comfortable": 700,
+   "high-contrast": 600
+  }
+ },
+ "profiles": {
+  "ikore-default": {
+   "dark": {
+    "canvas": "#07090D",
+    "surface": "#0D1117",
+    "raised": "#151B23",
+    "text": "#E6EBF1",
+    "muted": "#9AA5B4",
+    "run": "#73B7FF",
+    "ok": "#4ADE80",
+    "fail": "#FF7B72",
+    "accent": "#22D3EE",
+    "on": "#04141A",
+    "line": "#2C3643",
+    "strong": "#637489",
+    "bg": "#0A0D12",
+    "hover": "#1C232D",
+    "sel": "#0A2630",
+    "lit": "#1C222A",
+    "marker": "#1D2024",
+    "add": "#142A24",
+    "del": "#2A1E22",
+    "selText": "#23272D",
+    "runSoft": "#10233A",
+    "okSoft": "#0E2A19",
+    "failSoft": "#421F24",
+    "subtle": "#818E9F",
+    "gray": "#7D8794",
+    "edge": "#5A6678",
+    "grid": "#1A212B",
+    "needs": "#FF9F5A",
+    "needsSoft": "#3A2414",
+    "needsInk": "#FF9F5A",
+    "warn": "#F2C66D",
+    "warnSoft": "#40351F",
+    "warnInk": "#F2C66D",
+    "amber": "#FFB35C",
+    "amberInk": "#FFB35C",
+    "purple": "#A78BFA",
+    "purpleSoft": "#1E1630",
+    "purpleInk": "#A78BFA",
+    "hot": "#67E8F9",
+    "agents": {
+     "intake": [
+      "#6EA8FE",
+      "#6EA8FE",
+      "#192D49"
+     ],
+     "specifier": [
+      "#B78CFF",
+      "#B78CFF",
+      "#2D2145"
+     ],
+     "contract": [
+      "#F2C66D",
+      "#F2C66D",
+      "#40351F"
+     ],
+     "backend": [
+      "#54D6A2",
+      "#54D6A2",
+      "#183C33"
+     ],
+     "test": [
+      "#F5A97F",
+      "#F5A97F",
+      "#40291C"
+     ],
+     "integrator": [
+      "#67D9E8",
+      "#67D9E8",
+      "#173740"
+     ],
+     "learning": [
+      "#F08BD5",
+      "#F08BD5",
+      "#3D2038"
+     ],
+     "feature": [
+      "#6BDED8",
+      "#6BDED8",
+      "#163D3C"
+     ],
+     "visualizer": [
+      "#C4B5FD",
+      "#C4B5FD",
+      "#2A2540"
+     ],
+     "scribe": [
+      "#E0B98A",
+      "#E0B98A",
+      "#3A2F20"
+     ],
+     "retired": [
+      "#8BD5CA",
+      "#8BD5CA",
+      "#1C3A36"
+     ]
+    }
+   },
+   "light": {
+    "canvas": "#E8EBF0",
+    "surface": "#FFFFFF",
+    "raised": "#F6F7F9",
+    "text": "#18202A",
+    "muted": "#566170",
+    "run": "#2068B6",
+    "ok": "#156B3D",
+    "fail": "#B42F2A",
+    "accent": "#0E738F",
+    "on": "#FFFFFF",
+    "line": "#CFD6DE",
+    "strong": "#727F90",
+    "bg": "#F4F5F7",
+    "hover": "#ECEFF3",
+    "sel": "#DFF4F9",
+    "lit": "#EEEFF2",
+    "marker": "#D3D7DC",
+    "add": "#E3EDE8",
+    "del": "#F6E6E5",
+    "selText": "#E8E9EA",
+    "runSoft": "#E3EEFB",
+    "okSoft": "#E1F5E9",
+    "failSoft": "#FBE5E3",
+    "subtle": "#616A77",
+    "gray": "#7F8894",
+    "edge": "#7F8894",
+    "grid": "#E4E8ED",
+    "needs": "#D86519",
+    "needsSoft": "#FDEADB",
+    "needsInk": "#AF4C00",
+    "warn": "#A87800",
+    "warnSoft": "#FBF0D4",
+    "warnInk": "#7C5700",
+    "amber": "#C47411",
+    "amberInk": "#9D5A00",
+    "purple": "#7C5CE0",
+    "purpleSoft": "#EEE8FC",
+    "purpleInk": "#7352D5",
+    "hot": "#0C637B",
+    "agents": {
+     "intake": [
+      "#2F7FD8",
+      "#156AC2",
+      "#E3EEFB"
+     ],
+     "specifier": [
+      "#7C5CE0",
+      "#7352D5",
+      "#EEE8FC"
+     ],
+     "contract": [
+      "#A87800",
+      "#8C6300",
+      "#FBF0D4"
+     ],
+     "backend": [
+      "#1A9A53",
+      "#007B3E",
+      "#E1F5E9"
+     ],
+     "test": [
+      "#D86519",
+      "#B04C00",
+      "#FDEADB"
+     ],
+     "integrator": [
+      "#0891B2",
+      "#007490",
+      "#DFF4F9"
+     ],
+     "learning": [
+      "#B83280",
+      "#B83280",
+      "#FCE7F3"
+     ],
+     "feature": [
+      "#0D9488",
+      "#00776D",
+      "#CCFBF1"
+     ],
+     "visualizer": [
+      "#6D28D9",
+      "#6D28D9",
+      "#EDE9FE"
+     ],
+     "scribe": [
+      "#9A6B2F",
+      "#885A1D",
+      "#F6ECDC"
+     ],
+     "retired": [
+      "#0F766E",
+      "#006D65",
+      "#E6F4F1"
+     ]
+    }
+   }
+  },
+  "industrial": {
+   "dark": {
+    "canvas": "#101315",
+    "surface": "#1C2023",
+    "raised": "#24292D",
+    "text": "#EEF1F1",
+    "muted": "#B5BEC2",
+    "run": "#86C5FF",
+    "ok": "#7ADBA6",
+    "fail": "#FF9187",
+    "accent": "#B7D9E5",
+    "on": "#13222B",
+    "line": "#455058",
+    "strong": "#81929C",
+    "bg": "#161A1C",
+    "hover": "#292D2F",
+    "sel": "#333C40",
+    "lit": "#2B3034",
+    "marker": "#26292B",
+    "add": "#273633",
+    "del": "#372E2F",
+    "selText": "#313538",
+    "runSoft": "#2C3944",
+    "okSoft": "#2A3C37",
+    "failSoft": "#3E3132",
+    "subtle": "#9DA5A9",
+    "gray": "#7F888B",
+    "edge": "#5F676A",
+    "grid": "#25292B",
+    "needs": "#FF9F5A",
+    "needsSoft": "#3E332B",
+    "needsInk": "#FF9F5A",
+    "warn": "#F2C66D",
+    "warnSoft": "#3C392E",
+    "warnInk": "#F2C66D",
+    "amber": "#FFB35C",
+    "amberInk": "#FFB35C",
+    "purple": "#A78BFA",
+    "purpleSoft": "#313043",
+    "purpleInk": "#AD93FF",
+    "hot": "#C1DEE9",
+    "agents": {
+     "intake": [
+      "#6EA8FE",
+      "#6EA8FE",
+      "#283444"
+     ],
+     "specifier": [
+      "#B78CFF",
+      "#B88FFF",
+      "#333044"
+     ],
+     "contract": [
+      "#F2C66D",
+      "#F2C66D",
+      "#3C392E"
+     ],
+     "backend": [
+      "#54D6A2",
+      "#54D6A2",
+      "#243B36"
+     ],
+     "test": [
+      "#F5A97F",
+      "#F5A97F",
+      "#3D3531"
+     ],
+     "integrator": [
+      "#67D9E8",
+      "#67D9E8",
+      "#273C41"
+     ],
+     "learning": [
+      "#F08BD5",
+      "#F08BD5",
+      "#3C303E"
+     ],
+     "feature": [
+      "#6BDED8",
+      "#6BDED8",
+      "#283D3E"
+     ],
+     "visualizer": [
+      "#C4B5FD",
+      "#C4B5FD",
+      "#353644"
+     ],
+     "scribe": [
+      "#E0B98A",
+      "#E0B98A",
+      "#393732"
+     ],
+     "retired": [
+      "#8BD5CA",
+      "#8BD5CA",
+      "#2D3B3C"
+     ]
+    }
+   },
+   "light": {
+    "canvas": "#D8DDDF",
+    "surface": "#F2F4F5",
+    "raised": "#E7ECEE",
+    "text": "#152026",
+    "muted": "#46565F",
+    "run": "#1A568B",
+    "ok": "#12613E",
+    "fail": "#9F2920",
+    "accent": "#2E4A57",
+    "on": "#FFFFFF",
+    "line": "#AAB5BA",
+    "strong": "#63737A",
+    "bg": "#E5E9EA",
+    "hover": "#E5E7E9",
+    "sel": "#DAE0E2",
+    "lit": "#E0E5E7",
+    "marker": "#C5CACD",
+    "add": "#D7E2DF",
+    "del": "#E8DCDB",
+    "selText": "#DCDFE0",
+    "runSoft": "#D8E1E8",
+    "okSoft": "#D7E2DF",
+    "failSoft": "#E8DCDB",
+    "subtle": "#53636D",
+    "gray": "#6F7F89",
+    "edge": "#6E7F89",
+    "grid": "#D6DBDC",
+    "needs": "#CD5B02",
+    "needsSoft": "#EEE2D8",
+    "needsInk": "#A14600",
+    "warn": "#A37400",
+    "warnSoft": "#E9E5D8",
+    "warnInk": "#714F00",
+    "amber": "#B76A00",
+    "amberInk": "#905200",
+    "purple": "#7C5CE0",
+    "purpleSoft": "#E4E2F2",
+    "purpleInk": "#6B48CA",
+    "hot": "#28404B",
+    "agents": {
+     "intake": [
+      "#2E7ED7",
+      "#0361B8",
+      "#DAE6F1"
+     ],
+     "specifier": [
+      "#7C5CE0",
+      "#6B48CA",
+      "#E4E2F2"
+     ],
+     "contract": [
+      "#A37400",
+      "#805A00",
+      "#E9E5D8"
+     ],
+     "backend": [
+      "#009049",
+      "#007037",
+      "#D5E8E0"
+     ],
+     "test": [
+      "#CD5B02",
+      "#A14500",
+      "#EEE2D8"
+     ],
+     "integrator": [
+      "#0088A8",
+      "#006A84",
+      "#D5E7EC"
+     ],
+     "learning": [
+      "#B83280",
+      "#AF2878",
+      "#EBDDE7"
+     ],
+     "feature": [
+      "#008C81",
+      "#006D64",
+      "#D5E8E7"
+     ],
+     "visualizer": [
+      "#6D28D9",
+      "#6D28D9",
+      "#E2DCF2"
+     ],
+     "scribe": [
+      "#96672B",
+      "#7D4F08",
+      "#E7E3DD"
+     ],
+     "retired": [
+      "#0F766E",
+      "#00635C",
+      "#D7E5E5"
+     ]
+    }
+   }
+  },
+  "modern": {
+   "dark": {
+    "canvas": "#101226",
+    "surface": "#1B1F39",
+    "raised": "#242947",
+    "text": "#F2F4FF",
+    "muted": "#B7BCD9",
+    "run": "#91C5FF",
+    "ok": "#6FE7BE",
+    "fail": "#FF9AA6",
+    "accent": "#9DEBFF",
+    "on": "#102436",
+    "line": "#363F64",
+    "strong": "#7885AB",
+    "bg": "#161930",
+    "hover": "#282C45",
+    "sel": "#2F3E57",
+    "lit": "#2B304D",
+    "marker": "#27293C",
+    "add": "#253749",
+    "del": "#362E46",
+    "selText": "#31344D",
+    "runSoft": "#2D3857",
+    "okSoft": "#283D4D",
+    "failSoft": "#3D3149",
+    "subtle": "#A2A7C3",
+    "gray": "#8286A1",
+    "edge": "#61657F",
+    "grid": "#25283E",
+    "needs": "#FF9F5A",
+    "needsSoft": "#3D323E",
+    "needsInk": "#FF9F5A",
+    "warn": "#F2C66D",
+    "warnSoft": "#3B3841",
+    "warnInk": "#F2C66D",
+    "amber": "#FFB35C",
+    "amberInk": "#FFB35C",
+    "purple": "#A78BFA",
+    "purpleSoft": "#302F56",
+    "purpleInk": "#B098FF",
+    "hot": "#ABEEFF",
+    "agents": {
+     "intake": [
+      "#6EA8FE",
+      "#6FA9FF",
+      "#273457"
+     ],
+     "specifier": [
+      "#B78CFF",
+      "#BB94FF",
+      "#322F57"
+     ],
+     "contract": [
+      "#F2C66D",
+      "#F2C66D",
+      "#3B3841"
+     ],
+     "backend": [
+      "#54D6A2",
+      "#54D6A2",
+      "#243A49"
+     ],
+     "test": [
+      "#F5A97F",
+      "#F5A97F",
+      "#3C3444"
+     ],
+     "integrator": [
+      "#67D9E8",
+      "#67D9E8",
+      "#263B53"
+     ],
+     "learning": [
+      "#F08BD5",
+      "#F08BD5",
+      "#3B2F50"
+     ],
+     "feature": [
+      "#6BDED8",
+      "#6BDED8",
+      "#273C51"
+     ],
+     "visualizer": [
+      "#C4B5FD",
+      "#C4B5FD",
+      "#343656"
+     ],
+     "scribe": [
+      "#E0B98A",
+      "#E0B98A",
+      "#393645"
+     ],
+     "retired": [
+      "#8BD5CA",
+      "#8BD5CA",
+      "#2C3A4F"
+     ]
+    }
+   },
+   "light": {
+    "canvas": "#E1E6F8",
+    "surface": "#FDFDFF",
+    "raised": "#F0F3FF",
+    "text": "#1A2341",
+    "muted": "#515C80",
+    "run": "#225BB0",
+    "ok": "#00644F",
+    "fail": "#AE264A",
+    "accent": "#116284",
+    "on": "#FFFFFF",
+    "line": "#D3DBF2",
+    "strong": "#6E7CA0",
+    "bg": "#EFF2FC",
+    "hover": "#EFF0F4",
+    "sel": "#E1EAF0",
+    "lit": "#E9ECF8",
+    "marker": "#CDD3E6",
+    "add": "#DFEBEA",
+    "del": "#F4E3E9",
+    "selText": "#E6E7EC",
+    "runSoft": "#E3EAF6",
+    "okSoft": "#DFEBEA",
+    "failSoft": "#F4E3E9",
+    "subtle": "#5B668B",
+    "gray": "#7783AA",
+    "edge": "#7783AA",
+    "grid": "#E0E4EF",
+    "needs": "#D56314",
+    "needsSoft": "#F8EBE3",
+    "needsInk": "#AB4A00",
+    "warn": "#A87800",
+    "warnSoft": "#F3EDE0",
+    "warnInk": "#795500",
+    "amber": "#C07108",
+    "amberInk": "#985700",
+    "purple": "#7C5CE0",
+    "purpleSoft": "#EEEAFB",
+    "purpleInk": "#704FD2",
+    "hot": "#0F5472",
+    "agents": {
+     "intake": [
+      "#2F7FD8",
+      "#1067BE",
+      "#E4EEFA"
+     ],
+     "specifier": [
+      "#7C5CE0",
+      "#704FD2",
+      "#EEEAFB"
+     ],
+     "contract": [
+      "#A87800",
+      "#886000",
+      "#F3EDE0"
+     ],
+     "backend": [
+      "#149750",
+      "#00773C",
+      "#E1F1EA"
+     ],
+     "test": [
+      "#D56314",
+      "#AB4B00",
+      "#F8EBE3"
+     ],
+     "integrator": [
+      "#028FB0",
+      "#00718C",
+      "#DFF0F6"
+     ],
+     "learning": [
+      "#B83280",
+      "#B6307F",
+      "#F5E5F0"
+     ],
+     "feature": [
+      "#0D9488",
+      "#00746A",
+      "#E0F0F1"
+     ],
+     "visualizer": [
+      "#6D28D9",
+      "#6D28D9",
+      "#ECE3FA"
+     ],
+     "scribe": [
+      "#9A6B2F",
+      "#855718",
+      "#F1EBE6"
+     ],
+     "retired": [
+      "#0F766E",
+      "#006A62",
+      "#E0EDEE"
+     ]
+    }
+   }
+  },
+  "compact": {
+   "dark": {
+    "canvas": "#091616",
+    "surface": "#102020",
+    "raised": "#162A29",
+    "text": "#E3F2EE",
+    "muted": "#A1BAB4",
+    "run": "#79BFFC",
+    "ok": "#5EE3A7",
+    "fail": "#FF928D",
+    "accent": "#90E4DA",
+    "on": "#0A2225",
+    "line": "#2E4B47",
+    "strong": "#6C8B87",
+    "bg": "#0D1B1B",
+    "hover": "#1D2D2C",
+    "sel": "#233D3C",
+    "lit": "#1D3130",
+    "marker": "#1F2C2C",
+    "add": "#193730",
+    "del": "#2D2E2D",
+    "selText": "#253535",
+    "runSoft": "#203841",
+    "okSoft": "#1C3D34",
+    "failSoft": "#343130",
+    "subtle": "#8EA7A1",
+    "gray": "#748C86",
+    "edge": "#546B65",
+    "grid": "#1C2A2A",
+    "needs": "#FF9F5A",
+    "needsSoft": "#343329",
+    "needsInk": "#FF9F5A",
+    "warn": "#F2C66D",
+    "warnSoft": "#32392C",
+    "warnInk": "#F2C66D",
+    "amber": "#FFB35C",
+    "amberInk": "#FFB35C",
+    "purple": "#A78BFA",
+    "purpleSoft": "#273041",
+    "purpleInk": "#AC90FF",
+    "hot": "#A0E8DF",
+    "agents": {
+     "intake": [
+      "#6EA8FE",
+      "#6EA8FE",
+      "#1E3441"
+     ],
+     "specifier": [
+      "#B78CFF",
+      "#B78CFF",
+      "#293041"
+     ],
+     "contract": [
+      "#F2C66D",
+      "#F2C66D",
+      "#32392C"
+     ],
+     "backend": [
+      "#54D6A2",
+      "#54D6A2",
+      "#1A3B34"
+     ],
+     "test": [
+      "#F5A97F",
+      "#F5A97F",
+      "#32352E"
+     ],
+     "integrator": [
+      "#67D9E8",
+      "#67D9E8",
+      "#1D3C3E"
+     ],
+     "learning": [
+      "#F08BD5",
+      "#F08BD5",
+      "#32303B"
+     ],
+     "feature": [
+      "#6BDED8",
+      "#6BDED8",
+      "#1E3D3C"
+     ],
+     "visualizer": [
+      "#C4B5FD",
+      "#C4B5FD",
+      "#2B3641"
+     ],
+     "scribe": [
+      "#E0B98A",
+      "#E0B98A",
+      "#2F3730"
+     ],
+     "retired": [
+      "#8BD5CA",
+      "#8BD5CA",
+      "#223B3A"
+     ]
+    }
+   },
+   "light": {
+    "canvas": "#DFEBE7",
+    "surface": "#F8FCFA",
+    "raised": "#EDF5F2",
+    "text": "#142C29",
+    "muted": "#445F59",
+    "run": "#1B6295",
+    "ok": "#12623D",
+    "fail": "#B12C39",
+    "accent": "#175956",
+    "on": "#FFFFFF",
+    "line": "#B9D0C9",
+    "strong": "#587873",
+    "bg": "#ECF4F1",
+    "hover": "#EAF0ED",
+    "sel": "#DDE8E6",
+    "lit": "#E5EEEB",
+    "marker": "#CBD8D4",
+    "add": "#DCEAE3",
+    "del": "#EFE3E3",
+    "selText": "#E1E7E5",
+    "runSoft": "#DDEAEE",
+    "okSoft": "#DCEAE3",
+    "failSoft": "#EFE3E3",
+    "subtle": "#516C66",
+    "gray": "#6E8983",
+    "edge": "#6F8B85",
+    "grid": "#DDE6E3",
+    "needs": "#D56213",
+    "needsSoft": "#F4EADE",
+    "needsInk": "#AB4A00",
+    "warn": "#A87800",
+    "warnSoft": "#EEECDC",
+    "warnInk": "#7A5600",
+    "amber": "#C07006",
+    "amberInk": "#985700",
+    "purple": "#7C5CE0",
+    "purpleSoft": "#E9E9F7",
+    "purpleInk": "#704ED1",
+    "hot": "#144D4A",
+    "agents": {
+     "intake": [
+      "#2F7FD8",
+      "#1067BE",
+      "#E0EDF6"
+     ],
+     "specifier": [
+      "#7C5CE0",
+      "#704ED1",
+      "#E9E9F7"
+     ],
+     "contract": [
+      "#A87800",
+      "#886000",
+      "#EEECDC"
+     ],
+     "backend": [
+      "#149750",
+      "#00773C",
+      "#DDF0E6"
+     ],
+     "test": [
+      "#D56213",
+      "#AB4A00",
+      "#F4EADE"
+     ],
+     "integrator": [
+      "#028FB0",
+      "#00708B",
+      "#DAEFF1"
+     ],
+     "learning": [
+      "#B83280",
+      "#B6307F",
+      "#F0E4EB"
+     ],
+     "feature": [
+      "#0B9387",
+      "#00746A",
+      "#DCEFEC"
+     ],
+     "visualizer": [
+      "#6D28D9",
+      "#6D28D9",
+      "#E7E3F6"
+     ],
+     "scribe": [
+      "#9A6B2F",
+      "#855718",
+      "#EDEBE2"
+     ],
+     "retired": [
+      "#0F766E",
+      "#006A62",
+      "#DCECE9"
+     ]
+    }
+   }
+  },
+  "comfortable": {
+   "dark": {
+    "canvas": "#1B1715",
+    "surface": "#272220",
+    "raised": "#332C28",
+    "text": "#F8EEE3",
+    "muted": "#CBBFB1",
+    "run": "#98C6FF",
+    "ok": "#96DE9C",
+    "fail": "#FFA098",
+    "accent": "#F2E0C7",
+    "on": "#2C2118",
+    "line": "#51463D",
+    "strong": "#958272",
+    "bg": "#211D1B",
+    "hover": "#342E2C",
+    "sel": "#453F39",
+    "lit": "#3A332F",
+    "marker": "#312D2A",
+    "add": "#34392F",
+    "del": "#41312E",
+    "selText": "#3C3634",
+    "runSoft": "#383B41",
+    "okSoft": "#383E33",
+    "failSoft": "#473532",
+    "subtle": "#B5A99B",
+    "gray": "#94897C",
+    "edge": "#72675B",
+    "grid": "#302C29",
+    "needs": "#FF9F5A",
+    "needsSoft": "#473529",
+    "needsInk": "#FF9F5A",
+    "warn": "#F2C66D",
+    "warnSoft": "#453B2C",
+    "warnInk": "#F2C66D",
+    "amber": "#FFB35C",
+    "amberInk": "#FFB35C",
+    "purple": "#A78BFA",
+    "purpleSoft": "#3A3241",
+    "purpleInk": "#B39CFF",
+    "hot": "#F4E4CF",
+    "agents": {
+     "intake": [
+      "#6EA8FE",
+      "#75ADFF",
+      "#323641"
+     ],
+     "specifier": [
+      "#B78CFF",
+      "#BE99FF",
+      "#3D3241"
+     ],
+     "contract": [
+      "#F2C66D",
+      "#F2C66D",
+      "#453B2C"
+     ],
+     "backend": [
+      "#54D6A2",
+      "#54D6A2",
+      "#2E3D34"
+     ],
+     "test": [
+      "#F5A97F",
+      "#F5A97F",
+      "#46362E"
+     ],
+     "integrator": [
+      "#67D9E8",
+      "#67D9E8",
+      "#313D3E"
+     ],
+     "learning": [
+      "#F08BD5",
+      "#F08BD5",
+      "#45323B"
+     ],
+     "feature": [
+      "#6BDED8",
+      "#6BDED8",
+      "#313E3C"
+     ],
+     "visualizer": [
+      "#C4B5FD",
+      "#C4B5FD",
+      "#3F3841"
+     ],
+     "scribe": [
+      "#E0B98A",
+      "#E0B98A",
+      "#433930"
+     ],
+     "retired": [
+      "#8BD5CA",
+      "#8BD5CA",
+      "#363D3A"
+     ]
+    }
+   },
+   "light": {
+    "canvas": "#EDE4D6",
+    "surface": "#FFFAF0",
+    "raised": "#F6F0E5",
+    "text": "#302920",
+    "muted": "#665846",
+    "run": "#225F92",
+    "ok": "#256034",
+    "fail": "#A1322C",
+    "accent": "#574738",
+    "on": "#FFFAF0",
+    "line": "#DBCBB9",
+    "strong": "#827362",
+    "bg": "#F6EFE3",
+    "hover": "#F3EDE4",
+    "sel": "#EBE5DA",
+    "lit": "#EFE9DE",
+    "marker": "#DAD1C4",
+    "add": "#E5E8D9",
+    "del": "#F4E2D8",
+    "selText": "#EAE5DB",
+    "runSoft": "#E4E7E5",
+    "okSoft": "#E5E8D9",
+    "failSoft": "#F4E2D8",
+    "subtle": "#736452",
+    "gray": "#90816E",
+    "edge": "#90816E",
+    "grid": "#E8E1D5",
+    "needs": "#D46213",
+    "needsSoft": "#FAE8D5",
+    "needsInk": "#AA4A00",
+    "warn": "#A87800",
+    "warnSoft": "#F5EAD3",
+    "warnInk": "#785400",
+    "amber": "#BF7005",
+    "amberInk": "#985700",
+    "purple": "#7C5CE0",
+    "purpleSoft": "#EFE7EE",
+    "purpleInk": "#704ED1",
+    "hot": "#4B3D30",
+    "agents": {
+     "intake": [
+      "#2F7FD8",
+      "#0F67BE",
+      "#E6EBED"
+     ],
+     "specifier": [
+      "#7C5CE0",
+      "#704ED1",
+      "#EFE7EE"
+     ],
+     "contract": [
+      "#A87800",
+      "#876000",
+      "#F5EAD3"
+     ],
+     "backend": [
+      "#11964F",
+      "#00773C",
+      "#E2EEDD"
+     ],
+     "test": [
+      "#D46213",
+      "#AA4A00",
+      "#FAE8D5"
+     ],
+     "integrator": [
+      "#008FB0",
+      "#00708B",
+      "#E0EDE8"
+     ],
+     "learning": [
+      "#B83280",
+      "#B62F7E",
+      "#F6E2E3"
+     ],
+     "feature": [
+      "#0B9387",
+      "#00736A",
+      "#E2EEE3"
+     ],
+     "visualizer": [
+      "#6D28D9",
+      "#6D28D9",
+      "#EDE1ED"
+     ],
+     "scribe": [
+      "#9A6B2F",
+      "#845616",
+      "#F3E9D9"
+     ],
+     "retired": [
+      "#0F766E",
+      "#006961",
+      "#E2EAE0"
+     ]
+    }
+   }
+  },
+  "high-contrast": {
+   "dark": {
+    "canvas": "#000000",
+    "surface": "#080A0D",
+    "raised": "#101216",
+    "text": "#FFFFFF",
+    "muted": "#D5DFEB",
+    "run": "#92D2FF",
+    "ok": "#93F9AB",
+    "fail": "#FFADAA",
+    "accent": "#84F5FF",
+    "on": "#000000",
+    "line": "#A8B8C9",
+    "strong": "#FFFFFF",
+    "bg": "#040507",
+    "hover": "#17191C",
+    "sel": "#1B2D31",
+    "lit": "#181A1E",
+    "marker": "#1A1A1A",
+    "add": "#192720",
+    "del": "#261E20",
+    "selText": "#212325",
+    "runSoft": "#1D2831",
+    "okSoft": "#1D2E25",
+    "failSoft": "#2D2225",
+    "subtle": "#ADB7C2",
+    "gray": "#88929D",
+    "edge": "#6E7882",
+    "grid": "#161718",
+    "needs": "#FF9F5A",
+    "needsSoft": "#2D2019",
+    "needsInk": "#FF9F5A",
+    "warn": "#F2C66D",
+    "warnSoft": "#2B261B",
+    "warnInk": "#F2C66D",
+    "amber": "#FFB35C",
+    "amberInk": "#FFB35C",
+    "purple": "#A78BFA",
+    "purpleSoft": "#201D31",
+    "purpleInk": "#BDAAFF",
+    "hot": "#95F6FF",
+    "agents": {
+     "intake": [
+      "#6EA8FE",
+      "#88B8FF",
+      "#172231"
+     ],
+     "specifier": [
+      "#B78CFF",
+      "#C5A6FF",
+      "#221E31"
+     ],
+     "contract": [
+      "#F2C66D",
+      "#F2C66D",
+      "#2B261B"
+     ],
+     "backend": [
+      "#54D6A2",
+      "#54D6A2",
+      "#132923"
+     ],
+     "test": [
+      "#F5A97F",
+      "#F5A97F",
+      "#2C221E"
+     ],
+     "integrator": [
+      "#67D9E8",
+      "#67D9E8",
+      "#16292E"
+     ],
+     "learning": [
+      "#F08BD5",
+      "#F994DE",
+      "#2B1D2B"
+     ],
+     "feature": [
+      "#6BDED8",
+      "#6BDED8",
+      "#172A2B"
+     ],
+     "visualizer": [
+      "#C4B5FD",
+      "#C4B5FD",
+      "#242431"
+     ],
+     "scribe": [
+      "#E0B98A",
+      "#E0B98A",
+      "#282420"
+     ],
+     "retired": [
+      "#8BD5CA",
+      "#8BD5CA",
+      "#1C2829"
+     ]
+    }
+   },
+   "light": {
+    "canvas": "#F1F3F6",
+    "surface": "#FFFFFF",
+    "raised": "#FAFCFF",
+    "text": "#07090C",
+    "muted": "#303A48",
+    "run": "#003C7F",
+    "ok": "#004526",
+    "fail": "#850C18",
+    "accent": "#003748",
+    "on": "#FFFFFF",
+    "line": "#354454",
+    "strong": "#101216",
+    "bg": "#F8F9FB",
+    "hover": "#F0F0F0",
+    "sel": "#E0E7E9",
+    "lit": "#F1F3F6",
+    "marker": "#DADCDF",
+    "add": "#E0E9E5",
+    "del": "#F0E2E3",
+    "selText": "#E6E6E7",
+    "runSoft": "#E0E8F0",
+    "okSoft": "#E0E9E5",
+    "failSoft": "#F0E2E3",
+    "subtle": "#414B5A",
+    "gray": "#5D6878",
+    "edge": "#657080",
+    "grid": "#E7E8EA",
+    "needs": "#AB4A00",
+    "needsSoft": "#F5E9E0",
+    "needsInk": "#7E3500",
+    "warn": "#886000",
+    "warnSoft": "#F1ECE0",
+    "warnInk": "#5B3F00",
+    "amber": "#985700",
+    "amberInk": "#703E00",
+    "purple": "#704ED1",
+    "purpleSoft": "#EEEAF9",
+    "purpleInk": "#552DAF",
+    "hot": "#002F3E",
+    "agents": {
+     "intake": [
+      "#1067BE",
+      "#004A91",
+      "#E2EDF7"
+     ],
+     "specifier": [
+      "#704ED1",
+      "#562DAF",
+      "#EEEAF9"
+     ],
+     "contract": [
+      "#886000",
+      "#644500",
+      "#F1ECE0"
+     ],
+     "backend": [
+      "#00773B",
+      "#005729",
+      "#E0EFE7"
+     ],
+     "test": [
+      "#AB4A00",
+      "#7F3400",
+      "#F5E9E0"
+     ],
+     "integrator": [
+      "#00708B",
+      "#005166",
+      "#E0EEF1"
+     ],
+     "learning": [
+      "#B6307F",
+      "#920061",
+      "#F6E6F0"
+     ],
+     "feature": [
+      "#00746A",
+      "#00544D",
+      "#E0EEED"
+     ],
+     "visualizer": [
+      "#6D28D9",
+      "#610AC8",
+      "#EDE5FA"
+     ],
+     "scribe": [
+      "#7D4F08",
+      "#643A00",
+      "#EFEAE1"
+     ],
+     "retired": [
+      "#00645C",
+      "#004B44",
+      "#E0ECEB"
+     ]
+    }
+   }
+  }
+ }
+}

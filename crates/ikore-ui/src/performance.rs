@@ -18,6 +18,43 @@ enum BenchmarkScenario {
     /// Feature 25 M1: the Agents canvas with twenty nodes, one dragged by
     /// script, and three runs streaming.
     AgentsCanvas,
+    /// Feature 28 Sublayer 4A (`ADR-039`): single-page shell transitions with
+    /// 3 projects / 15 executions alternating state in the Projects sidebar.
+    ShellSinglePage,
+    /// Feature 28 Sublayer 4B (`ADR-039`): unified Pipelines screen at scale
+    /// (15 pipelines / ~120 blocks, thumbnails, overlay arrows, zoom flights).
+    PipelinesV4Scale,
+    /// A large review and the quick card, over the `Pipelines` screen (`4C`, `OV11`).
+    ReviewLargeDiff,
+    /// The Companion with 118 conversations of 12 projects and three replies on the way (`4E`).
+    CompanionScale,
+    /// `Pulsations` with 16 pipelines and about 600 runs (`4D2`): the pointer with its cascade,
+    /// the time, the map and the replay.
+    PulsationsScale,
+    /// The Home with 12 projects and their waits (`4D5a`): the arrival, the pointer over the
+    /// pulses, answers one after the other, the filter and the charts.
+    HomeScale,
+    /// The Forge with 63 features and 433 tasks (`4D5b`): the board and a card that is dragged,
+    /// the tasks, the map, a journey and the page of a break.
+    ForgeScale,
+    /// The Logs with 793 runs, 5,660 events and an output past five thousand lines (`4D3`): the
+    /// explorer, the histogram, a run, the tape, the replay and the whole output.
+    LogsScale,
+    /// The Observatory with 10,000 notes (`4D1`): the Sky under the wheel and the pointer, notes
+    /// that open and close, an execution, the search, another branch and another project.
+    ObservatoryScale,
+    /// The Workspace with more than 12,000 files (`4D4`): the tree, a source of 20,000 lines, the
+    /// search, tabs, a page, an agent writing, another branch and the changes.
+    WorkspaceScale,
+    /// Notes with twelve projects and about 170 notes (`4D6`): the wall, the filters, a note that
+    /// grows into its page, "Review new", the search, a capture, the voice and the panel.
+    NotesScale,
+    /// The rail and the quota rings under a pointer that never rests (`4F`).
+    RailLive,
+    /// Profiles tried one after the other in Settings (`4G`), and saved and shown over the
+    /// Companion at scale.
+    AppearancePreview,
+    AppearanceApply,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -27,6 +64,20 @@ impl BenchmarkScenario {
             "dock-three-streams" => Some(Self::ThreeStreams),
             "agent-dock-streams" => Some(Self::AgentDock),
             "agents-canvas-physics" => Some(Self::AgentsCanvas),
+            "shell-single-page" => Some(Self::ShellSinglePage),
+            "pipelines-v4-scale" => Some(Self::PipelinesV4Scale),
+            "review-large-diff" => Some(Self::ReviewLargeDiff),
+            "companion-scale" => Some(Self::CompanionScale),
+            "pulsations-scale" => Some(Self::PulsationsScale),
+            "home-scale" => Some(Self::HomeScale),
+            "forge-scale" => Some(Self::ForgeScale),
+            "logs-scale" => Some(Self::LogsScale),
+            "observatory-scale" => Some(Self::ObservatoryScale),
+            "workspace-scale" => Some(Self::WorkspaceScale),
+            "notes-scale" => Some(Self::NotesScale),
+            "rail-live" => Some(Self::RailLive),
+            "appearance-preview" => Some(Self::AppearancePreview),
+            "appearance-apply" => Some(Self::AppearanceApply),
             _ => None,
         }
     }
@@ -37,6 +88,20 @@ impl BenchmarkScenario {
             Self::ThreeStreams => "dock-three-streams",
             Self::AgentDock => "agent-dock-streams",
             Self::AgentsCanvas => "agents-canvas-physics",
+            Self::ShellSinglePage => "shell-single-page",
+            Self::PipelinesV4Scale => "pipelines-v4-scale",
+            Self::ReviewLargeDiff => "review-large-diff",
+            Self::CompanionScale => "companion-scale",
+            Self::PulsationsScale => "pulsations-scale",
+            Self::HomeScale => "home-scale",
+            Self::ForgeScale => "forge-scale",
+            Self::LogsScale => "logs-scale",
+            Self::ObservatoryScale => "observatory-scale",
+            Self::WorkspaceScale => "workspace-scale",
+            Self::NotesScale => "notes-scale",
+            Self::RailLive => "rail-live",
+            Self::AppearancePreview => "appearance-preview",
+            Self::AppearanceApply => "appearance-apply",
         }
     }
 
@@ -44,9 +109,32 @@ impl BenchmarkScenario {
     fn streams(self) -> bool {
         matches!(
             self,
-            Self::ThreeStreams | Self::AgentDock | Self::AgentsCanvas
+            Self::ThreeStreams
+                | Self::AgentDock
+                | Self::AgentsCanvas
+                | Self::ShellSinglePage
+                | Self::PipelinesV4Scale
+                | Self::ReviewLargeDiff
+                | Self::CompanionScale
+                | Self::PulsationsScale
+                | Self::HomeScale
+                | Self::ForgeScale
+                | Self::LogsScale
+                | Self::ObservatoryScale
+                | Self::WorkspaceScale
+                | Self::NotesScale
+                | Self::RailLive
+                | Self::AppearancePreview
+                | Self::AppearanceApply
         )
     }
+}
+
+fn frames_asked() -> (u64, u64) {
+    (
+        crate::animated_icon::frames_asked(),
+        crate::quota_ring::frames_asked(),
+    )
 }
 
 pub(crate) struct FrameLatencyProbe {
@@ -59,6 +147,17 @@ pub(crate) struct FrameLatencyProbe {
     scenario: BenchmarkScenario,
     fixture_frames: u64,
     fixture_updates: u64,
+    /// Frames the icons and the rings had asked for when the warm-up ended.
+    asked_before: (u64, u64),
+    /// The core of the app, put aside by a scenario it would answer with real data.
+    core: Option<std::sync::Arc<ikore_core::AppCore>>,
+    /// When a profile was chosen, and how long each choice took to be on screen (`4G`).
+    choice_since: Option<Instant>,
+    choices_ms: Vec<f64>,
+    /// The change of the app that brought the choice being measured.
+    pub(crate) choice_generation: Option<u64>,
+    /// The one there was before it.
+    pub(crate) choice_from: u64,
 }
 
 impl FrameLatencyProbe {
@@ -91,6 +190,12 @@ impl FrameLatencyProbe {
             scenario,
             fixture_frames: 0,
             fixture_updates: 0,
+            asked_before: (0, 0),
+            core: None,
+            choice_since: None,
+            choices_ms: Vec::new(),
+            choice_generation: None,
+            choice_from: 0,
         })
     }
 
@@ -100,6 +205,8 @@ impl FrameLatencyProbe {
             if self.observed_frames >= self.warmup_samples {
                 self.frame_intervals_ms
                     .push((now - previous).as_secs_f64() * 1_000.0);
+            } else {
+                self.asked_before = frames_asked();
             }
             self.observed_frames += 1;
         } else {
@@ -120,8 +227,10 @@ impl FrameLatencyProbe {
         }
 
         self.frame_intervals_ms.sort_by(f64::total_cmp);
+        let (icon_frames, ring_frames) = frames_asked();
         let p95_ms = percentile(&self.frame_intervals_ms, 0.95);
         let p99_ms = percentile(&self.frame_intervals_ms, 0.99);
+        let choices = self.choices();
         let fixture_ready = !self.scenario.streams()
             || (self.fixture_frames > self.warmup_samples as u64
                 && self.fixture_updates == self.fixture_frames * 3);
@@ -133,6 +242,7 @@ impl FrameLatencyProbe {
                 "metric": "gpui_animation_frame_callback_interval_ms",
                 "scope": "Interval between GPUI render callbacks; compositor presentation is not observed directly",
                 "scenario": self.scenario.label(),
+                "profile": crate::appearance::profiles::active().profile.id(),
                 "streamingFixture": self.scenario.streams(),
                 "fixtureFrames": self.fixture_frames,
                 "updatedConversations": self.fixture_updates,
@@ -141,11 +251,16 @@ impl FrameLatencyProbe {
                 "viewportHeight": f32::from(window.viewport_size().height),
                 "samples": self.frame_intervals_ms.len(),
                 "warmupSamples": self.warmup_samples,
+                // Frames asked by the icons and by the rings after the warm-up: none in the idle app.
+                "iconFramesAsked": icon_frames - self.asked_before.0,
+                "ringFramesAsked": ring_frames - self.asked_before.1,
                 "p95Ms": p95_ms,
                 "p99Ms": p99_ms,
                 "p50Ms": percentile(&self.frame_intervals_ms, 0.5),
-                "thresholds": { "p95Ms": 8.33, "p99Ms": 16.67 },
-                "passed": fixture_ready && p95_ms <= 8.33 && p99_ms <= 16.67,
+                // The P95 is judged against the idle app by `benchmark-ui-latency.ps1`.
+                "thresholds": { "p99Ms": 16.67 },
+                "passed": fixture_ready && p99_ms <= 16.67 && choices["passed"] != json!(false),
+                "choices": choices,
                 "rawMs": self.frame_intervals_ms,
             }),
         );
@@ -162,6 +277,122 @@ impl FrameLatencyProbe {
         self.scenario == BenchmarkScenario::AgentsCanvas
     }
 
+    /// The workload drives the v4 single-page shell + 3 projects / 15 executions (`4A`).
+    pub(crate) fn drives_shell_single_page(&self) -> bool {
+        self.scenario == BenchmarkScenario::ShellSinglePage
+    }
+
+    /// The workload drives the v4 Pipelines screen at 15 pipelines / 120 blocks (`4B`).
+    pub(crate) fn drives_review(&self) -> bool {
+        self.scenario == BenchmarkScenario::ReviewLargeDiff
+    }
+
+    /// The workload drives the Companion tab and its floating windows (`4E`).
+    pub(crate) fn drives_companion(&self) -> bool {
+        self.scenario == BenchmarkScenario::CompanionScale
+    }
+
+    /// The workload drives the `Pulsations` screen (`4D2`).
+    pub(crate) fn drives_pulsations(&self) -> bool {
+        self.scenario == BenchmarkScenario::PulsationsScale
+    }
+
+    /// The workload drives the Logs (`4D3`).
+    pub(crate) fn drives_logs(&self) -> bool {
+        self.scenario == BenchmarkScenario::LogsScale
+    }
+
+    /// The workload drives the Observatory (`4D1`).
+    pub(crate) fn drives_observatory(&self) -> bool {
+        self.scenario == BenchmarkScenario::ObservatoryScale
+    }
+
+    /// The workload drives the Workspace (`4D4`).
+    pub(crate) fn drives_workspace(&self) -> bool {
+        self.scenario == BenchmarkScenario::WorkspaceScale
+    }
+
+    /// The workload drives Notes (`4D6`).
+    pub(crate) fn drives_notes(&self) -> bool {
+        self.scenario == BenchmarkScenario::NotesScale
+    }
+
+    /// The workload drives the rail and the rings (`4F`).
+    pub(crate) fn drives_rail(&self) -> bool {
+        self.scenario == BenchmarkScenario::RailLive
+    }
+
+    /// The workload tries the profiles in Settings (`4G`).
+    pub(crate) fn drives_preview(&self) -> bool {
+        self.scenario == BenchmarkScenario::AppearancePreview
+    }
+
+    /// The workload saves and shows the profiles (`4G`).
+    pub(crate) fn drives_apply(&self) -> bool {
+        self.scenario == BenchmarkScenario::AppearanceApply
+    }
+
+    pub(crate) fn choice_made(&mut self) {
+        self.choice_since = Some(Instant::now());
+    }
+
+    pub(crate) fn choice_pending(&self) -> bool {
+        self.choice_since.is_some()
+    }
+
+    /// Nothing came of it: it is not a measure.
+    pub(crate) fn choice_dropped(&mut self) {
+        self.choice_since = None;
+    }
+
+    pub(crate) fn choice_shown(&mut self) {
+        if let Some(since) = self.choice_since.take() {
+            self.choices_ms
+                .push(since.elapsed().as_secs_f64() * 1_000.0);
+        }
+    }
+
+    /// From a choice to the frame after the one that drew it. The first is apart: its letters
+    /// are measured for the first time. The limits are those of `P11`.
+    fn choices(&self) -> serde_json::Value {
+        let limit = match self.scenario {
+            BenchmarkScenario::AppearancePreview => 100.0,
+            BenchmarkScenario::AppearanceApply => 250.0,
+            _ => return serde_json::Value::Null,
+        };
+        let (first, warm) = match self.choices_ms.split_first() {
+            Some((first, warm)) => (Some(*first), warm),
+            None => (None, &[][..]),
+        };
+        let mut sorted = warm.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let p95 = percentile(&sorted, 0.95);
+        json!({
+            "count": sorted.len(),
+            "firstMs": first,
+            "p50Ms": percentile(&sorted, 0.5),
+            "p95Ms": p95,
+            "p99Ms": percentile(&sorted, 0.99),
+            "limitP95Ms": limit,
+            "passed": !sorted.is_empty() && p95 <= limit,
+            "rawMs": warm,
+        })
+    }
+
+    /// The workload drives the Forge (`4D5b`).
+    pub(crate) fn drives_forge(&self) -> bool {
+        self.scenario == BenchmarkScenario::ForgeScale
+    }
+
+    /// The workload drives the Home (`4D5a`).
+    pub(crate) fn drives_home(&self) -> bool {
+        self.scenario == BenchmarkScenario::HomeScale
+    }
+
+    pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {
+        self.scenario == BenchmarkScenario::PipelinesV4Scale
+    }
+
     pub(crate) fn fixture_frame(&mut self) -> Option<u64> {
         if !self.scenario.streams() {
             return None;
@@ -169,6 +400,10 @@ impl FrameLatencyProbe {
         let frame = self.fixture_frames;
         self.fixture_frames = self.fixture_frames.saturating_add(1);
         Some(frame)
+    }
+
+    pub(crate) fn keep_core(&mut self, core: Option<std::sync::Arc<ikore_core::AppCore>>) {
+        self.core = core;
     }
 
     pub(crate) fn record_fixture_updates(&mut self, updates: usize) {
@@ -316,6 +551,11 @@ mod tests {
             Some(BenchmarkScenario::AgentsCanvas)
         );
         assert!(BenchmarkScenario::AgentsCanvas.streams());
+        assert_eq!(
+            BenchmarkScenario::parse("shell-single-page"),
+            Some(BenchmarkScenario::ShellSinglePage)
+        );
+        assert!(BenchmarkScenario::ShellSinglePage.streams());
         assert!(!BenchmarkScenario::Closed.streams());
         assert_eq!(BenchmarkScenario::parse("arbitrary"), None);
     }

@@ -1,6 +1,12 @@
-//! The shell's icon vocabulary. One variant per vector glyph the UI uses; `path()` is the asset
-//! key served by `assets::IkoreAssets`. Rendered through `widgets::icon` / `widgets::icon_button`.
+//! The shell's icon vocabulary (Proposta B Pulso unified set).
+//!
+//! One variant per vector glyph the UI uses; `path()` is the asset key served by
+//! `assets::IkoreAssets`. Every static icon and animated keyframe shares a single visual
+//! grammar: `24x24` viewBox, `1.7` stroke weight, round caps and joins, monochrome
+//! `currentColor` (`fill="none"`). Rendered through `widgets::icon` / `widgets::icon_button`
+//! and `animated_icon::AnimatedIcon`.
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Icon {
     /// Home view.
@@ -158,11 +164,89 @@ pub(crate) enum Icon {
     Lock,
     /// Return to selection after drawing.
     LockOpen,
+    /// Repository / project marker in the top breadcrumb and project tree.
+    Repo,
+    /// Learning anchor screen (Feature 14 placeholder).
+    BookOpen,
+    /// Command palette trigger (`Ctrl+K`).
+    Command,
+    /// Terminal tab and docked CLI terminal.
+    Terminal,
+    /// Light theme toggle glyph.
+    Sun,
+    /// Dark theme toggle glyph.
+    Moon,
+    /// Completed / healthy circle status glyph.
+    CheckCircle,
+    /// Failed / error circle status glyph.
+    XCircle,
+    /// Paused / waiting quota circle status glyph.
+    PauseCircle,
+    /// Inter-pipeline / evidence handoff link.
+    Link,
+    /// Bounded review loop indicator (`N220`).
+    Loop,
+    /// Solid parallel indicator ("will run in parallel").
+    Parallel,
+    /// Dashed parallel indicator ("may run in parallel").
+    ParallelMaybe,
+    /// Grid / overview layout toggle.
+    Grid,
+    /// The moment before in the replay of a pulsation.
+    StepBack,
+    /// The next moment in the replay of a pulsation.
+    StepForward,
+    /// The trace of a pulsation: rows further in, one under the other.
+    Trace,
+    /// A file of code, `< >`.
+    CodeFile,
+    /// A file of data.
+    Braces,
+    /// A table of values.
+    TableView,
+    /// Environment values.
+    Key,
+    /// An image or a drawing.
+    Picture,
+    /// An archive.
+    Package,
+    /// Opens outside the app.
+    ExternalLink,
+    /// A Nebula, a repository of documentation.
+    Cloud,
+    /// Who wrote each line.
+    Users,
+    /// A Star of the Sky, or a note.
+    Star,
+    Volume,
+    VolumeOff,
+    /// Plays again from the start.
+    Repeat,
+    /// A recording.
+    Music,
+    /// A video.
+    Film,
+    /// A font.
+    Letters,
+    /// Closes every folder of a tree.
+    FoldAll,
+    /// A constant of a file of code.
+    Hash,
+    /// Goes back to the version before.
+    Undo,
+    /// The headings of a page.
+    Outline,
+    /// The profile Industrial.
+    Nut,
+    /// The profile Compact.
+    Guides,
+    /// The profile High Contrast.
+    Contrast,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 77] = [
+    pub(crate) const ALL: [Self; 117] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -240,6 +324,46 @@ impl Icon {
         Self::Eraser,
         Self::Lock,
         Self::LockOpen,
+        Self::Repo,
+        Self::BookOpen,
+        Self::Command,
+        Self::Terminal,
+        Self::Sun,
+        Self::Moon,
+        Self::CheckCircle,
+        Self::XCircle,
+        Self::PauseCircle,
+        Self::Link,
+        Self::Loop,
+        Self::Parallel,
+        Self::ParallelMaybe,
+        Self::Grid,
+        Self::StepBack,
+        Self::StepForward,
+        Self::Trace,
+        Self::CodeFile,
+        Self::Braces,
+        Self::TableView,
+        Self::Key,
+        Self::Picture,
+        Self::Package,
+        Self::ExternalLink,
+        Self::Cloud,
+        Self::Users,
+        Self::Star,
+        Self::Volume,
+        Self::VolumeOff,
+        Self::Repeat,
+        Self::Music,
+        Self::Film,
+        Self::Letters,
+        Self::FoldAll,
+        Self::Hash,
+        Self::Undo,
+        Self::Outline,
+        Self::Nut,
+        Self::Guides,
+        Self::Contrast,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -322,6 +446,46 @@ impl Icon {
             Self::Eraser => "icons/canvas-eraser.svg",
             Self::Lock => "icons/canvas-lock.svg",
             Self::LockOpen => "icons/canvas-lock-open.svg",
+            Self::Repo => "icons/repo.svg",
+            Self::BookOpen => "icons/book-open.svg",
+            Self::Command => "icons/command.svg",
+            Self::Terminal => "icons/terminal.svg",
+            Self::Sun => "icons/sun.svg",
+            Self::Moon => "icons/moon.svg",
+            Self::CheckCircle => "icons/check-circle.svg",
+            Self::XCircle => "icons/x-circle.svg",
+            Self::PauseCircle => "icons/pause-circle.svg",
+            Self::Link => "icons/link.svg",
+            Self::Loop => "icons/loop.svg",
+            Self::Parallel => "icons/parallel.svg",
+            Self::ParallelMaybe => "icons/parallel-maybe.svg",
+            Self::Grid => "icons/grid.svg",
+            Self::StepBack => "icons/step-back.svg",
+            Self::StepForward => "icons/step-forward.svg",
+            Self::Trace => "icons/trace.svg",
+            Self::CodeFile => "icons/code.svg",
+            Self::Braces => "icons/braces.svg",
+            Self::TableView => "icons/table.svg",
+            Self::Key => "icons/key.svg",
+            Self::Picture => "icons/image.svg",
+            Self::Package => "icons/package.svg",
+            Self::ExternalLink => "icons/external-link.svg",
+            Self::Cloud => "icons/cloud.svg",
+            Self::Users => "icons/users.svg",
+            Self::Star => "icons/star.svg",
+            Self::Volume => "icons/volume-2.svg",
+            Self::VolumeOff => "icons/volume-x.svg",
+            Self::Repeat => "icons/repeat.svg",
+            Self::Music => "icons/music.svg",
+            Self::Film => "icons/film.svg",
+            Self::Letters => "icons/type.svg",
+            Self::FoldAll => "icons/chevrons-down-up.svg",
+            Self::Hash => "icons/hash.svg",
+            Self::Undo => "icons/undo-2.svg",
+            Self::Outline => "icons/list-tree.svg",
+            Self::Nut => "icons/nut.svg",
+            Self::Guides => "icons/guides.svg",
+            Self::Contrast => "icons/contrast.svg",
         }
     }
 }

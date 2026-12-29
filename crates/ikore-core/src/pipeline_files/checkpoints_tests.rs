@@ -493,7 +493,7 @@ fn reminders_come_at_thirty_minutes_and_four_hours_and_never_again() {
     assert!(
         first[0]
             .text
-            .contains("waited 30 min and holds 1 file(s); 1 execution(s) wait for them"),
+            .contains("waited 30 min and holds 1 file; 1 execution waits for them"),
         "{}",
         first[0].text
     );

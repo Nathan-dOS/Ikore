@@ -653,7 +653,6 @@ fn the_same_facts_in_any_order_give_the_same_snapshot() {
 #[test]
 fn a_layer_keeps_fifty_items_and_counts_the_rest() {
     // The batch limits of the mandate: 64 tasks naming 257 paths.
-    let started = std::time::Instant::now();
     let inputs = LayerInputs {
         mandate: Some(MandateFact {
             revision: 1,
@@ -679,6 +678,7 @@ fn a_layer_keeps_fifty_items_and_counts_the_rest() {
         }),
         ..composed()
     };
+    let started = std::time::Instant::now();
     let snapshot = derive(&inputs);
     let elapsed = started.elapsed();
     let scope = snapshot.layer(LayerKind::Scope).unwrap();

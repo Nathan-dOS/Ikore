@@ -19,6 +19,10 @@ gpui.workspace = true
 ikore-contracts.workspace = true
 ikore-core.workspace = true
 ikore-editor.workspace = true
+ikore-media.workspace = true
+# Already in the graph through gpui; the pictures of the Sky are painted from memory with it.
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 # Already in the graph through gpui; names the window handle for the native caption colours.
@@ -31,6 +35,9 @@ ikore-core = { workspace = true, features = ["test-db-template"] }
 collections = { package = "gpui_collections", version = "0.2.2" }
 gpui = { workspace = true, features = ["test-support"] }
 ikore-test-support.workspace = true
+# Already in the graph; the tests of the embedded typefaces read the files with them.
+sha2 = "0.11"
+ttf-parser = "0.25"
 
 [lints]
 workspace = true

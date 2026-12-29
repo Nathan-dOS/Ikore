@@ -333,6 +333,19 @@ enum RepairOutcome {
     Failed(UnitFailure),
 }
 
+/// Why an approved edit cannot be used (`F28-Q58`). A plain retry goes back to the agent.
+fn developer_edit_failure(diagnostic: String) -> UnitFailure {
+    UnitFailure {
+        class: FailureClass::StaleInput,
+        code: "developer_edit_stale".into(),
+        diagnostic,
+        repairable: false,
+        correction: None,
+        rejected_answer: false,
+        scope_ask: None,
+    }
+}
+
 fn receipt_status_label(status: comp::ReceiptStatus) -> &'static str {
     match status {
         comp::ReceiptStatus::Passed => "passed",
@@ -616,6 +629,15 @@ impl PersistenceService {
                 })?;
             preparation.source_redactions.insert(handle.clone(), view);
         }
+        // F28-Q58: the files the developer edited while the stage was paused.
+        let edits = self.developer_edits_for_job(&*self.connection()?, &job.id);
+        preparation.developer_edits = match edits {
+            Ok(edits) => edits,
+            Err(error) => {
+                let failure = developer_edit_failure(error.to_string());
+                return self.park_without_execution(job, parent_run_id, stage, &failure);
+            }
+        };
         // Checks the approved specification made mandatory for a criterion
         // are required regardless of the profile's own flag.
         let mut promoted_checks = recipes::promoted_check_refs(&inputs);
@@ -756,6 +778,29 @@ impl PersistenceService {
         // specification already settles the stage, the host synthesizes the
         // unit result, validates it like any child and spends no permit.
         self.apply_zero_call_units(&execution, &index, &inputs, &preparation)?;
+        // An approved edit never calls a model (F28-Q58): when what it was based on changed, the
+        // stage pauses instead of writing the rest again.
+        if !preparation.developer_edits.is_empty() {
+            let units = Self::load_units(&*self.connection()?, &execution.id)?;
+            let kept = units.iter().all(|unit| unit.state == UnitState::Validated) && {
+                let staged = self.staged_outputs(&execution, &index, &preparation)?;
+                preparation
+                    .developer_edits
+                    .keys()
+                    .all(|path| staged.iter().any(|(file, _)| file.canonical_key() == *path))
+            };
+            if !kept {
+                let mut diagnostic = "The project changed after the edit, so the edited files no longer match what the stage would deliver.".to_owned();
+                if let Ok(folder) =
+                    self.keep_unused_edit(&execution.id, &preparation.developer_edits)
+                {
+                    diagnostic.push_str(&format!(" Your version is kept in {}.", folder.display()));
+                }
+                let failure = developer_edit_failure(diagnostic);
+                self.park_execution(job, parent_run_id, &execution, None, &failure)?;
+                return Ok(());
+            }
+        }
         // Rounds of ready units (recipes §Grouping): the frozen plan caps how
         // many run at once; a round joins every unit it dispatched and its
         // outcomes are applied in ordinal order, never in arrival order.
@@ -1631,6 +1676,9 @@ impl PersistenceService {
                 ));
             }
             let staged = self.staged_outputs(execution, index, preparation)?;
+            // Only the developer reads this copy; the checks run on the materialized candidate.
+            let _ =
+                self.mirror_staged_outputs(&execution.id, &staged, &preparation.developer_edits);
             let candidate = match &baseline {
                 Some(baseline) => materialize_from_baseline(baseline, &staged, &build_dir),
                 None => materialize_candidate(root, &staged, &build_dir),
@@ -1760,8 +1808,23 @@ impl PersistenceService {
                 }
                 None => (0, 0),
             };
+            // The developer took the candidate over: no agent rewrites it on its own.
+            let edited = !preparation.developer_edits.is_empty();
+            let round_left = loop_used < loop_rounds;
             let can_repair = match &owner {
-                Some(_) if loop_rounds > 0 => loop_used < loop_rounds,
+                _ if edited => false,
+                Some(_) if round_left => true,
+                // "One more round" (`N218`): the Retry of an exhausted stage buys the owner one
+                // round from the extra pool.
+                Some(_)
+                    if loop_rounds > 0
+                        && !Self::retries_exhausted_rounds(
+                            &*self.connection()?,
+                            &execution.id,
+                        )? =>
+                {
+                    false
+                }
                 Some(unit) if !repaired.contains(&unit.id) => {
                     let db = self.connection()?;
                     let used = Self::unit_extra_used(
@@ -1796,7 +1859,7 @@ impl PersistenceService {
                         preparation,
                         &unit,
                         diagnostics,
-                        if loop_rounds > 0 {
+                        if round_left {
                             PoolPreference::LoopRound
                         } else {
                             PoolPreference::Extra
@@ -1849,7 +1912,9 @@ impl PersistenceService {
                 },
                 diagnostic: format!(
                     "{}Check `{}` {} ({classification}). {}",
-                    if loop_exhausted {
+                    if edited {
+                        "Still failing with your edit. ".to_owned()
+                    } else if loop_exhausted {
                         format!("Still failing after {loop_rounds} automatic return rounds. ")
                     } else {
                         String::new()
@@ -4796,6 +4861,23 @@ impl PersistenceService {
             if !findings.contains(&finding) {
                 findings.push(finding);
             }
+        }
+        if !preparation.developer_edits.is_empty() {
+            let edited = responses
+                .iter()
+                .flat_map(|(unit, _)| &unit.spec.owned_destination_refs)
+                .filter_map(|handle| preparation.table.entry(handle)?.relative_path())
+                .filter(|path| {
+                    preparation
+                        .developer_edits
+                        .contains_key(&path.canonical_key())
+                })
+                .map(|path| path.as_str().to_owned())
+                .collect::<std::collections::BTreeSet<_>>();
+            findings.push(format!(
+                "The developer edited {} before approving; the host checked that version.",
+                edited.into_iter().collect::<Vec<_>>().join(", ")
+            ));
         }
         let payload_rows = vec![payload_row];
         let aggregate = aggregate::build_aggregate(

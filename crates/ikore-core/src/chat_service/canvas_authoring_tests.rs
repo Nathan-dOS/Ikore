@@ -63,6 +63,13 @@ fn canvas_terminal_offer_is_explicit_closed_and_keeps_the_read_allowlist() {
             // Sky reads (1b-Q2, ST-R09): read-only, five queries per message.
             "sky_search",
             "sky_read_star",
+            // The read-only view over every project (Feature 28, 4E; N128, N139).
+            "list_runs",
+            "inspect_run",
+            "read_run_output",
+            "read_run_changes",
+            "read_agent_setup",
+            "read_app_state",
         ]
     );
     assert!(!is_companion_tool(CANVAS_OFFER_CONTROL));

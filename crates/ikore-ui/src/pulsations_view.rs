@@ -1,442 +1,77 @@
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, relative};
 use ikore_core::orchestration::BaseState;
 use ikore_core::orchestration::brownfield::BrownfieldCoverageMetrics;
-use ikore_core::persistence_service::{Pulsation, PulsationStage, PulsationStatus};
+use ikore_core::persistence_service::{Pulsation, PulsationStatus};
 
 use crate::app_model::AppModel;
-use crate::pulsations::{
-    PIPELINE_STAGES, PulsationDetailSection, STATUS_GROUPS, stage_label, status_group_id,
-    status_label,
-};
+use crate::appearance::geometry::Surface;
+use crate::appearance::profiles;
+use crate::pulsations::{stage_label, status_label};
+use crate::pulsations_v4::SheetTab;
 use crate::sizing::StyledExt;
 use crate::theme;
 
-/// Pulsations rendered per status group until the developer asks for the rest. A long-lived
-/// project accumulates hundreds of failed attempts; every card is laid out on every frame.
-const GROUP_RENDER_LIMIT: usize = 25;
-
-pub(crate) fn pulsations_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    let has_project = model.workspace.read(cx).project_id.is_some();
-    let queue = model
-        .pulsations
-        .read(cx)
-        .coordination
-        .as_ref()
-        .map(|s| s.queue.clone())
-        .unwrap_or_default();
-    // ADR-036 M3: the pulsations with a signed attestation.
-    let attested_ids = model
-        .pulsations
-        .read(cx)
-        .details
-        .iter()
-        .filter(|detail| detail.attested)
-        .map(|detail| detail.pulsation_id.clone())
-        .collect::<std::collections::HashSet<_>>();
-    let (
-        pulsations,
-        active_id,
-        active,
-        artifacts,
-        runtime_loading,
-        artifacts_loading,
-        awaiting_hitl,
-        running_jobs,
-        _notice,
-        _error,
-        brownfield_coverage,
-        section,
-        diff_expanded,
-    ) = {
-        let state = model.pulsations.read(cx);
-        (
-            state.pulsations.clone(),
-            state.active_id(),
-            state.active().cloned(),
-            state.artifacts.clone(),
-            state.runtime_loading,
-            state.artifacts_loading,
-            state.awaiting_hitl,
-            state.running_jobs,
-            state.notice.clone(),
-            state.error.clone(),
-            state.brownfield_coverage.clone(),
-            state.detail_section,
-            state.diff_expanded,
-        )
+/// One of the sections of the pulsation open in the `Pulsations` screen, under its drawing
+/// (`N190`). The history belongs to the screen itself.
+pub(crate) fn section_panel(
+    model: &AppModel,
+    tab: SheetTab,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let state = model.pulsations.read(cx);
+    let Some(active) = state.active().cloned() else {
+        return div().into_any_element();
     };
-    let hide_pulsation_list = section == PulsationDetailSection::Review && diff_expanded;
-
-    if !has_project {
-        return empty_panel(
-            "No active project",
-            "Open a workspace before creating or tracking pulsations.",
-        )
-        .into_any_element();
-    }
-
-    let list = div()
-        .size_full()
-        .min_w_0()
-        .overflow_hidden()
-        .min_h_0()
-        .p_3()
-        .rounded_lg()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(section_heading(
-            "PROJECT FLOW",
-            "Pulsations",
-            pulsations.len(),
-        ))
-        .child(crate::forge_view::button(
-            "compose-task-batch",
-            "Compose pulsation with tasks",
-            crate::forge::ForgeAction::OpenBacklog,
-            cx,
-        ))
-        .child(
+    let (artifacts, artifacts_loading, awaiting_hitl, running_jobs, busy) = (
+        state.artifacts.clone(),
+        state.artifacts_loading,
+        state.awaiting_hitl,
+        state.running_jobs,
+        state.runtime_loading,
+    );
+    let coverage = state.brownfield_coverage.clone();
+    let backend_override = state.backend_override.clone();
+    let backend_override_busy = state.backend_override_busy;
+    let review = tab == SheetTab::Review;
+    let content = match tab {
+        SheetTab::Review => crate::review_view::review_panel(model, cx),
+        SheetTab::Preparation => reading_column(preparation_panel(model, cx)),
+        SheetTab::Artifacts => {
+            reading_column(detail_artifacts(model, artifacts, artifacts_loading, cx))
+        }
+        SheetTab::Report | SheetTab::History => reading_column(
             div()
-                .id("pulsation-list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .when(pulsations.is_empty(), |list| {
-                    list.child(
-                        div()
-                            .p_3()
-                            .text_sm()
-                            .text_color(theme::text_muted())
-                            .child("Create this project's first pulsation."),
-                    )
-                })
-                .children(STATUS_GROUPS.into_iter().filter_map(|status| {
-                    let members: Vec<_> = pulsations
-                        .iter()
-                        .filter(|pulse| pulse.status == status)
-                        .cloned()
-                        .collect();
-                    // Keep Running anchored even while no job is running.
-                    if members.is_empty() && status != PulsationStatus::Running {
-                        return None;
-                    }
-                    let expanded = model.pulsations.read(cx).group_expanded(status);
-                    let selected = members
-                        .iter()
-                        .any(|pulse| Some(pulse.id.as_str()) == active_id.as_deref());
-                    let group_key = status_group_id(status);
-                    let show_all = model
-                        .pulsations
-                        .read(cx)
-                        .groups_showing_all
-                        .contains(group_key);
-                    let total = members.len();
-                    let visible: Vec<_> = members
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(position, pulse)| {
-                            show_all
-                                || *position < GROUP_RENDER_LIMIT
-                                || Some(pulse.id.as_str()) == active_id.as_deref()
-                        })
-                        .map(|(_, pulse)| pulse)
-                        .collect();
-                    let more = total - visible.len();
-                    let id = gpui::SharedString::from(format!(
-                        "pulsation-group-{}",
-                        status_group_id(status)
-                    ));
-                    let debug_id = id.clone();
-                    Some(
-                        div()
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id(id)
-                                    .debug_selector(move || debug_id.to_string())
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(if selected {
-                                        theme::accent()
-                                    } else {
-                                        theme::text_muted()
-                                    })
-                                    .hover(|style| style.bg(theme::surface_raised()))
-                                    .child(crate::widgets::icon(
-                                        if expanded {
-                                            crate::icons::Icon::ChevronDown
-                                        } else {
-                                            crate::icons::Icon::ChevronRight
-                                        },
-                                        px(12.0),
-                                        theme::text_subtle(),
-                                    ))
-                                    .child(pulsation_status_glyph(
-                                        format!("pulse-group:{status:?}"),
-                                        status,
-                                    ))
-                                    .on_click(cx.listener(move |model, _, _, cx| {
-                                        model
-                                            .pulsations
-                                            .update(cx, |state, _| state.toggle_group(status));
-                                        cx.notify();
-                                    }))
-                                    .child(format!(
-                                        "{} · {}{}",
-                                        status_label(status, None),
-                                        total,
-                                        if selected && !expanded {
-                                            " · selected"
-                                        } else {
-                                            ""
-                                        }
-                                    )),
-                            )
-                            .when(expanded, |group| {
-                                group.child(
-                                    div()
-                                        .pt_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .when(total == 0, |list| {
-                                            list.child(
-                                                div()
-                                                    .p_2()
-                                                    .text_sm()
-                                                    .text_color(theme::text_muted())
-                                                    .child("No running pulsations."),
-                                            )
-                                        })
-                                        .children(visible.into_iter().map(|pulse| {
-                                            let position =
-                                                queue.iter().find(|p| p.pulsation_id == pulse.id);
-                                            let label = position.map(|p| {
-                                                format!(
-                                                    "#{} · {}",
-                                                    p.sequence,
-                                                    blocking_label(p.blocking_reason.as_deref())
-                                                )
-                                            });
-                                            let attested = attested_ids.contains(&pulse.id);
-                                            pulsation_card(
-                                                pulse,
-                                                active_id.as_deref(),
-                                                label,
-                                                attested,
-                                                cx,
-                                            )
-                                        }))
-                                        .when(more > 0, |list| {
-                                            let id = gpui::SharedString::from(format!(
-                                                "pulsation-group-more-{group_key}"
-                                            ));
-                                            let selector = id.clone();
-                                            list.child(
-                                                div()
-                                                    .id(id)
-                                                    .debug_selector(move || selector.to_string())
-                                                    .px_2()
-                                                    .py_1()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .text_color(theme::text_muted())
-                                                    .hover(|style| {
-                                                        style
-                                                            .bg(theme::surface_raised())
-                                                            .text_color(theme::text())
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |model, _, _, cx| {
-                                                            model.pulsations.update(
-                                                                cx,
-                                                                |state, _| {
-                                                                    state
-                                                                        .groups_showing_all
-                                                                        .insert(group_key);
-                                                                },
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(format!("Show {more} older")),
-                                            )
-                                        }),
-                                )
-                            }),
-                    )
-                })),
-        )
-        .into_any_element();
-    let detail = div()
-        .id("pulsation-detail-scroll")
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .p_4()
-        .rounded_lg()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .when_some(active, |panel, active| {
-            let section = model.pulsations.read(cx).detail_section;
-            let review_pending = model.pulsations.read(cx).hitl.expected_checkpoint.is_some();
-            let preparation_pending = review_pending
-                || model.pulsations.read(cx).detail().is_some_and(|detail| {
-                    detail.questions.is_some() || detail.description_editable
-                });
-            let backend_override = model.pulsations.read(cx).backend_override.clone();
-            let backend_override_busy = model.pulsations.read(cx).backend_override_busy;
-            panel
-                .child(
-                    crate::widgets::segment_track(
-                        div()
-                            .id("pulsation-section-tabs")
-                            .debug_selector(|| "pulsation-section-tabs".into()),
-                    )
-                    .flex_shrink_0()
-                    .self_center()
-                    .flex_wrap()
-                    .children(
-                        [
-                            (
-                                PulsationDetailSection::Review,
-                                "pulsation-review",
-                                if review_pending {
-                                    "Review · pending"
-                                } else {
-                                    "Review"
-                                },
-                            ),
-                            (
-                                PulsationDetailSection::Overview,
-                                "pulsation-overview",
-                                "Overview",
-                            ),
-                            (
-                                PulsationDetailSection::Preparation,
-                                "pulsation-preparation",
-                                if preparation_pending {
-                                    "Preparation · pending"
-                                } else {
-                                    "Preparation"
-                                },
-                            ),
-                            (
-                                PulsationDetailSection::Artifacts,
-                                "pulsation-artifacts",
-                                "Artifacts",
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(target, id, label)| {
-                            crate::widgets::segment(
-                                div().id(id).debug_selector(move || id.into()),
-                                section == target,
-                            )
-                            .on_click(cx.listener(move |model, _, _, cx| {
-                                model
-                                    .pulsations
-                                    .update(cx, |state, _| state.detail_section = target);
-                                cx.notify();
-                            }))
-                            .child(label)
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .id("pulsation-section-scroll")
-                        .debug_selector(|| "pulsation-section-scroll".into())
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .when(section == PulsationDetailSection::Review, |panel| {
-                            panel.overflow_hidden()
-                        })
-                        .when(section != PulsationDetailSection::Review, |panel| {
-                            // A reading column: on a 2K/4K window the stage track and the token
-                            // cards stop stretching across the whole screen.
-                            panel.overflow_y_scroll().flex().flex_col().items_center()
-                        })
-                        .when(section != PulsationDetailSection::Review, |scroll| {
-                            scroll.child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(PULSATION_READING_MAX))
-                                    .flex_shrink_0()
-                                    .mb_4()
-                                    .child(pulsation_detail_header(
-                                        active.clone(),
-                                        runtime_loading,
-                                        backend_override,
-                                        backend_override_busy,
-                                        cx,
-                                    ))
-                                    .child(pipeline(active.stage, active.status)),
-                            )
-                        })
-                        .child(match section {
-                            PulsationDetailSection::Review => {
-                                crate::review_view::review_panel(model, cx)
-                            }
-                            PulsationDetailSection::Overview => reading_column(detail_overview(
-                                model,
-                                &active,
-                                running_jobs,
-                                awaiting_hitl,
-                                brownfield_coverage,
-                                cx,
-                            )),
-                            PulsationDetailSection::Preparation => {
-                                reading_column(preparation_panel(model, cx))
-                            }
-                            PulsationDetailSection::Artifacts => reading_column(detail_artifacts(
-                                model,
-                                artifacts,
-                                artifacts_loading,
-                                cx,
-                            )),
-                        }),
-                )
-        })
-        .when(active_id.is_none(), |panel| {
-            panel.child(empty_panel(
-                "No pulsations",
-                "Create the first pulsation to view the pipeline and artifacts.",
-            ))
-        })
-        .into_any_element();
+                .child(pulsation_detail_header(
+                    active.clone(),
+                    busy,
+                    backend_override,
+                    backend_override_busy,
+                    cx,
+                ))
+                .child(detail_overview(
+                    model,
+                    &active,
+                    running_jobs,
+                    awaiting_hitl,
+                    coverage,
+                    cx,
+                )),
+        ),
+    };
     div()
+        .id("pulsation-section-scroll")
+        .debug_selector(|| "pulsation-section-scroll".into())
         .flex_1()
-        .min_w_0()
         .min_h_0()
-        .p_4()
-        .overflow_hidden()
-        .child(if hide_pulsation_list {
-            detail
-        } else {
-            crate::split_pane::split_pane(
-                "pulsations-columns",
-                &model.pulsations_split,
-                list,
-                detail,
-                cx,
-            )
+        .min_w_0()
+        .px_4()
+        .py_2()
+        .when(review, |panel| panel.overflow_hidden())
+        .when(!review, |panel| {
+            // A reading column: on a 2K/4K window the cards stop stretching across the screen.
+            panel.overflow_y_scroll().flex().flex_col().items_center()
         })
+        .child(content)
         .into_any_element()
 }
 
@@ -532,18 +167,16 @@ fn detail_artifacts(
                         .mt_2()
                         .p_3()
                         .rounded_md()
+                        .row_corners()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .bg(theme::surface_raised())
                         .cursor_pointer()
                         .on_click(cx.listener(move |model, _, _, cx| {
                             model.preview_artifact(pulse.clone(), artifact_id.clone(), cx)
                         }))
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(artifact.name),
-                        )
+                        .child(div().font_weight(theme::strong()).child(artifact.name))
                         .child(
                             div()
                                 .text_xs()
@@ -558,101 +191,6 @@ fn detail_artifacts(
                         )
                 })),
         )
-        .into_any_element()
-}
-
-fn pulsation_card(
-    pulsation: Pulsation,
-    active_id: Option<&str>,
-    queue_label: Option<String>,
-    attested: bool,
-    cx: &mut Context<AppModel>,
-) -> AnyElement {
-    let selected = active_id == Some(pulsation.id.as_str());
-    let id = pulsation.id.clone();
-    let title_selector = format!("pulsation-title:{id}");
-    div()
-        .id(gpui::SharedString::from(format!("pulsation:{id}")))
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(if selected {
-            theme::accent()
-        } else {
-            theme::surface_raised()
-        })
-        .bg(if selected {
-            theme::accent_soft()
-        } else {
-            theme::surface_raised()
-        })
-        .cursor_pointer()
-        .when(!selected, |card| {
-            card.hover(|style| {
-                style
-                    .bg(theme::surface_hover())
-                    .border_color(theme::surface_hover())
-            })
-        })
-        .on_click(cx.listener(move |model, _, _, cx| {
-            model.select_pulsation(id.clone(), cx);
-        }))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .debug_selector(move || title_selector.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(crate::fading_title::FadingTitle::new(
-                            pulsation.feature_name,
-                            if selected {
-                                theme::accent_soft()
-                            } else {
-                                theme::surface_raised()
-                            },
-                        )),
-                )
-                .child(pulsation_status_glyph(
-                    format!("pulse-card:{}", pulsation.id),
-                    pulsation.status,
-                )),
-        )
-        .child(
-            div()
-                .mt_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(theme::text_muted())
-                        .child(format!(
-                            "{} · {}",
-                            stage_label(pulsation.stage),
-                            status_label(pulsation.status, pulsation.terminal_reason.as_deref())
-                        )),
-                )
-                .when(attested, |line| {
-                    line.child(crate::attestation_view::attested_badge())
-                }),
-        )
-        .when_some(queue_label, |card, label| {
-            card.child(
-                div()
-                    .mt_1()
-                    .text_xs()
-                    .text_color(theme::text_subtle())
-                    .child(label),
-            )
-        })
         .into_any_element()
 }
 
@@ -727,7 +265,7 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         let mut desc_card = prep_card("REQUEST REVIEW");
         if description_pending {
             desc_card = desc_card.child(
-                div().text_sm().text_color(theme::warning()).child(
+                div().text_sm().text_color(theme::words(theme::warning())).child(
                     "Awaiting your review: edit the request or confirm to proceed. This does not approve the specification.",
                 ),
             );
@@ -834,29 +372,47 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 m.apply_hitl_decision(HitlDecision::RequestRevision, cx);
             },
         ))
-        .child(
+        .child({
+            let v4 = profiles::active().is_v4();
             div()
                 .id("artifact-reject")
                 .debug_selector(|| "artifact-reject".into())
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .tab_index(0)
-                .bg(if confirm_stage_reject {
+                .bg(if review_busy && !v4 {
+                    theme::surface_raised()
+                } else if confirm_stage_reject {
                     theme::danger()
                 } else {
                     theme::danger_soft()
                 })
-                .text_color(if confirm_stage_reject {
-                    theme::canvas()
+                .text_color(if review_busy && !v4 {
+                    theme::text_subtle()
+                } else if confirm_stage_reject {
+                    if v4 {
+                        theme::canvas()
+                    } else {
+                        theme::on_accent()
+                    }
                 } else {
-                    theme::danger()
+                    theme::words(theme::danger())
                 })
                 .text_sm()
-                .opacity(if !review_busy { 1.0 } else { 0.5 })
+                .when(review_busy && v4, |button| button.opacity(0.5))
                 .when(!review_busy, |button| {
                     button
                         .cursor_pointer()
-                        .hover(|style| style.opacity(theme::HOVER_OPACITY))
+                        .hover(move |style| {
+                            if v4 {
+                                style.opacity(theme::HOVER_OPACITY)
+                            } else if confirm_stage_reject {
+                                style.bg(theme::danger())
+                            } else {
+                                style.bg(theme::surface_hover())
+                            }
+                        })
                         .on_click(cx.listener(move |m, _, _, cx| {
                             if confirm_stage_reject {
                                 m.apply_hitl_decision(HitlDecision::Reject, cx);
@@ -869,8 +425,8 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                     "Confirm stage rejection"
                 } else {
                     "Reject stage"
-                }),
-        );
+                })
+        });
         panel = panel.child(artifact_card);
     }
 
@@ -896,7 +452,7 @@ fn preparation_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
     )
     .child(
         div()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .font_weight(theme::strong())
             .child(format!("State: {learning_label}")),
     );
 
@@ -982,8 +538,10 @@ fn prep_card_frame() -> gpui::Div {
     div()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -992,7 +550,7 @@ fn prep_card_frame() -> gpui::Div {
 
 fn prep_card_title(title: &'static str) -> gpui::Div {
     div()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::accent())
         .child(title)
 }
@@ -1032,8 +590,10 @@ fn artifact_preview_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .mt_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -1043,7 +603,7 @@ fn artifact_preview_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
             page + 1,
             pages
         ))
-        .when(sanitized, |panel| panel.child(div().text_xs().text_color(theme::warning())
+        .when(sanitized, |panel| panel.child(div().text_xs().text_color(theme::words(theme::warning()))
             .child("Protected regions are masked in this preview and its copy. Original artifact bytes are preserved locally.")))
         .child(div().id("artifact-preview-scroll").text_sm().child(text))
         .child(preparation_button(
@@ -1086,16 +646,6 @@ fn artifact_preview_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .into_any_element()
 }
 
-fn blocking_label(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("waiting_for_base") => "Waiting for previous base",
-        Some("waiting_for_user") => "Awaiting your action",
-        Some("needs_review" | "legacy_owner_selection") => "Reconciliation required",
-        Some("publishing") => "Checking publications",
-        _ => "Persisted queue",
-    }
-}
-
 fn brownfield_progress_panel(coverage: BrownfieldCoverageMetrics) -> impl IntoElement {
     let basis_points = coverage
         .extraction_progress_basis_points
@@ -1113,8 +663,10 @@ fn brownfield_progress_panel(coverage: BrownfieldCoverageMetrics) -> impl IntoEl
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::surface_raised())
         .child(
             div()
@@ -1127,11 +679,7 @@ fn brownfield_progress_panel(coverage: BrownfieldCoverageMetrics) -> impl IntoEl
                         .text_color(theme::text_muted())
                         .child("BROWNFIELD MAPPING"),
                 )
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(percentage),
-                ),
+                .child(div().font_weight(theme::strong()).child(percentage)),
         )
         .child(
             div()
@@ -1228,7 +776,7 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
         .iter()
         .filter_map(|id| state.pulsations.iter().find(|p| &p.id == id).cloned())
         .collect();
-    div().mb_3().p_3().rounded_md().border_1().border_color(if blocked {theme::warning()} else {theme::border()})
+    div().mb_3().p_3().rounded_md().card_corners().border_1().border_color(if blocked {theme::warning()} else {theme::border()}).frame()
         .child(div().text_sm().child(format!("Base #{} · {} · owner: {}",snapshot.pipeline.base_epoch,
             match snapshot.pipeline.base_state {BaseState::Ready=>"consistent",BaseState::Publishing=>"publishing in progress",BaseState::NeedsReview=>"review required"},
             snapshot.pipeline.active_pulsation_id.as_deref().unwrap_or("idle"))))
@@ -1238,19 +786,19 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             if protection.categories.is_empty() { String::new() } else { format!(" · {}", protection.categories.join(", ")) }
         )))
         .when(blocked, |panel| panel
-            .child(div().mt_2().text_color(theme::warning()).child(snapshot.pipeline.blocking_reason.unwrap_or_default()))
+            .child(div().mt_2().text_color(theme::words(theme::warning())).child(snapshot.pipeline.blocking_reason.unwrap_or_default()))
             .child(div().mt_2().text_sm().child("Inspect files in your external editor; the app editor opens .md/.txt. Adopting the current base does not undo changes or declare success. Choose which work to resume; others will remain preserved and blocked."))
             .children(candidates.into_iter().map(|p| {
                 let id=p.id.clone();
-                div().id(gpui::SharedString::from(format!("resume:{}",p.id))).mt_2().p_2().rounded_md()
+                div().id(gpui::SharedString::from(format!("resume:{}",p.id))).mt_2().p_2().rounded_md().row_corners()
                     .bg(if active.as_deref()==Some(p.id.as_str()) {theme::accent_soft()} else {theme::surface_raised()})
-                    .cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.select_pulsation(id.clone(),cx)))
+                    .cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.choose_run_to_resume(id.clone(),cx)))
                     .child(format!("Resume: {} · {}",p.feature_name,stage_label(p.stage)))
             }))
             .children(snapshot.publications.into_iter().map(|p| {
                 let path=p.relative_path.clone();
                 let openable=path.to_ascii_lowercase().ends_with(".md") || path.to_ascii_lowercase().ends_with(".txt");
-                div().id(gpui::SharedString::from(format!("review:{}",p.artifact_id))).mt_2().p_2().bg(theme::surface_raised())
+                div().id(gpui::SharedString::from(format!("review:{}",p.artifact_id))).mt_2().p_2().row_corners().bg(theme::surface_raised())
                     .when(openable,|row|row.cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.open_workspace_file(path.clone(),cx))))
                     .child(div().text_sm().child(format!("{} · {}",p.relative_path,p.state)))
                     .child(div().text_xs().child(format!("Desired hash: {}",p.desired_sha256.unwrap_or_else(||"unavailable".into()))))
@@ -1260,9 +808,9 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             }))
             .child(crate::sizing::text_area(input).mt_2())
             .child(div().mt_2().flex().gap_2()
-                .child(div().id("refresh-base-review").p_2().cursor_pointer().bg(theme::surface_raised())
+                .child(div().id("refresh-base-review").p_2().rounded_md().control_corners().cursor_pointer().bg(theme::surface_raised())
                     .on_click(cx.listener(|m,_,_,cx|m.refresh_pulsations(cx))).child("Refresh review"))
-                .child(div().id("confirm-base-review").p_2().bg(if can_confirm {theme::accent_soft()} else {theme::surface_raised()})
+                .child(div().id("confirm-base-review").p_2().rounded_md().control_corners().bg(if can_confirm {theme::accent_soft()} else {theme::surface_raised()})
                     .when(can_confirm,|b|b.cursor_pointer().on_click(cx.listener(|m,_,_,cx|m.reconcile_project_base(cx))))
                     .child("Reviewed: adopt current base"))))
         .into_any_element()
@@ -1290,8 +838,8 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             "Nothing left on disk from this pulsation.".to_string()
         }
         Some(plan) => format!(
-            "This pulsation published {} file(s): {} can be removed, {} kept.",
-            plan.entries.len(),
+            "This pulsation published {}: {} can be removed, {} kept.",
+            crate::widgets::plural(plan.entries.len(), "file", "files"),
             removable,
             kept
         ),
@@ -1302,7 +850,10 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     } else if armed {
         "Confirm removal".to_string()
     } else {
-        format!("Remove {removable} file(s)")
+        format!(
+            "Remove {}",
+            crate::widgets::plural(removable, "file", "files")
+        )
     };
     div()
         .id("pulsation-cleanup")
@@ -1310,8 +861,10 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -1322,7 +875,7 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .gap_2()
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Leftover files"),
                 )
                 .child(crate::widgets::info_tip(
@@ -1348,21 +901,26 @@ fn cleanup_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .px_2()
                     .py_1()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::surface_raised())
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_x_2()
                     .child(div().text_sm().child(entry.relative_path))
-                    .child(div().text_xs().text_color(color).child(label))
+                    .child(div().text_xs().text_color(theme::words(color)).child(label))
                     .when_some(entry.detail, |row, detail| {
                         row.child(div().text_xs().text_color(theme::text_muted()).child(detail))
                     })
             }))
             .when(!plan.candidate_dirs.is_empty(), |card| {
                 card.child(div().text_xs().text_color(theme::text_muted()).child(format!(
-                    "+ {} disposable staging dir(s) in app data",
-                    plan.candidate_dirs.len()
+                    "+ {} in app data",
+                    crate::widgets::plural(
+                        plan.candidate_dirs.len(),
+                        "disposable staging folder",
+                        "disposable staging folders"
+                    )
                 )))
             })
         })
@@ -1435,8 +993,10 @@ fn report_panel(model: &AppModel, active: &Pulsation, cx: &mut Context<AppModel>
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -1452,7 +1012,7 @@ fn report_panel(model: &AppModel, active: &Pulsation, cx: &mut Context<AppModel>
                 ))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Pulsation report"),
                 )
                 .child(crate::widgets::info_tip(
@@ -1582,21 +1142,21 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         UsageCompleteness::Unavailable => "unavailable",
     };
     let budget = snapshot.remaining_budget.clone();
-    div().mb_3().p_3().rounded_md().border_1().border_color(theme::border())
+    div().mb_3().p_3().rounded_md().card_corners().border_1().border_color(theme::border()).frame()
         .debug_selector(|| "composition-panel".into())
         .child(div().text_sm().child(format!(
             "Composed stage (v4) · {} · {status} · generation {} · execution v{}",
             snapshot.stage.as_str(), snapshot.parent_generation, snapshot.execution_version
         )))
         .when_some(snapshot.blocked_reason.clone(), |panel, reason| panel
-            .child(div().mt_1().text_xs().text_color(theme::warning()).child(reason)))
+            .child(div().mt_1().text_xs().text_color(theme::words(theme::warning())).child(reason)))
         .child(div().mt_2().text_xs().text_color(theme::text_muted()).child(format!(
             "Usage ({completeness}): input {} · output {} · reasoning {} · cached {} — from the ledger, never an estimate.",
             tokens(snapshot.usage.input_tokens), tokens(snapshot.usage.output_tokens),
             tokens(snapshot.usage.reasoning_tokens), tokens(snapshot.usage.cached_input_tokens)
         )))
         .child(div().mt_1().text_xs().text_color(theme::text_muted()).child(format!(
-            "Remaining budget: {} initial / {} extra invocation(s) · {} / {} output tokens · {} / {} prompt characters.",
+            "Remaining budget: {} initial / {} extra invocations · {} / {} output tokens · {} / {} prompt characters.",
             budget.initial_invocations, budget.extra_invocations,
             budget.initial_output_tokens, budget.extra_output_tokens,
             budget.initial_prompt_characters, budget.extra_prompt_characters
@@ -1619,7 +1179,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 ""
             };
             let selector = format!("composition-unit-{}", unit.logical_unit_key.as_str());
-            div().mt_1().p_2().rounded_md().bg(theme::surface_raised())
+            div().mt_1().p_2().rounded_md().row_corners().bg(theme::surface_raised())
                 .debug_selector(move || selector.clone())
                 .child(div().text_sm().child(format!(
                     "`{}` · {} · gen {} · {unit_state}{origin}",
@@ -1661,7 +1221,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                     CheckStatus::Pending => ("pending", theme::text_muted()),
                     CheckStatus::Running => ("running", theme::text_muted()),
                 };
-                div().mt_1().text_xs().text_color(color).child(format!(
+                div().mt_1().text_xs().text_color(theme::words(color)).child(format!(
                     "`{}` · {} · {label}{}",
                     check.check_ref.as_str(),
                     if check.required { "required" } else { "optional" },
@@ -1704,9 +1264,9 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 ValidationPhase::Execution => "execution",
             };
             let count = |value: Option<u64>| value.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
-            div().mt_2().p_2().rounded_md().bg(theme::surface_raised())
+            div().mt_2().p_2().rounded_md().row_corners().bg(theme::surface_raised())
                 .flex().flex_col().gap_1()
-                .child(div().text_xs().text_color(if details.qualifies() { theme::success() } else { theme::warning() })
+                .child(div().text_xs().text_color(theme::words(if details.qualifies() { theme::success() } else { theme::warning() }))
                     .child(format!("Cargo evidence · receipt {} · {phase} · result {result} · interpretation {interpretation}",
                         details.receipt_id.as_str().chars().take(8).collect::<String>())))
                 .child(div().text_xs().text_color(theme::text_muted()).child(format!(
@@ -1716,7 +1276,7 @@ fn composition_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 )))
                 .children(details.tool_versions.iter().map(|tool| div().text_xs().text_color(theme::text_muted())
                     .child(format!("{}: {}", tool.tool, tool.version.as_deref().unwrap_or("version unavailable")))))
-                .children(details.limitations.iter().cloned().map(|limitation| div().text_xs().text_color(theme::warning()).child(limitation)))
+                .children(details.limitations.iter().cloned().map(|limitation| div().text_xs().text_color(theme::words(theme::warning())).child(limitation)))
         }))
         .into_any_element()
 }
@@ -1877,6 +1437,7 @@ fn pulsation_detail_header(
                     .gap_2()
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::warning_soft())
                     .debug_selector(|| "pulsation-backend-override".into())
                     .child(
@@ -1885,10 +1446,15 @@ fn pulsation_detail_header(
                             .flex_col()
                             .gap_1()
                             .min_w_0()
-                            .child(div().text_sm().text_color(theme::warning()).child(format!(
-                                "Running on {} (automatic failover)",
-                                backend_override.backend.label()
-                            )))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::words(theme::warning()))
+                                    .child(format!(
+                                        "Running on {} (automatic failover)",
+                                        backend_override.backend.label()
+                                    )),
+                            )
                             .when_some(backend_override.reason.clone(), |col, reason| {
                                 col.child(
                                     div()
@@ -1921,112 +1487,6 @@ fn pulsation_detail_header(
         })
 }
 
-/// The detail header's six-stage stepper. Colour follows the one shared rule: finished stages
-/// (and the last stage of a Done pulsation) are green, the current stage is blue while it runs,
-/// amber at a checkpoint and red when the pulsation failed.
-fn pipeline(current_stage: PulsationStage, status: PulsationStatus) -> impl IntoElement {
-    let current = PIPELINE_STAGES
-        .iter()
-        .position(|stage| *stage == current_stage)
-        .unwrap_or_default();
-    let (current_fill, current_ink) = match status {
-        PulsationStatus::Failed => (theme::danger_soft(), theme::danger()),
-        PulsationStatus::Checkpoint => (theme::warning_soft(), theme::warning()),
-        PulsationStatus::Done => (theme::success_soft(), theme::success()),
-        _ => (theme::running_soft(), theme::running()),
-    };
-    div()
-        .mt_5()
-        .flex()
-        .items_start()
-        .children(
-            PIPELINE_STAGES
-                .into_iter()
-                .enumerate()
-                .map(move |(index, stage)| {
-                    let complete =
-                        index < current || (status == PulsationStatus::Done && index == current);
-                    let active = index == current && !complete;
-                    let (fill, ink) = if complete {
-                        (theme::success_soft(), theme::success())
-                    } else if active {
-                        (current_fill, current_ink)
-                    } else {
-                        (theme::surface_raised(), theme::text_subtle())
-                    };
-                    // Half-connectors on each side of the circle, green once the stage behind
-                    // them is finished.
-                    let connector = |visible: bool, done: bool| {
-                        div().flex_1().h_px().when(visible, |line| {
-                            line.bg(if done {
-                                theme::success()
-                            } else {
-                                theme::border_strong()
-                            })
-                        })
-                    };
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .child(connector(index > 0, index <= current))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .size_7()
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .border_1()
-                                        .border_color(if active { ink } else { fill })
-                                        .bg(fill)
-                                        .text_color(ink)
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .when(complete, |circle| {
-                                            circle.child(crate::widgets::icon(
-                                                crate::icons::Icon::Check,
-                                                px(14.0),
-                                                ink,
-                                            ))
-                                        })
-                                        .when(!complete, |circle| {
-                                            circle.child((index + 1).to_string())
-                                        }),
-                                )
-                                .child(connector(
-                                    index + 1 < PIPELINE_STAGES.len(),
-                                    index < current,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if active {
-                                    theme::text()
-                                } else if complete {
-                                    theme::text_muted()
-                                } else {
-                                    theme::text_subtle()
-                                })
-                                .when(active, |label| {
-                                    label.font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
-                                .child(crate::pipeline_status::step_label(stage)),
-                        )
-                }),
-        )
-}
-
 fn pulsation_status_glyph(
     id: impl Into<gpui::SharedString>,
     status: PulsationStatus,
@@ -2051,7 +1511,7 @@ fn status_pill(status: PulsationStatus, terminal_reason: Option<&str>) -> impl I
         .bg(status_soft_color(status))
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(pulsation_status_glyph("pulse-pill", status))
         .child(status_label(status, terminal_reason))
 }
@@ -2088,19 +1548,17 @@ fn fact(label: &'static str, value: impl Into<String>) -> impl IntoElement {
         .mt_2()
         .p_3()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface_raised())
         .child(div().text_xs().text_color(theme::text_muted()).child(label))
         .child(div().mt_1().child(value.into()))
-}
-
-fn empty_panel(title: &'static str, description: &'static str) -> impl IntoElement {
-    crate::widgets::empty_panel(crate::icons::Icon::Activity, title, description)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Entity, Pixels, Render, TestAppContext, Window};
+    use ikore_core::persistence_service::PulsationStage;
 
     struct HeaderHarness {
         model: Entity<AppModel>,

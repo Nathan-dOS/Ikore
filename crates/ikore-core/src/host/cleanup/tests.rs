@@ -128,6 +128,120 @@ fn history_is_never_automatic() {
     assert_eq!((offer.older_than_days, offer.eligible), (90, 1));
 }
 #[test]
+fn old_history_goes_only_when_nothing_else_needs_it() {
+    let f = fixture();
+    let db = f.s.connection().unwrap();
+    let pulsation = |id: &str, status: &str, at: &str| {
+        db.execute(
+            "INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,pipeline_version,input_revision,state_version) VALUES(?1,?2,'Fixture','SPECIFICATION',?3,?4,?4,4,1,1)",
+            rusqlite::params![id, f.p, status, at],
+        )
+        .unwrap();
+    };
+    pulsation("old-done", "done", "2020-01-01");
+    pulsation("old-active", "done", "2020-01-01");
+    pulsation("recent", "done", "2999-01-01");
+    pulsation("old-running", "running", "2020-01-01");
+    db.execute(
+        "INSERT OR REPLACE INTO project_pipeline_state(project_id,active_pulsation_id) VALUES(?1,'old-active')",
+        [&f.p],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO pulsation_description_revisions(pulsation_id,input_revision,description,review_state,created_at) VALUES('old-done',1,'Fixture','confirmed','2020-01-01')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO execution_timeline_events(execution_id,run_id,project_id,agent_id,agent_label_at_event,sequence,event_kind,occurred_at,summary,payload_json) VALUES('old-done','r',?1,'a','Ferro',1,'completed','2020-01-01','done','{}')",
+        [&f.p],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(f.s.history_offer().unwrap().eligible, 1);
+    assert_eq!(f.s.delete_old_history().unwrap(), 1);
+    let db = f.s.connection().unwrap();
+    let left = db
+        .prepare("SELECT id FROM pulsations ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(left, ["old-active", "old-running", "recent"]);
+    let events: i64 = db
+        .query_row("SELECT count(*) FROM execution_timeline_events", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(events, 0);
+    drop(db);
+    assert_eq!(f.s.history_offer().unwrap().eligible, 0);
+    assert_eq!(f.s.delete_old_history().unwrap(), 0);
+}
+#[test]
+fn old_history_keeps_what_the_forge_uses_and_takes_composed_pulsations() {
+    let f = fixture();
+    {
+        let db = f.s.connection().unwrap();
+        // Only the references under test are real; the rest of each row is beside the point.
+        db.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        for id in ["forge-run", "plain-run"] {
+            db.execute(
+                "INSERT INTO pipeline_executions(id,project_id,pipeline_id,storage,relative_path,
+                   content_sha256,definition_json,trigger_kind,origin,status,created_at,updated_at,
+                   finished_at)
+                 VALUES(?1,?2,'p','app','p.yaml','sha','{}','manual','developer','completed',
+                   '2020-01-01','2020-01-01','2020-01-01')",
+                rusqlite::params![id, f.p],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO forge_creations(id,project_id,feature_id,execution_id,seed_kind,seed_text,
+               frozen_json,models_json,budget_tokens,budget_ms,step,created_at,updated_at)
+             VALUES('creation',?1,'feature','forge-run','text','x','{}','{}',1,1,'ready',
+               '2020-01-01','2020-01-01')",
+            [&f.p],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,
+               pipeline_version,input_revision,state_version)
+             VALUES('composed',?1,'Fixture','SPECIFICATION','done','2020-01-01','2020-01-01',4,1,1)",
+            [&f.p],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stage_executions(id,pulsation_id,job_id,parent_generation,
+               parent_input_revision,parent_state_version,stage,budget_account_id,recipe_version,
+               policy_snapshot_id,plan_json,plan_sha256,status,created_at,updated_at)
+             VALUES('stage','composed','job',1,1,1,'Code','budget',1,'policy','{}','sha',
+               'accepted','2020-01-01','2020-01-01')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stage_acceptances(job_id,generation,agent_run_id,fence_json,outcome_json,
+               handoff_json,accepted_at,stage_execution_id)
+             VALUES('job',1,'agent-run','{}','{}','{}','2020-01-01','stage')",
+            [],
+        )
+        .unwrap();
+        db.pragma_update(None, "foreign_keys", "ON").unwrap();
+    }
+    assert_eq!(f.s.delete_old_history().unwrap(), 2);
+    let db = f.s.connection().unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM pipeline_executions WHERE id = 'forge-run'"),
+        1
+    );
+    assert_eq!(count("SELECT count(*) FROM pipeline_executions"), 1);
+    assert_eq!(count("SELECT count(*) FROM pulsations"), 0);
+    assert_eq!(count("SELECT count(*) FROM stage_acceptances"), 0);
+}
+#[test]
 fn project_cleanup_recipe() {
     let f = fixture();
     let recipe = f.recipe();

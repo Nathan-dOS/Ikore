@@ -6,7 +6,7 @@ use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px
 use crate::app_model::AppModel;
 use crate::settings::SettingsPage;
 use crate::settings_ui::{
-    PageContent, keycaps, note, readout, row, row_with, section, stacked_row, switch,
+    PageContent, key_line, keycaps, note, readout, row, row_with, section, stacked_row, switch,
 };
 use crate::settings_view::action_with;
 use crate::theme;
@@ -50,6 +50,10 @@ pub(crate) fn page_content(
         SettingsPage::Embeddings => crate::settings_view::embeddings_page(model, hl, cx),
         SettingsPage::Voice => crate::voice_ui::voice_page(model, hl, cx),
         SettingsPage::Mcp => crate::mcp_settings::mcp_page(model, hl, cx),
+        SettingsPage::Companion => crate::settings_host::companion_page(model, hl, cx),
+        SettingsPage::Permissions => crate::settings_host::permissions_page(model, hl, cx),
+        SettingsPage::Runtime => crate::settings_host::runtime_page(model, hl, cx),
+        SettingsPage::Machine => crate::settings_host::machine_page(model, hl, cx),
         SettingsPage::Preparation => crate::settings_view::preparation_page(model, hl, cx),
         SettingsPage::Composition => crate::composition_ui::composition_page(model, hl, cx),
         SettingsPage::Git => crate::git_settings_ui::git_page(model, hl, cx),
@@ -65,12 +69,62 @@ pub(crate) fn page_content(
 
 fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) -> PageContent {
     let rail_visible = !model.context_rail_collapsed(cx);
-    let reduced_motion = model.settings_modal.reduced_motion();
+    let reduced_motion = model.app_reduced_motion || crate::motion::os_reduced_motion();
+    let current_theme = theme::mode();
     // The dock's switch says whether it shows on the views that have it.
     let dock_shown = model.agent_dock.mode != Some(crate::agent_dock::DockMode::Hidden);
     let dock_follows = model.agent_dock.follow.enabled;
+    let offered = crate::settings_appearance::offered(cx);
+    let appearance = if offered {
+        crate::settings_appearance::section(model, hl, cx)
+    } else {
+        section(
+            "Appearance",
+            None,
+            vec![row(
+                "theme-mode",
+                hl,
+                crate::widgets::segment_track(div())
+                    .child(
+                        crate::settings_modal::ringed(
+                            div()
+                                .id("settings-theme-dark")
+                                .debug_selector(|| "settings-theme-dark".into()),
+                            current_theme == theme::ThemeMode::Dark,
+                        )
+                        .on_click(cx.listener(|model, _, window, cx| {
+                            model.dispatch_ui_command(
+                                crate::shell_commands::UiCommand::SetTheme(theme::ThemeMode::Dark),
+                                "settings-appearance",
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child("Dark"),
+                    )
+                    .child(
+                        crate::settings_modal::ringed(
+                            div()
+                                .id("settings-theme-light")
+                                .debug_selector(|| "settings-theme-light".into()),
+                            current_theme == theme::ThemeMode::Light,
+                        )
+                        .on_click(cx.listener(|model, _, window, cx| {
+                            model.dispatch_ui_command(
+                                crate::shell_commands::UiCommand::SetTheme(theme::ThemeMode::Light),
+                                "settings-appearance",
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child("Light"),
+                    ),
+            )],
+        )
+    };
     PageContent::new(SettingsPage::General.label())
         .description(SettingsPage::General.description())
+        .section("Appearance", appearance)
         .section(
             "Workflow",
             section(
@@ -125,7 +179,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(keycaps("ctrl-j"))
+                            .child(keycaps("ctrl-`"))
                             .child(switch(
                                 "settings-agent-console",
                                 dock_shown,
@@ -166,10 +220,133 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                 vec![row(
                     "reduced-motion",
                     hl,
-                    readout(if reduced_motion { "On" } else { "Off" }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        // The switch says what the app does; Windows may ask for it by itself.
+                        .when(reduced_motion && !model.app_reduced_motion, |control| {
+                            control.child(readout("on in Windows"))
+                        })
+                        .child(switch(
+                            "settings-reduced-motion",
+                            model.app_reduced_motion,
+                            true,
+                            cx,
+                            |model, cx| {
+                                model.dispatch_ui_command_no_window(
+                                    crate::shell_commands::UiCommand::SetReducedMotion(
+                                        !model.app_reduced_motion,
+                                    ),
+                                    "settings-accessibility",
+                                    cx,
+                                );
+                            },
+                        )),
                 )],
             ),
         )
+        .section("Sounds", sounds_section(model, hl, cx))
+        .footer(offered.then(|| crate::settings_appearance::footer(model, cx)))
+}
+
+/// The three sounds of the app (`N116`): one switch for all, the volume, and each by itself.
+fn sounds_section(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) -> AnyElement {
+    use ikore_core::app_sounds::{AppSound, SoundVolume};
+    let sounds = model.needs_you.sounds;
+    let volume = crate::widgets::segment_track(div()).children(SoundVolume::ALL.map(|level| {
+        let id = match level {
+            SoundVolume::Low => "settings-sounds-low",
+            SoundVolume::Medium => "settings-sounds-medium",
+            SoundVolume::High => "settings-sounds-high",
+        };
+        crate::settings_modal::ringed(
+            div().id(id).debug_selector(move || id.into()),
+            sounds.volume == level,
+        )
+        .on_click(cx.listener(move |model, _, _, cx| {
+            let mut sounds = model.needs_you.sounds;
+            sounds.volume = level;
+            model.set_sound_settings(sounds, cx);
+            // The volume is heard as it is chosen.
+            model.play_app_sound(AppSound::Checkpoint);
+        }))
+        .child(level.label())
+    }));
+    let each = AppSound::ALL.map(|sound| {
+        let (id, listen, title, info) = match sound {
+            AppSound::Checkpoint => (
+                "settings-sound-checkpoint",
+                "settings-sound-checkpoint-listen",
+                "Something needs you",
+                "A checkpoint, a question or a failure appeared in any project.",
+            ),
+            AppSound::Finished => (
+                "settings-sound-finished",
+                "settings-sound-finished-listen",
+                "A run finished",
+                "The last agent of a pipeline delivered.",
+            ),
+            AppSound::Handoff => (
+                "settings-sound-handoff",
+                "settings-sound-handoff-listen",
+                "A pipeline passed something on",
+                "One pipeline started another, or answered it.",
+            ),
+        };
+        row_with(
+            id,
+            title.into(),
+            Some(info.into()),
+            None,
+            false,
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(crate::widgets::small_icon_button(
+                    listen,
+                    crate::icons::Icon::Play,
+                    "Listen",
+                    true,
+                    cx,
+                    move |model, _, _| model.play_app_sound(sound),
+                ))
+                .child(switch(
+                    id,
+                    sounds.plays(sound),
+                    sounds.enabled,
+                    cx,
+                    move |model, cx| {
+                        let mut sounds = model.needs_you.sounds;
+                        sounds.set(sound, !sounds.plays(sound));
+                        model.set_sound_settings(sounds, cx);
+                    },
+                )),
+        )
+    });
+    let mut rows = vec![row(
+        "sounds",
+        hl,
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .when(sounds.enabled, |control| control.child(volume))
+            .child(switch(
+                "settings-sounds",
+                sounds.enabled,
+                true,
+                cx,
+                |model, cx| {
+                    let mut sounds = model.needs_you.sounds;
+                    sounds.enabled = !sounds.enabled;
+                    model.set_sound_settings(sounds, cx);
+                },
+            )),
+    )];
+    rows.extend(each);
+    section("Sounds", None, rows)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -231,6 +408,9 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         .map(|(view, keys)| shortcut(NAV, keys, &format!("Go to {}", view.short_label()), true))
         .collect();
     catalog.extend([
+        shortcut(NAV, "ctrl-k", "Open the command palette", true),
+        shortcut(NAV, "ctrl-j", "Jump to the next item that needs you", true),
+        shortcut(NAV, "ctrl-`", "Show or hide the agent console", true),
         shortcut(NAV, "ctrl-,", "Open or close Settings", true),
         shortcut(
             NAV,
@@ -246,7 +426,12 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         ),
         shortcut(NAV, "ctrl-enter", "Run the suggested next step", true),
         shortcut(NAV, "ctrl-b", "Show or hide the work panel", true),
-        shortcut(NAV, "ctrl-j", "Show or hide the agent console", true),
+        shortcut(
+            NAV,
+            "ctrl-shift-c",
+            "Open, minimize or bring back the floating Companion",
+            true,
+        ),
         shortcut(
             NAV,
             "ctrl-shift-e",
@@ -259,6 +444,16 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
             "Search the project in the work panel",
             true,
         ),
+        shortcut(NAV, "g h", "Go to Home (chord)", false),
+        shortcut(NAV, "g f", "Go to Forge (chord)", false),
+        shortcut(NAV, "g u", "Go to Pulsations (chord)", false),
+        shortcut(NAV, "g o", "Go to Observatory (chord)", false),
+        shortcut(NAV, "g p", "Go to Pipelines (chord)", false),
+        shortcut(NAV, "g l", "Go to Logs (chord)", false),
+        shortcut(NAV, "g e", "Go to Learning (chord)", false),
+        shortcut(NAV, "g c", "Go to Companion (chord)", false),
+        shortcut(NAV, "g n", "Go to Notes (chord)", false),
+        shortcut(NAV, "g w", "Go to Workspace (chord)", false),
         shortcut(
             NAV,
             "alt-up",
@@ -271,6 +466,44 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
             "Next question of the open Companion conversation",
             true,
         ),
+        shortcut(
+            NAV,
+            "/",
+            "Find a run in Pulsations, or search the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "space",
+            "Play or pause the replay of a pulsation, or of a run in the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "left",
+            "Pulsation before, earlier on the lanes, or the step before of a run in the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "right",
+            "Next pulsation, later on the lanes, or the next step of a run in the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "alt-left",
+            "Run before of the same agent, in the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "alt-right",
+            "Next run of the same agent, in the Logs",
+            false,
+        ),
+        shortcut(NAV, "+", "Bring the time closer in Pulsations", false),
+        shortcut(NAV, "-", "Take the time further away in Pulsations", false),
         shortcut(NAV, "tab", "Next control; its tooltip opens under it", true),
         shortcut(NAV, "shift-tab", "Previous control", true),
         shortcut(
@@ -287,6 +520,10 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         ),
         shortcut(REVIEW, "r", "Request a revision of the checkpoint", true),
         shortcut(REVIEW, "d", "Reject the checkpoint", true),
+        shortcut(REVIEW, "c", "Confirm the brief item in focus", true),
+        shortcut(REVIEW, "f", "Flag the brief item in focus", true),
+        shortcut(REVIEW, "tab", "Next brief item", true),
+        shortcut(REVIEW, "shift-tab", "Previous brief item", true),
         shortcut(REVIEW, "enter", "Retry a failed stage", true),
         shortcut(REVIEW, "r", "Revise a failed stage", true),
         shortcut(REVIEW, "d", "Abort a failed stage", true),
@@ -329,11 +566,19 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         ),
         shortcut(
             OVERLAYS,
+            "escape",
+            "In the Companion: clear the search and the project filter",
+            false,
+        ),
+        shortcut(
+            OVERLAYS,
             "enter",
             "In Settings search: open the first result",
             false,
         ),
         shortcut(OVERLAYS, "down", "Open a focused picker", false),
+        shortcut(EDIT, "ctrl-s", "Save a canvas label", true),
+        shortcut(EDIT, "escape", "Leave a canvas label as it was", true),
     ]);
     catalog
 }
@@ -358,13 +603,10 @@ fn shortcuts_page() -> PageContent {
             .enumerate()
             .filter(|(_, shortcut)| shortcut.section == title)
             .map(|(index, shortcut)| {
-                row_with(
+                key_line(
                     &format!("shortcut-{index}"),
-                    shortcut.action.clone().into(),
-                    None,
-                    None,
-                    false,
-                    keycaps(&shortcut.keys),
+                    shortcut.action.clone(),
+                    &shortcut.keys,
                 )
             })
             .collect();
@@ -451,7 +693,7 @@ fn about_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) ->
                             .child(
                                 div()
                                     .min_w_0()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_sm()
                                     .child(SharedString::from(data_dir)),
                             )
@@ -470,7 +712,7 @@ fn about_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) ->
                         "about-database",
                         hl,
                         div()
-                            .font_family(theme::FONT_MONO)
+                            .font_family(theme::code_font())
                             .text_sm()
                             .child(SharedString::from(database)),
                     ),
@@ -480,7 +722,9 @@ fn about_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) ->
                         None,
                         None,
                         false,
-                        readout("Animated icons by Lordicon.com (https://lordicon.com/)"),
+                        readout(
+                            "Ikore Pulse unified monochrome vector icon set (24×24, 1.7 stroke)",
+                        ),
                     ),
                 ],
             ),
@@ -574,6 +818,7 @@ mod tests {
             crate::hitl::register_hitl_keybindings(cx);
             crate::failure_checkpoint::register_failure_keybindings(cx);
             crate::shell::register_navigation_keybindings(cx);
+            crate::canvas::register_canvas_keybindings(cx);
             for shortcut in shortcut_catalog().into_iter().filter(|s| s.bound) {
                 let keystroke = gpui::Keystroke::parse(&shortcut.keys).unwrap();
                 assert!(

@@ -153,11 +153,17 @@ fn fold_into(text: &str, folded: &mut String) {
     }
 }
 
-/// The index in `characters` where the folded `needle` first begins.
-fn match_start(characters: &[char], needle: &str) -> Option<usize> {
+/// `text` as the search compares it: lower case, without accents.
+pub(crate) fn folded(text: &str) -> String {
+    let mut out = String::new();
+    fold_into(text, &mut out);
+    out
+}
+
+/// `characters` folded for searching, with the character each byte of it came from.
+fn folded_with_origins(characters: &[char]) -> (String, Vec<usize>) {
     let normalizer = DecomposingNormalizer::new_nfd();
     let mut folded = String::new();
-    // The character each byte of `folded` came from.
     let mut origins = Vec::new();
     for (index, &character) in characters.iter().enumerate() {
         for part in normalizer.normalize_iter(std::iter::once(character)) {
@@ -167,11 +173,44 @@ fn match_start(characters: &[char], needle: &str) -> Option<usize> {
         }
         origins.resize(folded.len(), index);
     }
+    (folded, origins)
+}
+
+/// The index in `characters` where the folded `needle` first begins.
+fn match_start(characters: &[char], needle: &str) -> Option<usize> {
+    let (folded, origins) = folded_with_origins(characters);
     folded.find(needle).map(|byte| origins[byte])
 }
 
+/// The byte ranges of `text` a search for `query` found, so it can be marked where it shows.
+/// It reads like the search itself: case and accents don't count.
+pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let needle = folded(query.trim());
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let characters: Vec<char> = text.chars().collect();
+    let mut starts: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
+    starts.push(text.len());
+    let (folded, origins) = folded_with_origins(&characters);
+    folded
+        .match_indices(needle.as_str())
+        .map(|(byte, found)| starts[origins[byte]]..starts[origins[byte + found.len() - 1] + 1])
+        .fold(
+            Vec::new(),
+            |mut ranges: Vec<std::ops::Range<usize>>, range| {
+                match ranges.last_mut() {
+                    // Two hits inside one character would otherwise overlap.
+                    Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+                    _ => ranges.push(range),
+                }
+                ranges
+            },
+        )
+}
+
 /// A one-line window of `text` around the first match of the folded `needle`.
-fn excerpt(text: &str, needle: &str) -> String {
+pub(crate) fn excerpt(text: &str, needle: &str) -> String {
     let characters: Vec<char> = text.chars().collect();
     let found = match_start(&characters, needle).unwrap_or(0);
     let start = found.saturating_sub(EXCERPT_LEAD);
@@ -415,6 +454,18 @@ impl ChatService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_is_marked_where_it_reads_without_case_or_accents() {
+        let text = "Último passo: o ULTIMO commit";
+        let marked: Vec<&str> = match_ranges(text, "ultimo")
+            .into_iter()
+            .map(|range| &text[range])
+            .collect();
+        assert_eq!(marked, ["Último", "ULTIMO"]);
+        assert!(match_ranges(text, "  ").is_empty());
+        assert!(match_ranges(text, "outro").is_empty());
+    }
 
     #[test]
     fn pin_and_archive_exclude_each_other_and_the_newest_pin_comes_first() {

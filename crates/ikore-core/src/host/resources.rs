@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+pub use ikore_terminal::{MemoryMetric, ProcessIdentity, SystemMemory};
 use ikore_terminal::{
-    MemoryMetric, NativeResourceProbe, OsResourceProbe, ProcessIdentity, ProcessTreeJob,
-    RawProcessEntry, SystemMemory, compute_cpu_percent, filter_descendants_by_creation_time,
+    NativeResourceProbe, OsResourceProbe, ProcessTreeJob, RawProcessEntry, compute_cpu_percent,
+    filter_descendants_by_creation_time,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -707,6 +708,12 @@ impl PersistenceService {
         self.host.resources.open_view()
     }
 
+    /// `(free, total)` bytes of the disk that holds `path`, or nothing when it cannot be read.
+    #[must_use]
+    pub fn disk_space(&self, path: &std::path::Path) -> Option<(u64, u64)> {
+        self.host.space_of(path)
+    }
+
     pub fn register_tracked_job(&self, registration: TrackedJobRegistration) {
         self.host.resources.register_job(registration);
     }
@@ -740,6 +747,15 @@ impl PersistenceService {
             }
         }
         jobs
+    }
+
+    /// How many CLIs work now and how many may at once. Counting starts no measurement.
+    pub fn cli_units(&self) -> (u32, u32) {
+        let active = self.all_active_tracked_jobs().len();
+        (
+            u32::try_from(active).unwrap_or(u32::MAX),
+            self.host.limits().max_concurrent_clis,
+        )
     }
 
     pub fn sample_resources_light(&self, active_cli_units: u32) -> LightResourceSnapshot {

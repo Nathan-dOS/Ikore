@@ -17,15 +17,16 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, AnyElement, Bounds, BoxShadow, Context, FocusHandle, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba,
-    ScrollWheelEvent, SharedString, canvas, div, point, prelude::*, px,
+    AnimationExt, AnyElement, Bounds, BoxShadow, Context, FocusHandle, Hsla, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba, ScrollWheelEvent,
+    SharedString, canvas, div, point, prelude::*, px,
 };
 
 use crate::agents::AgentIdentifier;
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode, StatusGlyph, status_glyph};
+use crate::animated_icon::{AnimatedIcon, StatusGlyph, status_glyph};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use constants::{
@@ -54,7 +55,7 @@ pub(crate) struct CanvasNode {
     pub(crate) agent: AgentIdentifier,
     pub(crate) label: String,
     pub(crate) color: Rgba,
-    pub(crate) clip: AnimClip,
+    pub(crate) clip: LiveIcon,
     pub(crate) state: NodeState,
     /// `Running 3:04 · 2 units`, `Waiting on you`, `Done · 2m ago`…
     pub(crate) status: String,
@@ -264,6 +265,20 @@ impl AgentsCanvas {
 
     pub(crate) fn script_release(&self) {
         self.scene.borrow_mut().physics.end_drag();
+    }
+
+    /// Reads the current `(zoom, [pan_x, pan_y])` for per-project place memory (`UF8`).
+    pub(crate) fn viewport(&self) -> (f32, [f32; 2]) {
+        let scene = self.scene.borrow();
+        (scene.zoom, [scene.pan.x, scene.pan.y])
+    }
+
+    /// Restores `(zoom, [pan_x, pan_y])` for per-project place memory (`UF8`).
+    pub(crate) fn set_viewport(&self, zoom: f32, pan: [f32; 2]) {
+        let mut scene = self.scene.borrow_mut();
+        scene.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        scene.pan = Vec2::new(pan[0], pan[1]);
+        scene.fitted = true;
     }
 }
 
@@ -476,7 +491,7 @@ pub(crate) fn agents_canvas(
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.0 * zoom))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .text_color(theme::text())
                                 .child(agents.title.clone()),
                         ),
@@ -693,10 +708,9 @@ fn pipeline_box(
             px(13.0 * zoom),
             theme::danger(),
         ),
-        NodeState::Idle | NodeState::Done => AnimatedIcon::clip(
+        NodeState::Idle | NodeState::Done => AnimatedIcon::live(
             icon_id,
-            AnimClip::AgentsWand,
-            PlayMode::HoverOneshot,
+            LiveIcon::Companion,
             px(13.0 * zoom),
             theme::text_muted(),
         )
@@ -743,7 +757,7 @@ fn pipeline_box(
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.0 * zoom))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(pipeline.title.clone()),
                 ),
@@ -833,10 +847,9 @@ fn node_element(
                 .gap(px(6.0 * zoom))
                 .min_w_0()
                 .child(
-                    AnimatedIcon::clip(
+                    AnimatedIcon::live(
                         format!("agents-node-icon:{key}"),
                         node.clip,
-                        PlayMode::HoverOneshot,
                         px(14.0 * zoom),
                         node.color,
                     )
@@ -848,7 +861,7 @@ fn node_element(
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.0 * zoom))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_color(theme::text())
                         .child(node.label.clone()),
                 )
@@ -884,10 +897,9 @@ fn node_element(
                                     .into()
                             })
                             .child(
-                                AnimatedIcon::clip(
+                                AnimatedIcon::live(
                                     format!("agents-node-gate-icon:{key}"),
-                                    AnimClip::AgentsOracle,
-                                    PlayMode::HoverOneshot,
+                                    LiveIcon::Eye,
                                     px(13.0 * zoom),
                                     gate_color,
                                 )
@@ -979,10 +991,9 @@ fn ghost_node(
                 .on_click(cx.listener(|model, _, _, cx| model.create_free_form_agent(cx)))
         })
         .child(
-            AnimatedIcon::clip(
+            AnimatedIcon::live(
                 "agents-node-ghost-icon",
-                AnimClip::AgentsWand,
-                PlayMode::HoverOneshot,
+                LiveIcon::Companion,
                 px(14.0 * zoom),
                 if enabled {
                     theme::text_muted()

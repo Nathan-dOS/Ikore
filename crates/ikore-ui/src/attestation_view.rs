@@ -14,12 +14,15 @@ use ikore_core::attestation::{
 };
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::pulsations::{AttestationAction, AttestationNotice};
 use crate::settings::SettingsPage;
-use crate::settings_ui::{PageContent, hint, note, readout, row, section, stacked_row, switch};
+use crate::settings_ui::{
+    PageContent, hint, note, readout, row, section, stacked_row, switch, untitled_section,
+};
 use crate::theme;
-use crate::widgets::{ButtonVariant, btn, btn_confirm, icon, info_tip};
+use crate::widgets::{ButtonVariant, btn, icon, info_tip, settings_btn};
 
 /// What an attestation holds and claims, shown wherever one is saved.
 pub(crate) const CONTENTS: &str = "An attestation records the relative paths and SHA-256 digests of the files this pulsation applied, and the identifiers, digests, states and counters of its approvals, mandate revisions, stage runs and host checks. It never holds file content, prompts, reason text, absolute paths or credentials; a note named after the feature keeps that name in its relative path. It shows that the record is unchanged since sealing and which local key sealed it; it is not a SLSA level, a trusted time or a personal identity.";
@@ -118,7 +121,7 @@ pub(crate) fn attested_badge() -> AnyElement {
 
 /// Headline, its colour and the explanation under it, by state.
 fn headline(status: &AttestationStatus) -> (String, gpui::Rgba, Option<String>) {
-    let files = format!("{} file(s)", status.subject_count);
+    let files = crate::companion_reading::plural(status.subject_count, "file", "files");
     match status.state {
         AttestationState::NotSealed => (
             "Not sealed".into(),
@@ -207,11 +210,16 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                     crate::time::format_timestamp(&check.checked_at)
                 )),
         )
-        .child(div().text_sm().text_color(signature_color).child(signature))
         .child(
             div()
                 .text_sm()
-                .text_color(rederivation_color)
+                .text_color(theme::words(signature_color))
+                .child(signature),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::words(rederivation_color))
                 .child(rederivation),
         )
         .child(
@@ -220,7 +228,7 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                 .text_color(if flagged.is_empty() {
                     theme::text_muted()
                 } else {
-                    theme::warning()
+                    theme::words(theme::warning())
                 })
                 .child(workspace_summary(check)),
         )
@@ -237,14 +245,14 @@ fn verification_lines(check: &AttestationVerification) -> AnyElement {
                         .gap_2()
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .child(subject.path.clone()),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::warning())
+                                .text_color(theme::words(theme::warning()))
                                 .child(workspace_word(subject.state)),
                         )
                 }),
@@ -284,8 +292,10 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
         .mb_3()
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .min_w_0()
         .flex()
         .flex_col()
@@ -296,11 +306,7 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
                 .items_center()
                 .gap_2()
                 .child(icon(Icon::ShieldCheck, px(16.0), theme::accent()))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Attestation"),
-                )
+                .child(div().font_weight(theme::strong()).child("Attestation"))
                 .child(info_tip("pulsation-attestation", CONTENTS)),
         )
         .child(
@@ -308,7 +314,7 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
                 .debug_selector(|| "attestation-headline".into())
                 .min_w_0()
                 .text_sm()
-                .text_color(color)
+                .text_color(theme::words(color))
                 .child(title),
         )
         .when_some(explanation, |card, text| {
@@ -325,7 +331,7 @@ pub(crate) fn attestation_panel(model: &AppModel, cx: &mut Context<AppModel>) ->
                 div()
                     .debug_selector(|| "attestation-digest".into())
                     .min_w_0()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_xs()
                     .text_color(theme::text_muted())
                     .child(format!("sha256:{digest}")),
@@ -453,12 +459,17 @@ fn file_check_lines(result: &Result<AttestationFileCheck, String>) -> AnyElement
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_sm().text_color(color).child(signature))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::words(color))
+                .child(signature),
+        )
         .child(hint(key))
         .when_some(check.pulsation_id.clone(), |list, id| {
             list.child(readout(format!(
-                "Pulsation {id} · {} file(s)",
-                check.subject_count
+                "Pulsation {id} · {}",
+                crate::companion_reading::plural(check.subject_count as usize, "file", "files")
             )))
         })
         .when_some(check.key_id.as_deref(), |list, key_id| {
@@ -482,9 +493,9 @@ fn verify_file_section(
         .flex()
         .flex_col()
         .gap_2()
-        .child(note("Choose a saved .intoto.jsonl bundle, and the .pub.pem saved with it when it comes from another machine."))
+        .child(hint("Choose a saved .intoto.jsonl bundle, and the .pub.pem saved with it when it comes from another machine."))
         .child(
-            div().px_3().child(btn(
+            div().child(settings_btn(
                 "attestation-verify-file",
                 "Verify a file…",
                 ButtonVariant::Secondary,
@@ -494,7 +505,7 @@ fn verify_file_section(
             )),
         )
         .when_some(file_check, |body, result| {
-            body.child(div().px_3().child(file_check_lines(&result)))
+            body.child(file_check_lines(&result))
         });
     section(
         "Verify a file",
@@ -538,19 +549,17 @@ pub(crate) fn security_page(
         .flex()
         .flex_col()
         .gap_2()
-        .child(note("Each pulsation that ends gets an attestation signed with this machine's Ed25519 key. The private key stays in the operating system's credential store; only public keys are kept in the app's database, so a retired key still verifies what it signed."))
+        .child(hint("Each pulsation that ends gets an attestation signed with this machine's Ed25519 key. The private key stays in the operating system's credential store; only public keys are kept in the app's database, so a retired key still verifies what it signed."))
         .child(
             div()
                 .debug_selector(|| "attestation-key-state".into())
-                .px_3()
                 .text_sm()
-                .text_color(state_color)
+                .text_color(theme::words(state_color))
                 .child(state_text),
         )
         .children(status.keys.iter().enumerate().map(|(index, key)| {
             div()
                 .debug_selector(move || format!("attestation-key-{index}"))
-                .px_3()
                 .child(readout(match &key.retired_at {
                     Some(retired) => format!(
                         "{} · retired {} · created {}",
@@ -567,33 +576,37 @@ pub(crate) fn security_page(
         }))
         .child(
             div()
-                .px_3()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(btn_confirm(
+                .child(settings_btn(
                     "attestation-create-key",
-                    if has_key { "Create a new key" } else { "Create key" },
-                    "Confirm: create and use a new key",
-                    confirming,
-                    !busy,
+                    match (confirming, has_key) {
+                        (true, _) => "Confirm: create and use a new key",
+                        (false, true) => "Create a new key",
+                        (false, false) => "Create key",
+                    },
                     if confirming {
                         ButtonVariant::Danger
                     } else {
                         ButtonVariant::Secondary
                     },
+                    !busy,
                     cx,
-                    |model, cx| {
+                    move |model, cx| {
+                        if confirming {
+                            model.create_attestation_key(cx);
+                            return;
+                        }
                         model.settings.update(cx, |settings, _| {
                             settings.attestation_rotate_confirm = true;
                         });
                         cx.notify();
                     },
-                    |model, cx| model.create_attestation_key(cx),
                 ))
                 .when(confirming, |row| {
-                    row.child(btn(
+                    row.child(settings_btn(
                         "attestation-create-key-cancel",
                         "Cancel",
                         ButtonVariant::Secondary,
@@ -615,9 +628,8 @@ pub(crate) fn security_page(
         .description(SettingsPage::Security.description())
         .section(
             "Attestation key",
-            section(
+            untitled_section(
                 "Attestation key",
-                None,
                 vec![
                     stacked_row("attestation-key", hl, key_body),
                     row(

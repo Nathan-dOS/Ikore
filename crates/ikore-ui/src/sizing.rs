@@ -7,7 +7,10 @@
 //! Every shared control helper calls [`StyledExt::self_start`] so it sizes to
 //! its content, and every single-line input goes through [`sized_input`] with
 //! one of the three widths below; multiline fields use [`text_area`].
-use gpui::{AlignSelf, Div, Entity, Pixels, Styled, div, prelude::*, px};
+use gpui::{
+    AlignSelf, AnyElement, App, Bounds, Div, Element, ElementId, Entity, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Styled, Window, div, prelude::*, px,
+};
 
 use crate::text_input::NativeTextInput;
 
@@ -28,17 +31,14 @@ pub(crate) const TEXTAREA_MAX: Pixels = px(720.0);
 pub(crate) const HEADER_HEIGHT: Pixels = px(44.0);
 /// Status bar (footer).
 pub(crate) const STATUS_BAR_HEIGHT: Pixels = px(28.0);
-/// Icon-only navigation rail on the left.
-pub(crate) const NAV_RAIL_WIDTH: Pixels = px(48.0);
-/// Context rail on the right when expanded.
-#[allow(dead_code)]
-pub(crate) const CONTEXT_RAIL_WIDTH: Pixels = px(256.0);
-/// Context rail folded to its icon strip.
-#[allow(dead_code)]
-pub(crate) const CONTEXT_RAIL_COLLAPSED_WIDTH: Pixels = px(48.0);
-/// Window width under which the context rail is always folded.
-#[allow(dead_code)]
-pub(crate) const CONTEXT_RAIL_AUTO_COLLAPSE_BELOW: Pixels = px(1180.0);
+/// Icon + label navigation rail on the left (`N305`, `R141`).
+pub(crate) const NAV_RAIL_WIDTH: Pixels = px(74.0);
+/// Right work panel when expanded (`300 px` v4 spec).
+pub(crate) const CONTEXT_RAIL_WIDTH: Pixels = px(322.0);
+/// Window width under which the right panel auto-hides (`N211`: hides completely, no 48px strip).
+/// With the 240 px sidebar open, `1080 + 240 = 1320`: both side panels fit at `1440×900`, the
+/// right panel folds first at `1280×800`, and both fold at `960×640`.
+pub(crate) const CONTEXT_RAIL_AUTO_COLLAPSE_BELOW: Pixels = px(1080.0);
 
 /// The agent console inside an agent's card, header included (ADR-040, M2).
 pub(crate) const AGENT_CONSOLE_HEIGHT: Pixels = px(320.0);
@@ -48,12 +48,6 @@ pub(crate) trait StyledExt: Styled + Sized {
     /// stretching it across the container (`align-self: flex-start`).
     fn self_start(mut self) -> Self {
         self.style().align_self = Some(AlignSelf::FlexStart);
-        self
-    }
-
-    /// Centres the element on the cross axis at its content size (`align-self: center`).
-    fn self_center(mut self) -> Self {
-        self.style().align_self = Some(AlignSelf::Center);
         self
     }
 }
@@ -69,6 +63,80 @@ pub(crate) fn sized_input(input: Entity<NativeTextInput>, width: Pixels) -> Div 
         .max_w_full()
         .flex_shrink_0()
         .child(input)
+}
+
+/// Draws `child` with a `rem` of its own, so every text and padding of a region that is
+/// measured in rems follows one scale without each of its parts being told.
+pub(crate) fn with_rem(rem: Pixels, child: impl IntoElement) -> RemScope {
+    RemScope {
+        rem,
+        child: child.into_any_element(),
+    }
+}
+
+pub(crate) struct RemScope {
+    rem: Pixels,
+    child: AnyElement,
+}
+
+impl IntoElement for RemScope {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for RemScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = window.with_rem_size(Some(self.rem), |window| {
+            self.child.request_layout(window, cx)
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(self.rem), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
+    }
 }
 
 /// A multiline input that fills its column up to [`TEXTAREA_MAX`].

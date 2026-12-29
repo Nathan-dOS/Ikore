@@ -2,12 +2,13 @@
 //! tools each lists and which of them the Companion may call in this project.
 //! Pipeline agents and free-form slots keep their fixed profile: no MCP.
 
+use crate::appearance::geometry::Surface;
 use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
 use ikore_core::mcp::{McpServerView, SaveMcpServerRequest};
 
 use crate::app_model::AppModel;
 use crate::settings::SettingsPage;
-use crate::settings_ui::{PageContent, note, section, stacked_row};
+use crate::settings_ui::{PageContent, hint, section, stacked_row, untitled_section};
 use crate::settings_view::action_with;
 use crate::text_input::NativeTextInput;
 use crate::theme;
@@ -180,7 +181,7 @@ impl AppModel {
         });
         let input = |placeholder: &str, value: String, cx: &mut Context<Self>| {
             cx.new(|cx| {
-                let mut input = NativeTextInput::new(placeholder.to_owned(), cx);
+                let mut input = NativeTextInput::new(placeholder.to_owned(), cx).compact();
                 input.set_value(value, cx);
                 input
             })
@@ -216,7 +217,11 @@ impl AppModel {
                 cx,
             ),
             variable: input("VARIABLE_NAME", String::new(), cx),
-            value: cx.new(|cx| NativeTextInput::new("Value (not displayed again)", cx).obscured()),
+            value: cx.new(|cx| {
+                NativeTextInput::new("Value (not displayed again)", cx)
+                    .compact()
+                    .obscured()
+            }),
             env: server
                 .as_ref()
                 .map(|server| {
@@ -385,13 +390,13 @@ fn button(
     handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
     let selector = id.clone();
-    crate::widgets::button_frame(
+    crate::widgets::settings_size(crate::widgets::button_frame(
         div()
             .id(SharedString::from(id))
             .debug_selector(move || selector.clone()),
         variant,
         enabled,
-    )
+    ))
     .when(enabled, |button| {
         button.on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
     })
@@ -424,7 +429,7 @@ fn badge(text: impl Into<SharedString>, color: gpui::Rgba) -> AnyElement {
         .border_1()
         .border_color(color)
         .text_xs()
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(text.into())
         .into_any_element()
 }
@@ -442,7 +447,10 @@ fn server_card(
         (Some(error), _) => (theme::danger(), error.clone()),
         (None, Some(_)) => (
             theme::success(),
-            format!("Connected · {} tool(s)", server.tools.len()),
+            format!(
+                "Connected · {}",
+                crate::companion_reading::plural(server.tools.len(), "tool", "tools")
+            ),
         ),
         (None, None) => (
             theme::text_muted(),
@@ -473,7 +481,7 @@ fn server_card(
                         .child(
                             div()
                                 .text_sm()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .child(tool.name.clone()),
                         )
                         .child(
@@ -517,8 +525,10 @@ fn server_card(
         .debug_selector(move || selector.clone())
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex()
         .flex_col()
         .gap_2()
@@ -529,7 +539,7 @@ fn server_card(
                 .gap_2()
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(server.name.clone()),
                 )
                 .child(badge(
@@ -580,7 +590,7 @@ fn server_card(
         .child(
             div()
                 .text_xs()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_color(theme::text_muted())
                 .truncate()
                 .child(format!("{} {}", server.command, join_args(&server.args))),
@@ -593,7 +603,12 @@ fn server_card(
                     .child(format!("Variables: {}", server.env_names.join(", "))),
             )
         })
-        .child(div().text_xs().text_color(state.0).child(state.1))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::words(state.0))
+                .child(state.1),
+        )
         .children(tools)
         .into_any_element()
 }
@@ -605,14 +620,19 @@ fn form_body(form: &McpForm, busy: bool, cx: &mut Context<AppModel>) -> AnyEleme
             .flex()
             .items_center()
             .gap_2()
-            .child(div().text_sm().font_family(theme::FONT_MONO).child(format!(
-                "{name} = {}",
-                if value.is_some() {
-                    "•••• (new)"
-                } else {
-                    "•••• (stored)"
-                }
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .font_family(theme::code_font())
+                    .child(format!(
+                        "{name} = {}",
+                        if value.is_some() {
+                            "•••• (new)"
+                        } else {
+                            "•••• (stored)"
+                        }
+                    )),
+            )
             .child(button(
                 format!("mcp-remove-variable:{name}"),
                 "Remove",
@@ -628,6 +648,7 @@ fn form_body(form: &McpForm, busy: bool, cx: &mut Context<AppModel>) -> AnyEleme
         .debug_selector(|| "mcp-form".into())
         .p_3()
         .rounded_md()
+        .card_corners()
         .border_1()
         .border_color(theme::accent())
         .flex()
@@ -746,9 +767,9 @@ pub(crate) fn mcp_page(
         );
     }
     if project.is_none() {
-        list.push(note("Open a project to manage its MCP servers."));
+        list.push(hint("Open a project to manage its MCP servers."));
     } else if servers.is_empty() {
-        list.push(note(if loading {
+        list.push(hint(if loading {
             "Reading the servers…"
         } else {
             "No MCP server yet. The host runs one only when you test it or the Companion calls a tool you allowed."
@@ -777,9 +798,8 @@ pub(crate) fn mcp_page(
         .description(SettingsPage::Mcp.description())
         .section(
             "Servers",
-            section(
+            untitled_section(
                 "Servers",
-                None,
                 vec![stacked_row(
                     "mcp-servers",
                     hl,
@@ -789,7 +809,7 @@ pub(crate) fn mcp_page(
                         .gap(px(10.0))
                         .children(list)
                         .children(form_element)
-                        .child(div().child(add)),
+                        .child(div().flex().child(add)),
                 )],
             ),
         )
@@ -801,7 +821,7 @@ pub(crate) fn mcp_page(
                 vec![stacked_row(
                     "mcp-pipeline",
                     hl,
-                    note("Pipeline agents and free-form slots keep their fixed profile: the CLI gets no MCP server, from you or from the host. Only the Companion can be allowed tools here, and only read-only ones."),
+                    hint("Pipeline agents and free-form slots keep their fixed profile: the CLI gets no MCP server, from you or from the host. Only the Companion can be allowed tools here, and only read-only ones."),
                 )],
             ),
         )

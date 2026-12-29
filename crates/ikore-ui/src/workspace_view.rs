@@ -1,299 +1,22 @@
+//! What other screens share with the Workspace: the consent to map a project that has code
+//! (`I96`) and the plain Markdown blocks of the chat, the notes and the reviews.
+
 use std::path::Path;
 
-use gpui::{AnyElement, Context, Div, IntoElement, SharedString, div, prelude::*, px};
-use ikore_editor::{MarkdownBlock, parse_markdown};
+use gpui::{AnyElement, Context, Div, IntoElement, div, prelude::*, px};
+use ikore_editor::MarkdownBlock;
 
 use crate::app_model::AppModel;
-use crate::file_tree::TreeRow;
+use crate::appearance::geometry::Surface;
+use crate::appearance::profiles;
+use crate::icons::Icon;
 use crate::theme;
-use crate::workspace::{
-    BrownfieldOnboardingModel, BrownfieldOnboardingState, TabSummary, WorkspaceTabModel,
-};
+use crate::workspace::{BrownfieldOnboardingModel, BrownfieldOnboardingState};
+use crate::workspace_v4::view_bars::action;
 
-pub(crate) fn workspace_content_panel(
-    model: &AppModel,
-    cx: &mut Context<AppModel>,
-) -> impl IntoElement {
-    // Only summaries leave the model: cloning every tab's text (twice) and the whole tree on
-    // every frame used to cost tens of megabytes per frame with a few large files open.
-    let (
-        root_path,
-        tree_rows,
-        tree_capped,
-        tabs,
-        active_tab,
-        preview,
-        preview_mode,
-        active_path,
-        editor,
-        context_drawer_open,
-        brownfield,
-    ) = {
-        let workspace = model.workspace.read(cx);
-        let active = workspace.active_tab();
-        (
-            workspace.root_path.clone(),
-            crate::file_tree::flatten(&workspace.tree, &workspace.folders),
-            crate::file_tree::is_capped(&workspace.tree),
-            workspace
-                .tabs
-                .iter()
-                .map(WorkspaceTabModel::summary)
-                .collect::<Vec<_>>(),
-            active.map(WorkspaceTabModel::summary),
-            // Parsed only while the preview is what the developer is looking at.
-            active
-                .filter(|_| workspace.preview_mode)
-                .map(|tab| parse_markdown(&tab.content)),
-            workspace.preview_mode,
-            workspace
-                .active_relative_path
-                .as_ref()
-                .map(ToString::to_string),
-            workspace.editor.clone(),
-            workspace.context_drawer_open,
-            workspace.brownfield.clone(),
-        )
-    };
-    let root_label = root_path
-        .as_ref()
-        .map(|root| crate::widgets::display_path(root))
-        .unwrap_or_else(|| "No workspace selected".into());
-    let active_for_conflict = active_path.clone();
-    let context_documents = {
-        let vault = model.vault.read(cx);
-        vault
-            .context_paths(active_path.as_deref())
-            .into_iter()
-            .filter_map(|path| {
-                vault
-                    .documents
-                    .get(&path)
-                    .map(|content| (path, content.clone()))
-            })
-            .collect::<Vec<_>>()
-    };
-
-    let sky_english_notice = active_path.as_deref().and_then(|path| {
-        let norm = path.replace('\\', "/");
-        let rel = norm.strip_prefix("observatory/")?;
-        if rel.starts_with(".sky/") || !rel.ends_with(".md") {
-            return None;
-        }
-        model.sky.editor_english_notice.clone()
-    });
-    let editor_panel = div()
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .rounded_lg()
-        .overflow_hidden()
-        .child(workspace_editor_surface(
-            tabs,
-            active_path.clone(),
-            active_tab.clone(),
-            preview,
-            preview_mode,
-            editor,
-            sky_english_notice,
-            cx,
-        ))
-        .into_any_element();
-    let tree_panel =
-        workspace_tree_panel(tree_rows, tree_capped, active_path.as_deref(), cx).into_any_element();
-    let columns = crate::split_pane::split_pane(
-        "workspace-columns",
-        &model.workspace_tree_split,
-        tree_panel,
-        editor_panel,
-        cx,
-    );
-    let columns = if context_drawer_open {
-        crate::split_pane::split_pane(
-            "workspace-context-columns",
-            &model.workspace_context_split,
-            columns,
-            context_drawer(active_tab.as_ref(), context_documents).into_any_element(),
-            cx,
-        )
-    } else {
-        columns
-    };
-
-    div()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .overflow_hidden()
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child("Workspace"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme::text_muted())
-                                .overflow_hidden()
-                                .child(root_label),
-                        ),
-                )
-                .child(
-                    div().flex().items_center().gap_2().child(
-                        crate::widgets::button_frame(
-                            div().id("choose-workspace"),
-                            crate::widgets::ButtonVariant::Secondary,
-                            true,
-                        )
-                        .on_click(cx.listener(|model, _, window, cx| {
-                            model.choose_workspace(window, cx);
-                        }))
-                        .child(crate::widgets::icon(
-                            crate::icons::Icon::FolderOpen,
-                            px(14.0),
-                            theme::text_muted(),
-                        ))
-                        .gap_2()
-                        .child("Open workspace"),
-                    ),
-                ),
-        )
-        .when(
-            brownfield.state != BrownfieldOnboardingState::NotApplicable,
-            |panel| {
-                panel.child(brownfield_onboarding_card(
-                    brownfield,
-                    active_path.clone(),
-                    model.confirm_brownfield_revoke,
-                    cx,
-                ))
-            },
-        )
-        .when_some(
-            active_tab.as_ref().and_then(|tab| tab.conflict.clone()),
-            |panel, conflict| {
-                let reload_path = active_for_conflict.clone().unwrap_or_default();
-                let overwrite_path = reload_path.clone();
-                let is_confirming =
-                    model.confirm_workspace_overwrite.as_deref() == Some(overwrite_path.as_str());
-                panel.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme::warning())
-                        .bg(theme::warning_soft())
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(format!("Revision conflict: {conflict}")),
-                        )
-                        .child(
-                            div()
-                                .id("workspace-conflict-reload")
-                                .px_3()
-                                .py_1()
-                                .rounded_sm()
-                                .tab_index(0)
-                                .bg(theme::surface_raised())
-                                .cursor_pointer()
-                                .hover(|style| style.opacity(theme::HOVER_OPACITY))
-                                .on_click(cx.listener(move |model, _, _, cx| {
-                                    model.set_confirm_workspace_overwrite(None, cx);
-                                    model.resolve_workspace_conflict_by_reload(
-                                        reload_path.clone(),
-                                        cx,
-                                    );
-                                }))
-                                .child("Reload"),
-                        )
-                        .child(
-                            div()
-                                .id("workspace-conflict-overwrite")
-                                .px_3()
-                                .py_1()
-                                .rounded_sm()
-                                .tab_index(0)
-                                .bg(if is_confirming {
-                                    theme::danger()
-                                } else {
-                                    theme::danger_soft()
-                                })
-                                .text_color(if is_confirming {
-                                    theme::canvas()
-                                } else {
-                                    theme::danger()
-                                })
-                                .cursor_pointer()
-                                .hover(|style| style.opacity(theme::HOVER_OPACITY))
-                                .on_click(cx.listener(move |model, _, _, cx| {
-                                    if is_confirming {
-                                        model.resolve_workspace_conflict_by_overwrite(
-                                            overwrite_path.clone(),
-                                            cx,
-                                        );
-                                    } else {
-                                        model.set_confirm_workspace_overwrite(
-                                            Some(overwrite_path.clone()),
-                                            cx,
-                                        );
-                                    }
-                                }))
-                                .child(if is_confirming {
-                                    "Confirm overwrite"
-                                } else {
-                                    "Overwrite"
-                                }),
-                        ),
-                )
-            },
-        )
-        // Only takes room when a save failed; an always-reserved slot left a blank band above
-        // the tree.
-        .when_some(
-            active_tab.as_ref().and_then(|tab| tab.save_error.clone()),
-            |panel, save_error| {
-                panel.child(
-                    div()
-                        .id("workspace-save-feedback")
-                        .max_h(px(40.0))
-                        .flex_shrink_0()
-                        .overflow_y_scroll()
-                        .px_2()
-                        .text_sm()
-                        .text_color(theme::danger())
-                        .child(save_error),
-                )
-            },
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .child(columns),
-        )
-}
-
-fn brownfield_onboarding_card(
+pub(crate) fn brownfield_onboarding_card(
     onboarding: BrownfieldOnboardingModel,
+    ways: AnyElement,
     active_path: Option<String>,
     confirm_revoke: bool,
     cx: &mut Context<AppModel>,
@@ -301,8 +24,8 @@ fn brownfield_onboarding_card(
     let (title, description) = match onboarding.state {
         BrownfieldOnboardingState::NotApplicable => ("", ""),
         BrownfieldOnboardingState::Pending => (
-            "Existing workspace detected",
-            "Gradual mapping enumerates only safe metadata and respects .gitignore. No scripts, builds, or LLM calls will be executed.",
+            "This project already has code",
+            "The app can make its Sky from the code, so the agents find what they need. It respects .gitignore and never runs a script or a build. Choose how it begins.",
         ),
         BrownfieldOnboardingState::Disabled => (
             "Gradual mapping disabled",
@@ -314,28 +37,31 @@ fn brownfield_onboarding_card(
         ),
     };
     let inventory_summary = onboarding.inventory.as_ref().map(|inventory| {
+        let counted = [
+            (inventory.source_files as usize, "source", "sources"),
+            (inventory.manifests.len(), "manifest", "manifests"),
+            (inventory.entry_points.len(), "entry point", "entry points"),
+        ];
+        let mut parts: Vec<String> = counted
+            .into_iter()
+            .filter(|(count, ..)| *count > 0)
+            .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
+            .collect();
         let languages = inventory
             .languages
             .iter()
             .map(|item| format!("{} ({})", item.language, item.file_count))
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
-            "{} sources · {} manifests · {} entry points · languages: {}{}",
-            inventory.source_files,
-            inventory.manifests.len(),
-            inventory.entry_points.len(),
-            if languages.is_empty() {
-                "unidentified"
-            } else {
-                &languages
-            },
-            if inventory.coverage.truncated {
-                " · partial coverage"
-            } else {
-                ""
-            }
-        )
+        parts.push(if languages.is_empty() {
+            "no known language".into()
+        } else {
+            languages
+        });
+        if inventory.coverage.truncated {
+            parts.push("partial coverage".into());
+        }
+        parts.join(" · ")
     });
     let consent_pending = onboarding.state == BrownfieldOnboardingState::Pending;
     let active_source = active_path.filter(|path| is_brownfield_source_path(path));
@@ -344,20 +70,36 @@ fn brownfield_onboarding_card(
         .is_some_and(|path| onboarding.ignored_paths.binary_search(path).is_ok());
 
     div()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface_raised())
+        // The question is a card over the reading; its answer is a part of the panel.
+        .when(consent_pending, |card| {
+            card.p_3()
+                .rounded_md()
+                .card_corners()
+                .border_1()
+                .border_color(theme::border())
+                .frame()
+                .bg(theme::surface_raised())
+        })
+        .when(!consent_pending, |part| {
+            part.text_size(px(12.5)).line_height(px(18.0))
+        })
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(if consent_pending { 8.0 } else { 6.0 }))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .font_weight(if consent_pending {
+                            theme::strong()
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .child(title),
+                )
                 .when(!consent_pending, |row| {
                     row.child(crate::widgets::info_tip(
                         "brownfield-onboarding",
@@ -375,13 +117,13 @@ fn brownfield_onboarding_card(
             )
         })
         .when_some(inventory_summary, |card, summary| {
-            card.child(div().text_sm().child(summary))
+            card.child(div().text_color(theme::text_muted()).child(summary))
         })
         .when_some(
             (onboarding.state == BrownfieldOnboardingState::Enabled)
                 .then_some(active_source)
                 .flatten(),
-            |card, path| {
+            |card, _| {
                 card.child(
                     div()
                         .flex()
@@ -390,9 +132,12 @@ fn brownfield_onboarding_card(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
                                 .text_color(theme::text_muted())
-                                .child(format!("Selected source: {path}")),
+                                .child(if active_is_ignored {
+                                    "This file is out of the map"
+                                } else {
+                                    "This file is in the map"
+                                }),
                         )
                         .child(brownfield_ignore_button(
                             active_is_ignored,
@@ -402,45 +147,26 @@ fn brownfield_onboarding_card(
                 )
             },
         )
-        .child(
-            div()
-                .id("onboarding-feedback")
-                .h(px(40.0))
-                .flex_shrink_0()
-                .overflow_y_scroll()
-                .text_sm()
-                .text_color(theme::danger())
-                .child(onboarding.error.unwrap_or_default()),
-        )
+        .when_some(onboarding.error, |card, error| {
+            card.child(
+                div()
+                    .id("onboarding-feedback")
+                    .max_h(px(40.0))
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .text_color(theme::danger())
+                    .child(error),
+            )
+        })
+        // The three ways to begin (`N260`).
+        .when(consent_pending, |card| card.child(ways))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .when(
-                    onboarding.state == BrownfieldOnboardingState::Pending,
-                    |actions| {
-                        actions
-                            .child(brownfield_action_button(
-                                "brownfield-enable",
-                                if onboarding.busy {
-                                    "Mapping…"
-                                } else {
-                                    "Start gradual mapping"
-                                },
-                                true,
-                                onboarding.busy,
-                                cx,
-                            ))
-                            .child(brownfield_action_button(
-                                "brownfield-decline",
-                                "Use as fresh project (no mapping)",
-                                false,
-                                onboarding.busy,
-                                cx,
-                            ))
-                    },
-                )
+                // The words of the first one stand on the edge of what is over them.
+                .ml(px(-8.0))
+                .gap(px(2.0))
                 .when(
                     onboarding.state == BrownfieldOnboardingState::Disabled,
                     |actions| {
@@ -522,22 +248,26 @@ fn brownfield_ignore_button(
     disabled: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    crate::widgets::button_frame(
-        div().id("brownfield-ignore-source"),
-        crate::widgets::ButtonVariant::Secondary,
-        !disabled,
-    )
-    .when(!disabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            model.set_active_brownfield_ignored(!ignored, cx);
-        }))
-    })
-    .child(if ignored {
+    let words = if ignored {
         "Map it again"
     } else {
-        "Ignore in map"
-    })
-    .into_any_element()
+        "Leave it out"
+    };
+    action("brownfield-ignore-source", None, words, false)
+        .tab_index(0)
+        .when(disabled, |button| {
+            if profiles::active().is_v4() {
+                button.opacity(0.5)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
+        })
+        .when(!disabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                model.set_active_brownfield_ignored(!ignored, cx);
+            }))
+        })
+        .into_any_element()
 }
 
 fn brownfield_action_button(
@@ -547,23 +277,22 @@ fn brownfield_action_button(
     disabled: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    crate::widgets::button_frame(
-        div().id(id),
-        if consent {
-            crate::widgets::ButtonVariant::Primary
-        } else {
-            crate::widgets::ButtonVariant::Secondary
-        },
-        !disabled,
-    )
-    .when(!disabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            model.set_confirm_brownfield_revoke(false, cx);
-            model.set_brownfield_mapping_enabled(consent, cx);
-        }))
-    })
-    .child(label)
-    .into_any_element()
+    action(id, Some(Icon::RotateCw), label, false)
+        .tab_index(0)
+        .when(disabled, |button| {
+            if profiles::active().is_v4() {
+                button.opacity(0.5)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
+        })
+        .when(!disabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                model.set_confirm_brownfield_revoke(false, cx);
+                model.set_brownfield_mapping_enabled(consent, cx);
+            }))
+        })
+        .into_any_element()
 }
 
 fn brownfield_revoke_button(
@@ -571,310 +300,38 @@ fn brownfield_revoke_button(
     disabled: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    crate::widgets::button_frame(
-        div().id("brownfield-revoke").tab_index(0),
-        crate::widgets::ButtonVariant::Danger,
-        !disabled,
-    )
-    .when(!disabled && confirming, |button| {
-        button
-            .bg(theme::danger())
-            .border_color(theme::danger())
-            .text_color(theme::canvas())
-    })
-    .when(!disabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            if confirming {
-                model.set_brownfield_mapping_enabled(false, cx);
-            } else {
-                model.set_confirm_brownfield_revoke(true, cx);
-            }
-        }))
-    })
-    .child(if confirming {
-        "Confirm revocation"
+    let words = if confirming {
+        "Confirm: revoke it"
     } else {
         "Revoke consent"
-    })
-    .into_any_element()
-}
-
-fn workspace_tree_panel(
-    rows: Vec<TreeRow>,
-    capped: bool,
-    active_path: Option<&str>,
-    cx: &mut Context<AppModel>,
-) -> impl IntoElement {
-    div()
-        .id("workspace-tree-scroll")
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .p_2()
-        .rounded_lg()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .px_2()
-                .pb_2()
-                .text_xs()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme::text_subtle())
-                .child("FILES"),
-        )
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            let path = row.relative_path.clone();
-            let is_active = !row.is_dir && active_path == Some(path.as_str());
-            div()
-                .id(SharedString::from(format!("workspace-tree-{index}")))
-                .debug_selector({
-                    let path = path.clone();
-                    move || format!("workspace-tree:{path}")
-                })
-                .tooltip(crate::widgets::text_tooltip(path.clone()))
-                .pl(px(4.0 + row.depth as f32 * 14.0))
-                .pr_2()
-                .py_1()
-                .rounded_md()
-                .flex()
-                .items_center()
-                .text_sm()
-                .cursor_pointer()
-                .text_color(if is_active {
-                    theme::accent()
-                } else if row.is_dir {
-                    theme::text_muted()
-                } else {
-                    theme::text()
-                })
-                .when(is_active, |item| {
-                    item.bg(theme::accent_soft())
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                })
-                .when(!is_active, |item| {
-                    item.hover(|style| style.bg(theme::surface_raised()))
-                })
-                .on_click(cx.listener(move |model, _, _, cx| {
-                    if row.is_dir {
-                        model.toggle_workspace_folder(&path, cx);
-                    } else {
-                        model.open_workspace_file(path.clone(), cx);
-                    }
-                }))
-                .child(crate::widgets::tree_row_label(
-                    row.is_dir.then_some(row.expanded),
-                    row.name,
-                    if is_active {
-                        theme::accent()
-                    } else {
-                        theme::text_muted()
-                    },
-                ))
-        }))
-        .when(capped, |panel| {
-            panel.child(crate::widgets::tree_capped_notice())
-        })
-}
-
-// Every piece is a plain value handed down from the panel's single read of the model.
-#[allow(clippy::too_many_arguments)]
-fn workspace_editor_surface(
-    tabs: Vec<TabSummary>,
-    active_path: Option<String>,
-    active_tab: Option<TabSummary>,
-    preview: Option<Vec<MarkdownBlock>>,
-    preview_mode: bool,
-    editor: gpui::Entity<crate::NativeEditor>,
-    sky_english_notice: Option<String>,
-    cx: &mut Context<AppModel>,
-) -> impl IntoElement {
-    let has_file = active_tab.is_some();
-    div()
-        .size_full()
-        .min_h_0()
-        .min_w_0()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id("workspace-file-tabs")
-                .h(px(38.0))
-                .flex_shrink_0()
-                .overflow_x_scroll()
-                .flex()
-                .items_end()
-                .gap_1()
-                .px_2()
-                .pt_2()
-                .border_b_1()
-                .border_color(theme::border())
-                .children(tabs.into_iter().enumerate().map(|(index, tab)| {
-                    let path = tab.relative_path.to_string();
-                    let close_path = path.clone();
-                    let close_id = SharedString::from(format!("workspace-tab-close-{index}"));
-                    let selected = active_path.as_deref() == Some(path.as_str());
-                    div()
-                        .id(SharedString::from(format!("workspace-tab-{index}")))
-                        .h(px(30.0))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .rounded_t_md()
-                        .cursor_pointer()
-                        .when(selected, |item| item.bg(theme::surface_raised()))
-                        .when(!selected, |item| item.text_color(theme::text_muted()))
-                        .on_click(cx.listener(move |model, _, _, cx| {
-                            model.select_workspace_tab(&path, cx);
-                        }))
-                        .child(tab.file_name.clone())
-                        .when(tab.saving, |item| {
-                            item.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(theme::text_muted())
-                                    .child(crate::animated_icon::status_glyph(
-                                        format!("ws-tab-saving:{index}"),
-                                        crate::animated_icon::StatusGlyph::Loading,
-                                        px(12.0),
-                                        theme::running(),
-                                    ))
-                                    .child("saving"),
-                            )
-                        })
-                        .when(tab.dirty && !tab.saving, |item| {
-                            item.child(div().text_xs().text_color(theme::warning()).child("●"))
-                        })
-                        .when(tab.conflict.is_some(), |item| {
-                            item.child(div().text_xs().text_color(theme::danger()).child("!"))
-                        })
-                        .child(
-                            div()
-                                .id(close_id)
-                                .px_1()
-                                .rounded_sm()
-                                .hover(|style| style.bg(theme::danger_soft()))
-                                .on_click(cx.listener(move |model, _, _, cx| {
-                                    cx.stop_propagation();
-                                    model.close_workspace_tab(&close_path, cx);
-                                }))
-                                .child("×"),
-                        )
-                })),
-        )
-        .when(active_tab.is_none(), |surface| {
-            surface.child(crate::widgets::empty_panel(
-                crate::icons::Icon::FileText,
-                "No file open",
-                "Open a Markdown or text file in the tree to get started.",
-            ))
-        })
-        .when(has_file, |surface| {
-            surface.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .px_3()
-                    .pt_2()
-                    .child(
-                        crate::widgets::segment_track(
-                            div()
-                                .id("workspace-view-mode")
-                                .debug_selector(|| "workspace-view-mode".into()),
-                        )
-                        .child(
-                            crate::widgets::segment(
-                                div()
-                                    .id("workspace-mode-edit")
-                                    .debug_selector(|| "workspace-mode-edit".into()),
-                                !preview_mode,
-                            )
-                            .on_click(
-                                cx.listener(|model, _, _, cx| {
-                                    model.set_workspace_preview(false, cx)
-                                }),
-                            )
-                            .child("Edit"),
-                        )
-                        .child(
-                            crate::widgets::segment(
-                                div()
-                                    .id("workspace-mode-preview")
-                                    .debug_selector(|| "workspace-mode-preview".into()),
-                                preview_mode,
-                            )
-                            .on_click(
-                                cx.listener(|model, _, _, cx| {
-                                    model.set_workspace_preview(true, cx)
-                                }),
-                            )
-                            .child("Preview"),
-                        ),
-                    ),
-            )
-        })
-        .when_some(
-            sky_english_notice.filter(|_| has_file),
-            |surface, notice| {
-                surface.child(
-                    div()
-                        .id("workspace-sky-english-notice")
-                        .debug_selector(|| "workspace-sky-english-notice".into())
-                        .flex_shrink_0()
-                        .mx_3()
-                        .mt_2()
-                        .px_3()
-                        .py_1p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme::accent())
-                        .bg(theme::accent_soft())
-                        .text_xs()
-                        .text_color(theme::text())
-                        .child(notice),
-                )
+    };
+    action("brownfield-revoke", None, words, false)
+        .tab_index(0)
+        .when(
+            confirming && (!disabled || profiles::active().is_v4()),
+            |button| {
+                button
+                    .bg(theme::danger_soft())
+                    .text_color(theme::pill_ink(theme::danger()))
             },
         )
-        .when(has_file && !preview_mode, |surface| {
-            surface.child(
-                div()
-                    .id("workspace-editor-viewport")
-                    .debug_selector(|| "workspace-editor-viewport".into())
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .p_3()
-                    .child(editor),
-            )
+        .when(disabled, |button| {
+            if profiles::active().is_v4() {
+                button.opacity(0.5)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
         })
-        .when(has_file && preview_mode, |surface| {
-            surface.child(
-                div()
-                    .id("workspace-markdown-preview")
-                    .debug_selector(|| "workspace-markdown-preview".into())
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_4()
-                    .child(
-                        // Prose reads best at a bounded measure on wide windows.
-                        div().max_w(px(820.0)).children(
-                            preview
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(render_markdown_block),
-                        ),
-                    ),
-            )
+        .when(!disabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                if confirming {
+                    model.set_brownfield_mapping_enabled(false, cx);
+                } else {
+                    model.set_confirm_brownfield_revoke(true, cx);
+                }
+            }))
         })
+        .into_any_element()
 }
 
 pub(crate) fn render_markdown_block(block: MarkdownBlock) -> AnyElement {
@@ -901,8 +358,7 @@ pub(crate) fn render_markdown_block_owned_with(
                             .flex()
                             .min_w_0()
                             .when(header, |row| {
-                                row.bg(theme::surface_raised())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                row.bg(theme::surface_raised()).font_weight(theme::strong())
                             })
                             .children(row.into_iter().map(|text| {
                                 div()
@@ -935,8 +391,9 @@ pub(crate) fn render_markdown_block_owned_with(
             .mb_3()
             .p_3()
             .rounded_md()
+            .control_corners()
             .bg(theme::canvas())
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_sm()
             .child(text_element(format!(
                 "{}\n{code}",
@@ -984,8 +441,7 @@ pub(crate) fn render_markdown_block_with(
                             .flex()
                             .min_w_0()
                             .when(header, |row| {
-                                row.bg(theme::surface_raised())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                row.bg(theme::surface_raised()).font_weight(theme::strong())
                             })
                             .children(row.iter().map(|text| {
                                 div()
@@ -1017,8 +473,9 @@ pub(crate) fn render_markdown_block_with(
             .mb_3()
             .p_3()
             .rounded_md()
+            .control_corners()
             .bg(theme::canvas())
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .text_sm()
             .child(text_element(&format!(
                 "{}\n{code}",
@@ -1044,114 +501,4 @@ pub(crate) fn render_markdown_block_with(
             .bg(theme::border())
             .into_any_element(),
     }
-}
-
-fn context_drawer(
-    active_tab: Option<&TabSummary>,
-    documents: Vec<(String, String)>,
-) -> impl IntoElement {
-    let (path, revision, state) = active_tab.map_or_else(
-        || ("No file".into(), "—".into(), "idle".into()),
-        |tab| {
-            (
-                tab.relative_path.to_string(),
-                tab.revision.clone(),
-                if tab.conflict.is_some() {
-                    "conflict"
-                } else if tab.saving {
-                    "saving"
-                } else if tab.dirty {
-                    "modified"
-                } else {
-                    "in sync"
-                }
-                .into(),
-            )
-        },
-    );
-    let total_documents = documents.len();
-    let display_limit = 4;
-    let overflow_count = total_documents.saturating_sub(display_limit);
-
-    div()
-        .id("workspace-context-scroll")
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p_3()
-        .rounded_lg()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Context"),
-        )
-        .child(context_item("File", path))
-        .child(context_item("Revision", revision))
-        .child(context_item("State", state))
-        .when(documents.is_empty(), |drawer| {
-            drawer.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child("Related context loading…"),
-            )
-        })
-        .children(
-            documents
-                .into_iter()
-                .take(display_limit)
-                .map(|(path, content)| {
-                    let excerpt = content
-                        .lines()
-                        .find(|line| !line.trim().is_empty())
-                        .unwrap_or("Document without content")
-                        .chars()
-                        .take(90)
-                        .collect::<String>();
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(theme::surface_raised())
-                        .child(div().text_xs().text_color(theme::accent()).child(path))
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .child(excerpt),
-                        )
-                }),
-        )
-        .when(overflow_count > 0, |drawer| {
-            drawer.child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(theme::surface_raised())
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(format!("… and {overflow_count} more doc(s)"))
-                    .child(
-                        div()
-                            .text_color(theme::accent())
-                            .child(format!("Total: {total_documents}")),
-                    ),
-            )
-        })
-}
-
-fn context_item(label: &'static str, value: String) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_xs().text_color(theme::text_muted()).child(label))
-        .child(div().text_sm().child(value))
 }

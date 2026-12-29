@@ -814,3 +814,37 @@ fn external_mcp_startup_counts_towards_the_cap_and_same_key_agents_share_one_lau
     pool.open_session("B", "now free", &config).unwrap();
     assert_eq!(launches.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn a_local_permission_is_listed_and_can_be_taken_back() {
+    let (_root, service, project) = setup_service();
+    service
+        .apply_permission_override(
+            &PermissionGrantActor::Developer,
+            &project,
+            "code",
+            PermissionOverrideKind::WriteFolder,
+            "src",
+        )
+        .unwrap();
+    let listed = service.list_permission_overrides(&project).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].agent_label, "code");
+    assert_eq!(listed[0].value, "src");
+    assert!(
+        service
+            .remove_permission_override(
+                &project,
+                "code",
+                PermissionOverrideKind::WriteFolder,
+                "src"
+            )
+            .unwrap()
+    );
+    assert!(
+        service
+            .list_permission_overrides(&project)
+            .unwrap()
+            .is_empty()
+    );
+}

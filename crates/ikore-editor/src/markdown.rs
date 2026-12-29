@@ -1,4 +1,20 @@
+use std::ops::Range;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+/// How a stretch of the text of a block was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineKind {
+    Code,
+    Strong,
+}
+
+/// A stretch of the text of a block that is code or strong, in bytes of that text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineMark {
+    pub range: Range<usize>,
+    pub kind: InlineKind,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownBlock {
@@ -21,6 +37,15 @@ pub enum MarkdownBlock {
 }
 
 pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
+    parse_markdown_marked(source).0
+}
+
+/// The blocks of [`parse_markdown`], and the texts among them that have code or strong words
+/// inside, each with where they are. The blocks keep plain text: what draws them may ignore this.
+pub fn parse_markdown_marked(source: &str) -> (Vec<MarkdownBlock>, Vec<(String, Vec<InlineMark>)>) {
+    let mut marked: Vec<(String, Vec<InlineMark>)> = Vec::new();
+    let mut marks: Vec<InlineMark> = Vec::new();
+    let mut strong: Vec<usize> = Vec::new();
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -46,6 +71,44 @@ pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
         if let Event::Html(html) | Event::InlineHtml(html) = &event {
             suppressed_raw_tag = opens_executable_raw_tag(html);
             continue;
+        }
+        // A block or a cell begins with no marks, and takes with it the ones it ends with.
+        match &event {
+            Event::Start(
+                Tag::Table(_)
+                | Tag::TableCell
+                | Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::BlockQuote(_)
+                | Tag::Item
+                | Tag::CodeBlock(_),
+            ) => {
+                marks.clear();
+                strong.clear();
+            }
+            Event::Start(Tag::Strong) => strong.push(current.len()),
+            Event::End(TagEnd::Strong) => {
+                if let Some(from) = strong.pop().filter(|from| *from < current.len()) {
+                    marks.push(InlineMark {
+                        range: from..current.len(),
+                        kind: InlineKind::Strong,
+                    });
+                }
+            }
+            Event::Code(text) if !text.is_empty() => marks.push(InlineMark {
+                range: current.len()..current.len() + text.len(),
+                kind: InlineKind::Code,
+            }),
+            Event::End(
+                TagEnd::TableCell
+                | TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::Item,
+            ) if !marks.is_empty() => {
+                marked.push((current.clone(), std::mem::take(&mut marks)));
+            }
+            _ => {}
         }
         match event {
             Event::Start(Tag::Table(_)) => {
@@ -105,7 +168,7 @@ pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
             _ => {}
         }
     }
-    blocks
+    (blocks, marked)
 }
 
 fn opens_executable_raw_tag(html: &str) -> Option<&'static str> {
@@ -184,6 +247,32 @@ fn heading_level(level: HeadingLevel) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_and_strong_words_are_found_where_the_plain_text_has_them() {
+        let source = "Ferro reached **100%** in `src/auth/login.rs`.\n\n- the `token_refresh` test\n\nPlain.\n\n| Name |\n| --- |\n| **Ação** |";
+        let (blocks, marked) = parse_markdown_marked(source);
+        assert_eq!(blocks, parse_markdown(source));
+        let words: Vec<(&str, InlineKind)> = marked
+            .iter()
+            .flat_map(|(text, marks)| {
+                marks
+                    .iter()
+                    .map(|mark| (&text[mark.range.clone()], mark.kind))
+            })
+            .collect();
+        assert_eq!(
+            words,
+            [
+                ("100%", InlineKind::Strong),
+                ("src/auth/login.rs", InlineKind::Code),
+                ("token_refresh", InlineKind::Code),
+                ("Ação", InlineKind::Strong),
+            ]
+        );
+        assert_eq!(marked[0].0, "Ferro reached 100% in src/auth/login.rs.");
+        assert!(marked.iter().all(|(text, _)| text != "Plain."));
+    }
 
     #[test]
     fn retains_complete_tables_between_review_paragraphs() {

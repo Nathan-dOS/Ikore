@@ -1,5 +1,6 @@
 //! Complete checkpoint artifacts, scoped to the persisted producer and independent of Workspace.
 
+use crate::appearance::geometry::{Side, Surface};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::persistence_service::{
     HitlDecision, StageFailureCheckpoint, StageFailureDecision, StageFailureDetail,
@@ -109,8 +110,7 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .flex_col()
                 .gap_1()
                 .p_3()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .bg(theme::danger_soft())
                 .child(
                     div()
@@ -120,7 +120,7 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 )
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_ellipsis()
                         .child(title),
                 )
@@ -168,6 +168,7 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                                     .px_2()
                                     .py_1()
                                     .rounded_md()
+                                    .control_corners()
                                     .text_xs()
                                     .cursor_pointer()
                                     .bg(if selected {
@@ -259,8 +260,7 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .flex_shrink_0()
                     .min_w_0()
                     .p_3()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -316,8 +316,7 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .flex_shrink_0()
                     .min_w_0()
                     .p_3()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .child(
                         div()
                             .mb_1()
@@ -335,14 +334,14 @@ fn failure_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             div()
                 .debug_selector(|| "failure-decision-bar".into())
                 .flex_shrink_0()
-                .min_h(px(54.0))
+                .min_h(px(42.0))
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .p_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .gap(px(6.0))
+                .px_1()
+                .py(px(7.0))
+                .divider(Side::Top)
                 .when(can_grant, |bar| {
                     bar.child(crate::widgets::btn(
                         "failure-grant-scope",
@@ -497,8 +496,8 @@ fn validation_failure_card(
     context: &ikore_core::orchestration::composition::recovery::ValidationFailureContextV1,
 ) -> AnyElement {
     div().debug_selector(|| "failure-validation-evidence".into())
-        .flex().flex_col().gap_2().p_3().rounded_md().bg(theme::surface_raised())
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Validation results"))
+        .flex().flex_col().gap_2().p_3().rounded_md().card_corners().bg(theme::surface_raised())
+        .child(div().font_weight(theme::strong()).child("Validation results"))
         .child(div().text_sm().child("The revision agent receives a bounded selection of this evidence automatically. You can add guidance without writing code or copying diagnostics."))
         .children(context.checks.iter().map(|check| {
             div().min_w_0().flex().flex_col().gap_1()
@@ -541,6 +540,7 @@ fn rejected_output(detail: &StageFailureDetail) -> AnyElement {
                         .overflow_y_scroll()
                         .p_2()
                         .rounded_sm()
+                        .card_corners()
                         .bg(theme::surface_raised())
                         .text_xs()
                         .child(raw),
@@ -577,8 +577,7 @@ pub(crate) fn verification_error_panel(model: &AppModel, cx: &mut Context<AppMod
                 .flex_col()
                 .gap_1()
                 .p_3()
-                .border_b_1()
-                .border_color(theme::border())
+                .divider(Side::Bottom)
                 .bg(theme::danger_soft())
                 .child(
                     div()
@@ -588,7 +587,7 @@ pub(crate) fn verification_error_panel(model: &AppModel, cx: &mut Context<AppMod
                 )
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_ellipsis()
                         .child(format!(
                             "{stage_name} verifier failed — {}",
@@ -617,9 +616,9 @@ pub(crate) fn verification_error_panel(model: &AppModel, cx: &mut Context<AppMod
                 .child(
                     div()
                         .p_3()
-                        .rounded_md()
+                        .rounded_md().card_corners()
                         .border_1()
-                        .border_color(theme::border())
+                        .border_color(theme::border()).frame()
                         .bg(theme::surface_raised())
                         .text_xs()
                         .child(checkpoint.error_message),
@@ -640,14 +639,14 @@ pub(crate) fn verification_error_panel(model: &AppModel, cx: &mut Context<AppMod
             div()
                 .debug_selector(|| "verification-error-decision-bar".into())
                 .flex_shrink_0()
-                .min_h(px(54.0))
+                .min_h(px(42.0))
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .p_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .gap(px(6.0))
+                .px_1()
+                .py(px(7.0))
+                .divider(Side::Top)
                 .child(crate::widgets::btn(
                     "verification-error-retry",
                     "Retry verifier",
@@ -733,7 +732,6 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
     let selected = hitl.selected_document;
     let source = hitl.show_source;
     let show_feedback = hitl.show_feedback;
-    let expanded = pulsations.diff_expanded;
     let documents = hitl.documents.clone();
     let protected_view = documents
         .iter()
@@ -908,65 +906,33 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                 model.set_confirm_hitl_reject(true, cx);
             }
         }))
-        .child(
-            div()
-                .flex_shrink_0()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .p_3()
-                .border_b_1()
-                .border_color(theme::border())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .child("CHECKPOINT REVIEW"),
-                        )
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_ellipsis()
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("review-expand")
-                        .debug_selector(|| "review-expand".into())
-                        .px_3()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(theme::surface_raised())
-                        .cursor_pointer()
-                        .on_click(cx.listener(|model, _, _, cx| model.toggle_pulsation_diff(cx)))
-                        .child(if expanded {
-                            "Show pulsations"
-                        } else {
-                            "Expand review"
-                        }),
-                ),
-        )
+        // With its documents on screen the run over the tabs already says what this is.
+        .when(documents.is_empty(), |panel| {
+            panel.child(
+                div()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .px_3()
+                    .pt_2()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme::text_muted())
+                    .child(title),
+            )
+        })
         .when(!documents.is_empty(), |panel| {
             panel.child(
                 div()
                     .id("review-document-tabs")
                     .flex_shrink_0()
                     .min_w_0()
-                    .h(px(40.0))
+                    .h(px(36.0))
                     .overflow_x_scroll()
                     .flex()
+                    .items_center()
                     .gap_1()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(theme::border())
+                    .px_1()
+                    .divider(Side::Bottom)
                     .when(has_brief_tab, |tabs| {
                         tabs.child(
                             div()
@@ -975,16 +941,13 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_1()
-                                .rounded_sm()
-                                .text_sm()
-                                .bg(if showing_brief {
-                                    theme::accent_soft()
-                                } else {
-                                    theme::surface_raised()
-                                })
+                                .gap(px(6.0))
+                                .h(px(24.0))
+                                .px(px(9.0))
+                                .rounded(px(6.0)).control_corners()
+                                .text_size(px(12.5))
+                                .when(showing_brief, |tab| tab.bg(theme::accent_soft()))
+                                .hover(|style| style.bg(theme::hover_bg()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|model, _, window, cx| {
                                     model.set_confirm_hitl_reject(false, cx);
@@ -997,7 +960,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                                 }))
                                 .child(crate::widgets::icon(
                                     crate::icons::Icon::Eye,
-                                    px(14.0),
+                                    px(13.0),
                                     theme::accent(),
                                 ))
                                 .child("Brief")
@@ -1023,15 +986,15 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .text_sm()
-                            .bg(if index == selected && !showing_brief {
-                                theme::accent_soft()
-                            } else {
-                                theme::surface_raised()
+                            .h(px(24.0))
+                            .line_height(px(24.0))
+                            .px(px(9.0))
+                            .rounded(px(6.0)).control_corners()
+                            .text_size(px(12.5))
+                            .when(index == selected && !showing_brief, |tab| {
+                                tab.bg(theme::accent_soft())
                             })
+                            .hover(|style| style.bg(theme::hover_bg()))
                             .cursor_pointer()
                             .on_click(cx.listener(move |model, _, _, cx| {
                                 model.set_confirm_hitl_reject(false, cx);
@@ -1077,6 +1040,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                             .px_2()
                             .py_1()
                             .rounded_sm()
+                            .control_corners()
                             .bg(theme::surface_raised())
                             .text_sm()
                             .cursor_pointer()
@@ -1100,6 +1064,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                             .px_2()
                             .py_1()
                             .rounded_sm()
+                            .control_corners()
                             .bg(theme::surface_raised())
                             .text_sm()
                             .cursor_pointer()
@@ -1110,7 +1075,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                     ),
             )
         })
-        .when(protected_view, |panel| panel.child(div().px_3().py_2().text_xs().text_color(theme::warning())
+        .when(protected_view, |panel| panel.child(div().px_3().py_2().text_xs().text_color(theme::words(theme::warning()))
             .child("Sanitized review view: protected regions are masked. Approval still refers to the original candidate; local file bytes are preserved.")))
         .when_some(legacy_notice, |panel, notice| {
             panel.child(div().flex_shrink_0().px_3().py_2().child(notice))
@@ -1156,6 +1121,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                                 .px_3()
                                 .py_2()
                                 .rounded_md()
+                                .control_corners()
                                 .bg(theme::surface_raised())
                                 .cursor_pointer()
                                 .on_click(cx.listener(|model, _, _, cx| {
@@ -1174,7 +1140,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                                 .min_w_0()
                                 .w_full()
                                 .whitespace_normal()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_sm()
                                 .line_height(px(22.0))
                                 .child(document.artifact.content),
@@ -1188,7 +1154,8 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
             div()
                 .id("review-validation")
                 .flex_shrink_0()
-                .h(px(28.0))
+                .when(decision_error.is_some(), |row| row.h(px(28.0)))
+                .when(decision_error.is_none(), |row| row.h(px(8.0)))
                 .overflow_y_scroll()
                 .px_3()
                 .text_sm()
@@ -1201,8 +1168,7 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                     .flex_shrink_0()
                     .px_3()
                     .py_2()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .child(
                         div()
                             .mb_1()
@@ -1220,14 +1186,14 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
             div()
                 .debug_selector(|| "review-decision-bar".into())
                 .flex_shrink_0()
-                .min_h(px(54.0))
+                .min_h(px(42.0))
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .p_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .gap(px(6.0))
+                .px_1()
+                .py(px(7.0))
+                .divider(Side::Top)
                 .when(has_marks, |bar| {
                     bar.child(
                         div()
@@ -1319,6 +1285,23 @@ pub(crate) fn review_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .into_any_element()
 }
 
+pub(crate) fn hitl_button_frame(
+    id: &'static str,
+    variant: crate::widgets::ButtonVariant,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::button_frame(
+        div().id(id).debug_selector(move || id.into()).tab_index(0),
+        variant,
+        enabled,
+    )
+    .h(px(26.0))
+    .button_space(10., 0.)
+    .rounded(px(theme::RADIUS_BTN))
+    .control_corners()
+    .text_size(px(12.5))
+}
+
 /// `primary` marks the button the developer's own flags point to (ADR-027 M2).
 fn hitl_button(
     id: &'static str,
@@ -1333,18 +1316,14 @@ fn hitl_button(
     } else {
         crate::widgets::ButtonVariant::Secondary
     };
-    crate::widgets::button_frame(
-        div().id(id).debug_selector(move || id.into()).tab_index(0),
-        variant,
-        enabled,
-    )
-    .when(enabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            model.set_confirm_hitl_reject(false, cx);
-            model.apply_hitl_decision(decision, cx);
-        }))
-    })
-    .child(label.into())
+    hitl_button_frame(id, variant, enabled)
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                model.set_confirm_hitl_reject(false, cx);
+                model.apply_hitl_decision(decision, cx);
+            }))
+        })
+        .child(label.into())
 }
 
 fn hitl_reject_button(
@@ -1354,26 +1333,22 @@ fn hitl_reject_button(
     confirming: bool,
     cx: &mut Context<AppModel>,
 ) -> impl IntoElement {
-    crate::widgets::button_frame(
-        div().id(id).debug_selector(move || id.into()).tab_index(0),
-        crate::widgets::ButtonVariant::Danger,
-        enabled,
-    )
-    // The armed second click is a solid danger fill: it must not look like the first.
-    .when(enabled && confirming, |button| {
-        button
-            .bg(theme::danger())
-            .border_color(theme::danger())
-            .text_color(theme::canvas())
-    })
-    .when(enabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| {
-            if confirming {
-                model.apply_hitl_decision(HitlDecision::Reject, cx);
-            } else {
-                model.set_confirm_hitl_reject(true, cx);
-            }
-        }))
-    })
-    .child(label)
+    hitl_button_frame(id, crate::widgets::ButtonVariant::Danger, enabled)
+        // The armed second click is a solid danger fill: it must not look like the first.
+        .when(enabled && confirming, |button| {
+            button
+                .bg(theme::danger())
+                .border_color(theme::danger())
+                .text_color(theme::canvas())
+        })
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| {
+                if confirming {
+                    model.apply_hitl_decision(HitlDecision::Reject, cx);
+                } else {
+                    model.set_confirm_hitl_reject(true, cx);
+                }
+            }))
+        })
+        .child(label)
 }

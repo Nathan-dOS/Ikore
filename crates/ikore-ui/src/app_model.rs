@@ -43,7 +43,6 @@ use ikore_core::{AppCore, AppEvent};
 use ikore_editor::{EditorSelection, EditorSnapshot, TextPosition};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::activity::{ActivityEntry, ActivityKind};
 use crate::agents::{
     AgentIdentifier, AgentsBackend, AgentsDashboardSnapshot, AgentsModel, ApiActivityFilter,
     CliModelPickerState, CliModelPickerTarget, CoreAgentsBackend,
@@ -52,7 +51,6 @@ use crate::chat::{
     ChatBackend, ChatEventOutcome, ChatModel, ChatOperation, ChatTargetEdit, CoreChatBackend,
 };
 use crate::errors::UiCommandError;
-use crate::flow::FlowTarget;
 use crate::icons::Icon;
 use crate::lifecycle::LifecycleState;
 use crate::logs::{CoreLogsBackend, LogsBackend, LogsModel, SequenceClassification};
@@ -75,7 +73,6 @@ use crate::workspace::{
     AUTOSAVE_DEBOUNCE, BrownfieldOnboardingState, CoreWorkspaceBackend, WorkspaceBackend,
     WorkspaceEditorModel, WorkspaceTabModel,
 };
-use ikore_core::embedding_service::ModelPullEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
@@ -88,12 +85,13 @@ pub enum AppView {
     Notes,
     Canvas,
     Agents,
+    Learning,
     Settings,
     Logs,
 }
 
 impl AppView {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Home,
         Self::Forge,
         Self::Workspace,
@@ -103,6 +101,7 @@ impl AppView {
         Self::Notes,
         Self::Canvas,
         Self::Agents,
+        Self::Learning,
         Self::Settings,
         Self::Logs,
     ];
@@ -118,6 +117,7 @@ impl AppView {
             Self::Notes => "notes",
             Self::Canvas => "canvas",
             Self::Agents => "agents",
+            Self::Learning => "learning",
             Self::Settings => "settings",
             Self::Logs => "logs",
         }
@@ -129,11 +129,12 @@ impl AppView {
             Self::Workspace => "Workspace & HITL",
             Self::Pulsations => "Pulsations & Pipeline",
             Self::Forge => "Forge — Tasks & Features",
-            Self::Vault => "Vault & Graph",
+            Self::Vault => "Observatory & Vault",
             Self::Chat => "Chat / Companion",
             Self::Notes => "Notes / Scribe",
             Self::Canvas => "Canvas / Architecture",
-            Self::Agents => "Agents & Terminais",
+            Self::Agents => "Pipelines & Agents",
+            Self::Learning => "Learning",
             Self::Settings => "Settings & AI Runtime",
             Self::Logs => "Logs & Observability",
         }
@@ -145,17 +146,18 @@ impl AppView {
             Self::Workspace => "Workspace",
             Self::Pulsations => "Pulsations",
             Self::Forge => "Forge",
-            Self::Vault => "Vault",
+            Self::Vault => "Observatory",
             Self::Chat => "Companion",
             Self::Notes => "Notes",
             Self::Canvas => "Canvas",
-            Self::Agents => "Agents",
+            Self::Agents => "Pipelines",
+            Self::Learning => "Learning",
             Self::Settings => "Settings",
             Self::Logs => "Logs",
         }
     }
 
-    /// Rail / tooltip glyph for the view.
+    /// Rail / tooltip glyph for the view (unified Proposta B Pulso icons).
     pub(crate) const fn icon(self) -> Icon {
         match self {
             Self::Home => Icon::House,
@@ -166,7 +168,8 @@ impl AppView {
             Self::Chat => Icon::MessageSquare,
             Self::Notes => Icon::NotebookPen,
             Self::Canvas => Icon::Network,
-            Self::Agents => Icon::Bot,
+            Self::Agents => Icon::Workflow,
+            Self::Learning => Icon::BookOpen,
             Self::Settings => Icon::Settings,
             Self::Logs => Icon::ScrollText,
         }
@@ -178,22 +181,24 @@ impl AppView {
             Self::Workspace => "Files, tabs, editor, preview, and HITL review",
             Self::Pulsations => "Executions, checkpoints, and human decisions",
             Self::Forge => "Task backlog, discovery, and feature planning",
-            Self::Vault => "Markdown notes, links, and workspace context",
+            Self::Vault => "Codebase map, notes, and Sky semantic index",
             Self::Chat => "Conversation, streaming, and read-only tools",
             Self::Notes => "Loose ideas the Notes Scribe turns into structured notes",
             Self::Canvas => "Native diagrams, connected shapes, and project drawings",
-            Self::Agents => "CLI/API execution of the seven canonical agents",
-            Self::Settings => "Providers, LLM routing, and local preferences",
+            Self::Agents => "Pipelines, agents, terminals, and live execution graph",
+            Self::Learning => "What past runs teach the next ones",
+            Self::Settings => "Providers, LLM routing, appearance, and keyboard shortcuts",
             Self::Logs => "Typed events and runtime diagnostics",
         }
     }
 
-    /// `"tasks"` and `"feature-forge"` are the pre-consolidation ids (see the UI flow plan Part
-    /// 1.1); sessions persisted before the merge still restore correctly through the unified Forge
-    /// view.
+    /// Resolves persisted and alias view IDs (`"tasks"`, `"feature-forge"`, `"observatory"`,
+    /// `"pipelines"`, `"learning"`).
     pub fn from_id(id: &str) -> Self {
         match id {
             "tasks" | "feature-forge" => Self::Forge,
+            "observatory" => Self::Vault,
+            "pipelines" => Self::Agents,
             _ => Self::ALL
                 .into_iter()
                 .find(|view| view.id() == id)
@@ -220,14 +225,9 @@ impl AppTab {
 
     pub const fn sub_views(self) -> &'static [AppView] {
         match self {
-            Self::Agent => &[AppView::Agents, AppView::Logs],
             Self::Engine => &[AppView::Forge, AppView::Pulsations, AppView::Vault],
-            Self::Companion => &[
-                AppView::Chat,
-                AppView::Notes,
-                AppView::Canvas,
-                AppView::Workspace,
-            ],
+            Self::Agent => &[AppView::Agents, AppView::Logs, AppView::Learning],
+            Self::Companion => &[AppView::Chat, AppView::Notes, AppView::Workspace],
         }
     }
 
@@ -257,7 +257,7 @@ impl AppTab {
 }
 
 #[derive(Debug)]
-struct LoadedTab {
+pub(crate) struct LoadedTab {
     relative_path: String,
     content: String,
     base_content: String,
@@ -269,18 +269,16 @@ struct LoadedTab {
     load_error: Option<String>,
 }
 
-struct RestoredSession {
-    project_id: String,
-    root_path: String,
-    tree: Vec<FileNode>,
-    session: Option<UiSessionState>,
-    tabs: Vec<LoadedTab>,
-    notice: Option<String>,
-    brownfield_status: Option<BrownfieldOnboardingStatus>,
+pub(crate) struct RestoredSession {
+    pub(crate) project_id: String,
+    pub(crate) root_path: String,
+    pub(crate) tree: Vec<FileNode>,
+    pub(crate) session: Option<UiSessionState>,
+    pub(crate) tabs: Vec<LoadedTab>,
+    pub(crate) notice: Option<String>,
+    pub(crate) brownfield_status: Option<BrownfieldOnboardingStatus>,
 }
 
-/// Repeated Forge/watcher events inside this window collapse into one activity line.
-const ACTIVITY_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 /// How often Review re-reads a Visualizer note still being written (ADR-027 M5).
 const VISUALIZER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 /// ADR-034 M3: shown when Approve needs an acknowledgement and the feedback is empty.
@@ -311,8 +309,12 @@ pub struct TabBadges {
 pub struct AppModel {
     pub(crate) core: Option<Arc<AppCore>>,
     pub(crate) companion_dock: crate::companion_dock::CompanionDockUi,
+    /// The Companion over every project: the tab's list, filters and records (4E).
+    pub(crate) companion: crate::companion_hub::CompanionHub,
+    /// Settings pages over the host's own commands (`S13`).
+    pub(crate) host_settings: crate::settings_host::HostSettings,
     pub(crate) forge: crate::forge::ForgeUi,
-    pub(crate) notes: crate::notes::NotesUi,
+    pub(crate) notes: crate::notes_v4::NotesUi,
     pub(crate) canvas: crate::canvas::CanvasUi,
     /// The Agents canvas: layout, physics, pan and zoom (feature 25, M1).
     pub(crate) agents_canvas: crate::agents_canvas::AgentsCanvas,
@@ -330,15 +332,12 @@ pub struct AppModel {
     pub(crate) vault_backend: Option<Arc<dyn VaultBackend>>,
     pub(crate) settings_backend: Option<Arc<dyn SettingsBackend>>,
     pub(crate) agents_backend: Option<Arc<dyn AgentsBackend>>,
-    logs_backend: Option<Arc<dyn LogsBackend>>,
+    pub(crate) logs_backend: Option<Arc<dyn LogsBackend>>,
     pub(crate) chat_backend: Option<Arc<dyn ChatBackend>>,
     pub navigation: Entity<NavigationModel>,
     pub workspace: Entity<WorkspaceEditorModel>,
     pub pulsations: Entity<PulsationsModel>,
     pub(crate) agents_split: Entity<crate::split_pane::SplitPaneState>,
-    pub(crate) pulsations_split: Entity<crate::split_pane::SplitPaneState>,
-    pub(crate) workspace_tree_split: Entity<crate::split_pane::SplitPaneState>,
-    pub(crate) workspace_context_split: Entity<crate::split_pane::SplitPaneState>,
     /// Feature list against the section body, shared by every Forge section.
     pub(crate) forge_feature_split: Entity<crate::split_pane::SplitPaneState>,
     /// Incubation only: conversation against the proposed specification.
@@ -348,7 +347,6 @@ pub struct AppModel {
     /// proportions.
     pub(crate) forge_triage_split: Entity<crate::split_pane::SplitPaneState>,
     /// Notes: the capture and list column against the selected note.
-    pub(crate) notes_split: Entity<crate::split_pane::SplitPaneState>,
     /// Vault: files/search column | (graph | inspector).
     pub(crate) vault_files_split: Entity<crate::split_pane::SplitPaneState>,
     pub(crate) vault_detail_split: Entity<crate::split_pane::SplitPaneState>,
@@ -368,6 +366,10 @@ pub struct AppModel {
     pub(crate) shell_focus: gpui::FocusHandle,
     /// The first frame took the keyboard; a deliberate blur later still leaves none.
     pub(crate) shell_focus_claimed: bool,
+    /// Takes the keyboard back when what had it leaves the screen.
+    pub(crate) shell_focus_lost: Option<gpui::Subscription>,
+    /// What had the keyboard in the last frame, kept through the paint that may remove it.
+    pub(crate) focus_owner: Option<gpui::FocusHandle>,
     /// Notes of flagged brief items, by item index, for the checkpoint in
     /// `brief_notes_scope` (ADR-024 M2). Never persisted.
     pub(crate) brief_notes: HashMap<usize, Entity<NativeTextInput>>,
@@ -393,9 +395,6 @@ pub struct AppModel {
     question_subscriptions: Vec<Subscription>,
     pub(crate) artifact_preview_page: usize,
     pub(crate) vault_search_input: Entity<NativeTextInput>,
-    /// The search over the project's Companion conversations (PD11).
-    pub(crate) chat_search_input: Entity<NativeTextInput>,
-    pub(crate) chat_search_task: Option<Task<()>>,
     pub(crate) vault_rename_input: Entity<NativeTextInput>,
     pub(crate) settings_connection_name_input: Entity<NativeTextInput>,
     pub(crate) settings_connection_model_input: Entity<NativeTextInput>,
@@ -452,14 +451,13 @@ pub struct AppModel {
     pub(crate) settings: Entity<SettingsModel>,
     /// The Settings modal (search, focus, scroll); page and drill-in state live in `settings`.
     pub(crate) settings_modal: crate::settings_modal::SettingsModalState,
-    /// Home's seven-day usage read (the charts' other data come from existing snapshots).
-    pub(crate) home_stats: crate::home_stats::HomeStatsState,
+    /// The Home: every project at once (`4D5a`).
+    pub(crate) home_v4: crate::home_v4::HomeV4,
+    pub(crate) forge_v4: crate::forge_v4::ForgeV4,
     pub(crate) logs: Entity<LogsModel>,
     active_view: AppView,
     /// Wall-clock `HH:MM` shown in the status bar; refreshed by the lifecycle poll.
     footer_clock: SharedString,
-    /// Home's "recent activity": one line per milestone across every event family.
-    pub(crate) activity: crate::activity::ActivityFeed,
     status: SharedString,
     event_count: u64,
     needs_resync: bool,
@@ -570,7 +568,7 @@ pub struct AppModel {
     chat_target_task: Option<Task<()>>,
     chat_resync_tasks: HashMap<String, Task<()>>,
     session_task: Option<Task<()>>,
-    performance_probe: Option<crate::performance::FrameLatencyProbe>,
+    pub(crate) performance_probe: Option<crate::performance::FrameLatencyProbe>,
     pub(crate) confirm_workspace_overwrite: Option<String>,
     pub(crate) confirm_hitl_reject: bool,
     pub(crate) confirm_stage_reject: bool,
@@ -585,6 +583,44 @@ pub struct AppModel {
     /// appears, instead of only surfacing the "review(s) waiting" notice. See the UI flow plan
     /// Part 4.3; toggled from Settings > Runtime.
     pub(crate) auto_open_review: bool,
+    /// The draft of a profile in Settings (`4G`).
+    pub(crate) appearance_editor: crate::settings_appearance::AppearanceEditor,
+    /// The last save of the appearance this window told about.
+    pub(crate) appearance_seen: Option<(u64, bool)>,
+    /// App-level reduced motion override (`ui.reduced_motion`).
+    pub(crate) app_reduced_motion: bool,
+    /// `Ctrl+K` Command Palette (`OV12`).
+    pub(crate) command_palette: crate::command_palette::CommandPaletteState,
+    /// Single-page shell transition & `g`-chord state (`N200`, `N201`, `N238`).
+    pub(crate) shell_motion: crate::shell_commands::ShellMotionState,
+    /// Optional read-only branch currently being inspected (`N304`, sidebar branches).
+    pub(crate) inspected_branch: Option<String>,
+    /// Per-project remembered place (`UF8`).
+    pub(crate) project_places: HashMap<String, crate::shell_commands::ProjectPlaceState>,
+    /// Recent named command receipts (`N157`).
+    pub(crate) command_history: Vec<crate::shell_commands::UiCommandReceipt>,
+    /// Env-gated offline visual QA driver (`4A.5`).
+    pub(crate) visual_qa: Option<crate::visual_qa::VisualQaSession>,
+    /// Unified v4 `Pipelines` screen state (`4B`: Canvas, Terminals, Resources, Prompt Editor, Skills Chest).
+    pub(crate) pipelines_v4: crate::pipelines_v4::PipelinesV4State,
+    /// The `Pulsations` screen (`4D2`): what ran, on its lanes and in its replay.
+    pub(crate) pulsations_v4: crate::pulsations_v4::PulsationsV4,
+    pub(crate) logs_v4: crate::logs_v4::LogsV4,
+    /// The `Workspace` screen (`4D4`): the reading room of the project.
+    pub(crate) workspace_v4: crate::workspace_v4::WorkspaceV4,
+    /// The `Observatory` screen (`4D1`): the Sky of the repository.
+    pub(crate) observatory_v4: crate::observatory_v4::ObservatoryV4,
+    /// What waits for the developer in every project, and the card that answers it (`N163`).
+    pub(crate) needs_you: crate::needs_you::NeedsYouState,
+    /// The review of a checkpoint, over the screen (`N48`).
+    pub(crate) checkpoint_review: Option<crate::checkpoint_review::CheckpointReview>,
+    /// The place a visit comes back to, and the one it is coming back to now (`N163`).
+    pub(crate) visit: Option<crate::checkpoint_review::visit::Visit>,
+    pub(crate) visit_landing: Option<crate::checkpoint_review::visit::Place>,
+    /// The visit is on its way there: what it opens does not end it.
+    pub(crate) visit_opening: Option<std::time::Instant>,
+    /// A decision to show once its project is open.
+    pub(crate) visit_decision: Option<ikore_core::orchestration::decisions::PendingDecision>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -609,12 +645,20 @@ impl AppModel {
         );
         let sky_backend: Arc<dyn crate::sky::SkyBackend> =
             Arc::new(crate::sky::CoreSkyBackend::new(Arc::clone(&core)));
+        let observatory_backend = Arc::new(
+            crate::observatory_v4::backend::CoreObservatoryBackend::new(Arc::clone(&core)),
+        );
         let mut model = Self::build(
             Some(core),
             Some(session_persistence),
             Some(workspace_backend),
             cx,
         );
+        model.observatory_v4.backend = Some(observatory_backend);
+        model.workspace_v4.backend = model.core.clone().map(|core| {
+            Arc::new(crate::workspace_v4::backend::CoreReadingBackend::new(core))
+                as Arc<dyn crate::workspace_v4::backend::ReadingBackend>
+        });
         model.pulsations_backend = Some(pulsations_backend);
         model.vault_backend = Some(vault_backend);
         model.settings_backend = Some(settings_backend);
@@ -632,7 +676,11 @@ impl AppModel {
         cx.on_app_quit(|model, cx| model.flush_pending_session(cx))
             .detach();
         model.restore_last_session(cx);
+        model.hydrate_ui_preferences(cx);
+        model.hydrate_pipelines_v4_local_state(cx);
         model.performance_probe = crate::performance::start_probe();
+        model.quota.measured = model.performance_probe.is_some();
+        model.visual_qa = crate::visual_qa::VisualQaSession::from_environment();
         model
     }
 
@@ -731,48 +779,59 @@ impl AppModel {
             .max_rows(4)
         });
         let preparation_threshold_input =
-            cx.new(|cx| NativeTextInput::new("Threshold from 0 to 100", cx));
-        let composition_override_model_input =
-            cx.new(|cx| NativeTextInput::new("Model id (empty = inherit from the stage)", cx));
-        let cargo_toolchain_input = cx
-            .new(|cx| NativeTextInput::new("Installed toolchain (empty = project selection)", cx));
-        let cargo_additional_inputs_input = cx
-            .new(|cx| NativeTextInput::new("Extra input paths/globs, separated by semicolons", cx));
+            cx.new(|cx| NativeTextInput::new("Threshold from 0 to 100", cx).compact());
+        let composition_override_model_input = cx.new(|cx| {
+            NativeTextInput::new("Model id (empty = inherit from the stage)", cx).compact()
+        });
+        let cargo_toolchain_input = cx.new(|cx| {
+            NativeTextInput::new("Installed toolchain (empty = project selection)", cx).compact()
+        });
+        let cargo_additional_inputs_input = cx.new(|cx| {
+            NativeTextInput::new("Extra input paths/globs, separated by semicolons", cx).compact()
+        });
         let cargo_timeout_input =
-            cx.new(|cx| NativeTextInput::new("Timeout in seconds (1–900)", cx));
-        let sanitization_path_input =
-            cx.new(|cx| NativeTextInput::new("Repository path, e.g. tests/fixtures/client.rs", cx));
-        let sanitization_reason_input =
-            cx.new(|cx| NativeTextInput::new("Why is this occurrence a synthetic fixture?", cx));
+            cx.new(|cx| NativeTextInput::new("Timeout in seconds (1–900)", cx).compact());
+        let sanitization_path_input = cx.new(|cx| {
+            NativeTextInput::new("Repository path, e.g. tests/fixtures/client.rs", cx).compact()
+        });
+        let sanitization_reason_input = cx.new(|cx| {
+            NativeTextInput::new("Why is this occurrence a synthetic fixture?", cx).compact()
+        });
         let risk_globs_input = cx.new(|cx| {
             NativeTextInput::new(
                 "More sensitive paths, one glob per line (e.g. billing/**)",
                 cx,
             )
+            .compact()
         });
         let risk_medium_checks_input = cx.new(|cx| {
-            NativeTextInput::new("Checks required from medium risk, comma-separated", cx)
+            NativeTextInput::new("Checks required from medium risk, comma-separated", cx).compact()
         });
-        let risk_high_checks_input =
-            cx.new(|cx| NativeTextInput::new("Checks required at high risk, comma-separated", cx));
-        let context_limit_input =
-            cx.new(|cx| NativeTextInput::new("Context budget: 2,000 to 80,000 characters", cx));
+        let risk_high_checks_input = cx.new(|cx| {
+            NativeTextInput::new("Checks required at high risk, comma-separated", cx).compact()
+        });
+        let context_limit_input = cx.new(|cx| {
+            NativeTextInput::new("Context budget: 2,000 to 80,000 characters", cx).compact()
+        });
         let vault_search_input = cx.new(|cx| NativeTextInput::new("Text or regex", cx));
-        let chat_search_input = cx.new(|cx| NativeTextInput::new("Search conversations", cx));
         let vault_rename_input = cx.new(|cx| NativeTextInput::new("New note name", cx));
         let settings_connection_name_input =
-            cx.new(|cx| NativeTextInput::new("Connection name", cx));
+            cx.new(|cx| NativeTextInput::new("Connection name", cx).compact());
         let settings_connection_model_input =
-            cx.new(|cx| NativeTextInput::new("Default model", cx));
+            cx.new(|cx| NativeTextInput::new("Default model", cx).compact());
         let settings_connection_endpoint_input =
-            cx.new(|cx| NativeTextInput::new("Custom endpoint", cx));
-        let settings_connection_secret_input = cx
-            .new(|cx| NativeTextInput::new("API key (will not be displayed again)", cx).obscured());
-        let settings_route_name_input = cx.new(|cx| NativeTextInput::new("Route name", cx));
+            cx.new(|cx| NativeTextInput::new("Custom endpoint", cx).compact());
+        let settings_connection_secret_input = cx.new(|cx| {
+            NativeTextInput::new("API key (will not be displayed again)", cx)
+                .compact()
+                .obscured()
+        });
+        let settings_route_name_input =
+            cx.new(|cx| NativeTextInput::new("Route name", cx).compact());
         let settings_project_delete_input =
-            cx.new(|cx| NativeTextInput::new("Type the exact project name", cx));
+            cx.new(|cx| NativeTextInput::new("Type the exact project name", cx).compact());
         let chat_draft_input =
-            cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
+            cx.new(|cx| NativeTextInput::new("Message to Companion", cx).composer());
         let resolution_draft_input =
             cx.new(|cx| NativeTextInput::new("Reply to the Companion", cx).multiline());
         let resolution_synthesis_input = cx.new(|cx| {
@@ -831,35 +890,28 @@ impl AppModel {
                 crate::agents_canvas::SYNTHESIS_MIN_WIDTH,
             )
         });
-        let pulsations_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::new(292.0, 220.0, 480.0, 420.0));
-        let workspace_tree_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::new(220.0, 160.0, 400.0, 480.0));
-        let workspace_context_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.78, 480.0, 180.0));
         let forge_feature_split =
             cx.new(|_| crate::split_pane::SplitPaneState::new(245.0, 180.0, 420.0, 460.0));
         let forge_incubation_split =
             cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.55, 300.0, 260.0));
         let forge_triage_split =
             cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.58, 300.0, 260.0));
-        let notes_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::new(300.0, 240.0, 440.0, 360.0));
         // Right minimum = graph + inspector minimums plus their sash, so the files column
         // never pushes the inspector out at the 960 px window.
         let vault_files_split =
             cx.new(|_| crate::split_pane::SplitPaneState::new(264.0, 200.0, 420.0, 486.0));
         let vault_detail_split =
             cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.62, 260.0, 220.0));
+        let command_palette = crate::command_palette::CommandPaletteState::new(cx);
         let mut subscriptions = vec![
+            cx.observe(&command_palette.input, |model, _, cx| {
+                model.command_palette.selected_index = 0;
+                cx.notify();
+            }),
             cx.observe(&agents_split, |_, _, cx| cx.notify()),
-            cx.observe(&pulsations_split, |_, _, cx| cx.notify()),
-            cx.observe(&workspace_tree_split, |_, _, cx| cx.notify()),
-            cx.observe(&workspace_context_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_feature_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_incubation_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_triage_split, |_, _, cx| cx.notify()),
-            cx.observe(&notes_split, |_, _, cx| cx.notify()),
             cx.observe(&vault_files_split, |_, _, cx| cx.notify()),
             cx.observe(&vault_detail_split, |_, _, cx| cx.notify()),
             cx.observe(&editor, |model, _, cx| {
@@ -923,6 +975,9 @@ impl AppModel {
             cx.observe(&settings_modal.search, |model, _, cx| {
                 model.settings_search_changed(cx)
             }),
+            cx.observe_global::<crate::appearance::service::Service>(|model, cx| {
+                model.appearance_changed(cx)
+            }),
         ];
         subscriptions.extend(
             agent_prompt_inputs
@@ -939,8 +994,10 @@ impl AppModel {
         Self {
             core,
             companion_dock: crate::companion_dock::CompanionDockUi::default(),
+            companion: crate::companion_hub::CompanionHub::default(),
+            host_settings: crate::settings_host::HostSettings::default(),
             forge: crate::forge::ForgeUi::new(cx),
-            notes: crate::notes::NotesUi::new(cx),
+            notes: crate::notes_v4::NotesUi::new(cx),
             canvas: crate::canvas::CanvasUi::new(cx),
             agents_canvas: crate::agents_canvas::AgentsCanvas::new(cx.focus_handle()),
             canvas_authoring: crate::canvas_authoring_ui::CanvasAuthoringUi::default(),
@@ -962,13 +1019,9 @@ impl AppModel {
             workspace,
             pulsations: cx.new(|_| PulsationsModel::default()),
             agents_split,
-            pulsations_split,
-            workspace_tree_split,
-            workspace_context_split,
             forge_feature_split,
             forge_incubation_split,
             forge_triage_split,
-            notes_split,
             vault_files_split,
             vault_detail_split,
             vault: cx.new(|_| VaultModel::default()),
@@ -980,6 +1033,8 @@ impl AppModel {
             failure_override_justification_input,
             review_focus: cx.focus_handle(),
             shell_focus: cx.focus_handle(),
+            shell_focus_lost: None,
+            focus_owner: None,
             shell_focus_claimed: false,
             brief_notes: HashMap::new(),
             brief_notes_scope: None,
@@ -1002,8 +1057,6 @@ impl AppModel {
             question_subscriptions: Vec::new(),
             artifact_preview_page: 0,
             vault_search_input,
-            chat_search_input,
-            chat_search_task: None,
             vault_rename_input,
             settings_connection_name_input,
             settings_connection_model_input,
@@ -1048,11 +1101,11 @@ impl AppModel {
             agents: cx.new(|_| AgentsModel::default()),
             settings: cx.new(|_| SettingsModel::default()),
             settings_modal,
-            home_stats: Default::default(),
+            home_v4: Default::default(),
+            forge_v4: Default::default(),
             logs: cx.new(|_| LogsModel::default()),
             active_view,
             footer_clock: crate::time::current_clock_hhmm().into(),
-            activity: crate::activity::ActivityFeed::default(),
             status: "Ready".into(),
             event_count: 0,
             needs_resync: false,
@@ -1148,6 +1201,26 @@ impl AppModel {
             active_dropdown: None,
             choice_menu: None,
             auto_open_review: false,
+            appearance_editor: crate::settings_appearance::AppearanceEditor::new(cx),
+            appearance_seen: None,
+            app_reduced_motion: crate::motion::app_reduced_motion(),
+            command_palette,
+            shell_motion: crate::shell_commands::ShellMotionState::default(),
+            inspected_branch: None,
+            project_places: HashMap::new(),
+            command_history: Vec::new(),
+            visual_qa: None,
+            pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
+            pulsations_v4: crate::pulsations_v4::PulsationsV4::default(),
+            logs_v4: crate::logs_v4::LogsV4::default(),
+            workspace_v4: crate::workspace_v4::WorkspaceV4::default(),
+            observatory_v4: crate::observatory_v4::ObservatoryV4::default(),
+            needs_you: crate::needs_you::NeedsYouState::new(cx),
+            checkpoint_review: None,
+            visit: None,
+            visit_landing: None,
+            visit_opening: None,
+            visit_decision: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1236,6 +1309,25 @@ impl AppModel {
         }
     }
 
+    /// Puts the core and every backend aside, so the demonstration reads and writes nothing.
+    pub(crate) fn detach_core(&mut self, cx: &mut Context<Self>) -> Option<Arc<AppCore>> {
+        crate::appearance::service::detach(cx);
+        self.workspace_backend = None;
+        self.pulsations_backend = None;
+        self.vault_backend = None;
+        self.settings_backend = None;
+        self.agents_backend = None;
+        self.logs_backend = None;
+        self.chat_backend = None;
+        self.sky.backend = None;
+        self.session_persistence = None;
+        // What was being read is of the place left behind.
+        self.home_v4.stop_reading();
+        self.needs_you.stop_reading();
+        self.projects_sidebar.stop_reading();
+        self.core.take()
+    }
+
     pub fn status(&self) -> &SharedString {
         &self.status
     }
@@ -1274,7 +1366,91 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_agents_canvas);
-            let updates = if agents_canvas {
+            let shell_single_page = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_shell_single_page);
+            let pipelines_v4_scale = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_pipelines_v4_scale);
+            let review = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_review);
+            let companion = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_companion);
+            let pulsations = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_pulsations);
+            let home = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_home);
+            let forge = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_forge);
+            let logs = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_logs);
+            let observatory = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_observatory);
+            let workspace = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_workspace);
+            let notes = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_notes);
+            let rail = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_rail);
+            let preview = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_preview);
+            let apply = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_apply);
+            let updates = if preview {
+                crate::performance_appearance::preview(self, frame, cx)
+            } else if apply {
+                crate::performance_appearance::apply(self, frame, cx)
+            } else if rail {
+                crate::performance_rail::apply(self, frame, cx)
+            } else if notes {
+                crate::performance_notes::apply(self, frame, cx)
+            } else if workspace {
+                crate::performance_workspace::apply(self, frame, cx)
+            } else if observatory {
+                crate::performance_observatory::apply(self, frame, cx)
+            } else if logs {
+                crate::performance_logs::apply(self, frame, cx)
+            } else if forge {
+                crate::performance_forge::apply(self, frame, cx)
+            } else if home {
+                crate::performance_home::apply(self, frame, cx)
+            } else if pulsations {
+                crate::performance_pulsations::apply(self, frame, cx)
+            } else if companion {
+                crate::performance_companion::apply(self, frame, cx)
+            } else if review {
+                crate::performance_review::apply(self, frame, cx)
+            } else if pipelines_v4_scale {
+                crate::performance_pipelines_v4::apply(self, frame, cx)
+            } else if shell_single_page {
+                crate::performance_shell::apply(self, frame, cx)
+            } else if agents_canvas {
                 crate::performance_agents_canvas::apply(self, frame, cx)
             } else if agent_dock {
                 crate::performance_agent_dock::apply(self, frame, cx)
@@ -1365,7 +1541,15 @@ impl AppModel {
             },
             engine_running_jobs: pulsations.running_jobs,
             companion_streaming: self.chat.read(cx).streaming_count(),
-            notes_running: self.notes.snapshot.running.len(),
+            // Its dot says there are new notes, or one the Scribe is organizing (`N305`).
+            notes_running: self.notes.snapshot.running.len()
+                + self
+                    .notes
+                    .snapshot
+                    .notes
+                    .iter()
+                    .filter(|note| note.is_new && !note.archived)
+                    .count(),
             clarifications: self.resolution.read(cx).chips.len(),
             agent_fallbacks: agents.fallbacks.len(),
         }
@@ -1380,13 +1564,31 @@ impl AppModel {
         self.close_settings(false, cx);
         if self.active_view != view {
             self.close_cli_model_picker(cx);
+            if view == AppView::Home {
+                self.remember_place_for_home(cx);
+            } else if self.active_view == AppView::Home {
+                self.leave_home(cx);
+            }
         }
+        // The Workspace begins with the app's sidebar closed, the tree being inside it (`N210`),
+        // and Notes because the wall says the project of each note (`R117`). Leaving them for any
+        // other screen gives it back as it was, unless the developer moved it.
+        let quiet = |view| matches!(view, AppView::Workspace | AppView::Notes);
+        if quiet(view) && !quiet(self.active_view) {
+            if !self.projects_sidebar.user_toggled {
+                self.workspace_v4.sidebar_before = Some(self.projects_sidebar.open);
+                self.projects_sidebar.open = false;
+            }
+        } else if !quiet(view)
+            && let Some(before) = self.workspace_v4.sidebar_before.take()
+            && !self.projects_sidebar.user_toggled
+        {
+            self.projects_sidebar.open = before;
+        }
+        let entering_notes = view == AppView::Notes && self.active_view != AppView::Notes;
         self.active_view = view;
         self.navigation.update(cx, |navigation, _| {
             navigation.active = view;
-        });
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.diff_expanded = false;
         });
         self.confirm_workspace_overwrite = None;
         self.confirm_hitl_reject = false;
@@ -1414,8 +1616,12 @@ impl AppModel {
                 self.hydrate_chat_project(project_id, active_conversation, cx);
             }
         }
+        if view != AppView::Agents {
+            self.drop_pipelines_resource_view();
+        }
         match view {
             AppView::Pulsations => {
+                self.open_pulsations_screen(cx);
                 self.refresh_pulsation_usage(cx);
                 self.refresh_hitl_documents(cx);
                 self.refresh_failure_detail(cx);
@@ -1424,23 +1630,32 @@ impl AppModel {
                     self.refresh_backend_override(id, cx);
                 }
             }
-            AppView::Forge => self.refresh_forge(cx),
+            AppView::Forge => {
+                self.ensure_forge_inputs(cx);
+                self.refresh_forge(cx);
+            }
+            AppView::Notes if entering_notes => self.enter_notes(cx),
             AppView::Notes => self.refresh_notes(cx),
             AppView::Canvas => self.refresh_canvas(cx),
             // Both explorers show the same tree; either one opening consumes the stale marker.
             AppView::Vault | AppView::Workspace if self.vault.read(cx).stale => {
                 self.schedule_vault_refresh(cx);
-                if view == AppView::Vault && self.sky.vault_section == crate::sky::VaultSection::Sky
-                {
-                    self.refresh_sky_overview(cx);
+                if view == AppView::Vault {
+                    self.open_observatory_screen(cx);
                 }
             }
-            AppView::Vault if self.sky.vault_section == crate::sky::VaultSection::Sky => {
-                self.refresh_sky_overview(cx);
+            AppView::Vault => self.open_observatory_screen(cx),
+            AppView::Agents => {
+                self.refresh_agents(cx);
+                if self.pipelines_v4.tiles.is_empty() {
+                    self.refresh_pipelines_v4(cx);
+                }
+                if self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Resources {
+                    self.open_pipelines_resource_view(cx);
+                }
             }
-            AppView::Agents => self.refresh_agents(cx),
             AppView::Logs => self.refresh_logs(cx),
-            AppView::Home => self.refresh_home_stats(false, cx),
+            AppView::Home => self.open_home(cx),
             _ => {}
         }
         self.sync_viewing_execution(cx);
@@ -1452,8 +1667,20 @@ impl AppModel {
     /// detail on screen, or `None` when the user is on another view (`G8`).
     pub(crate) fn active_viewing_execution_id(&self, cx: &gpui::App) -> Option<String> {
         match self.active_view {
-            AppView::Pulsations => self.pulsations.read(cx).active_id(),
+            AppView::Pulsations => {
+                let state = &self.pulsations_v4;
+                state
+                    .run()
+                    .map(|run| state.pulses.runs[run].data.id.clone())
+            }
             AppView::Agents => {
+                if let crate::pipelines_v4::PipelinesZoom::InsidePipeline {
+                    execution_id: Some(id),
+                    ..
+                } = &self.pipelines_v4.zoom
+                {
+                    return Some(id.clone());
+                }
                 let agents = self.agents.read(cx);
                 let pipeline_id = agents.selected_pipeline.as_deref().or(
                     match agents.selected_agent.as_ref() {
@@ -1492,9 +1719,15 @@ impl AppModel {
     }
 
     pub fn set_context_rail_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let was_collapsed = self.navigation.read(cx).context_rail_collapsed;
         self.navigation.update(cx, |navigation, _| {
             navigation.context_rail_collapsed = collapsed;
         });
+        if collapsed && !was_collapsed {
+            self.shell_motion.panel_collapsed_at = Some(std::time::Instant::now());
+        } else if !collapsed {
+            self.shell_motion.panel_collapsed_at = None;
+        }
         self.schedule_session_persistence(cx);
         cx.notify();
     }
@@ -1545,38 +1778,11 @@ impl AppModel {
             .as_ref()
             .map(ToString::to_string);
         let message = message.into();
-        if matches!(kind, HeaderNoticeKind::Warning | HeaderNoticeKind::Error) {
-            let target = action.as_ref().map(|action| {
-                FlowTarget::PulsationSection(
-                    action.pulsation_id.clone(),
-                    PulsationDetailSection::Review,
-                )
-            });
-            self.record_activity(ActivityKind::Notice, message.clone(), target, true);
-        }
         self.notifications.queue.set_project(project);
         self.notifications
             .queue
             .push_actionable(kind, message, action);
         cx.notify();
-    }
-
-    /// Appends one line to Home's activity feed. Callers pass a finished milestone, never a
-    /// delta; the feed is what the developer reads after looking away for a minute.
-    pub(crate) fn record_activity(
-        &mut self,
-        kind: ActivityKind,
-        summary: impl Into<SharedString>,
-        target: Option<FlowTarget>,
-        attention: bool,
-    ) {
-        self.activity.push(ActivityEntry {
-            at: std::time::SystemTime::now(),
-            kind,
-            summary: summary.into(),
-            target,
-            attention,
-        });
     }
 
     pub fn choose_workspace(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1617,6 +1823,7 @@ impl AppModel {
     pub(crate) fn open_selected_workspace(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.canvas_can_leave(cx) {
             self.pending_canvas_workspace = Some(path);
+            self.give_the_trip_up(cx);
             self.status = "Saving the drawing before changing projects…".into();
             self.select_view(AppView::Canvas, cx);
             return;
@@ -1642,6 +1849,9 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.ws_may_close(cx) {
+            return false;
+        }
         if self.canvas_can_leave(cx) {
             self.canvas_close_requested = false;
             self.canvas_close_window = None;
@@ -1740,6 +1950,8 @@ impl AppModel {
                     None if consent => "Inventory completed; structural mapping scheduled".into(),
                     None => "Brownfield mapping disabled".into(),
                 };
+                // The Observatory asks the same question.
+                model.read_charge(cx);
                 cx.notify();
             });
         }));
@@ -1839,12 +2051,28 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let relative_path = relative_path.into();
+        self.ws_arrive_from(
+            self.active_view(),
+            self.active_view().short_label().to_owned(),
+        );
+        let line = cursor.map(|cursor| cursor.line + 1);
+        let text_tab = {
+            let lower = relative_path.to_ascii_lowercase();
+            lower.ends_with(".md") || lower.ends_with(".txt")
+        };
+        if self.workspace.read(cx).tab(&relative_path).is_none() && !text_tab {
+            // The reading room opens it; the old editor never held it.
+            self.select_view(AppView::Workspace, cx);
+            self.ws_show(relative_path, line, cx);
+            return;
+        }
         if self.workspace.read(cx).tab(&relative_path).is_some() {
             self.select_workspace_tab(&relative_path, cx);
             if let Some(cursor) = cursor {
                 self.apply_workspace_cursor(cursor, cx);
             }
             self.select_view(AppView::Workspace, cx);
+            self.ws_show(relative_path, line, cx);
             return;
         }
         // Refuse before reading: at the tab cap with every tab holding unsaved work, the file
@@ -1888,6 +2116,7 @@ impl AppModel {
                         model.apply_workspace_cursor(cursor, cx);
                     }
                     model.select_view(AppView::Workspace, cx);
+                    model.ws_show(requested_path.clone(), line, cx);
                     model.status = match evicted {
                         Some(closed) => format!(
                             "File opened: {requested_path} · closed {closed} (tab limit {})",
@@ -1936,6 +2165,13 @@ impl AppModel {
             .update(cx, |workspace, _| workspace.select_tab(relative_path));
         if selected {
             self.restore_editor_for_active(cx);
+            if self.workspace_v4.listed.is_some() {
+                self.ws_open(
+                    crate::workspace_v4::FileKey::project(relative_path),
+                    Default::default(),
+                    cx,
+                );
+            }
             self.status = format!("Active tab: {relative_path}").into();
             self.schedule_session_persistence(cx);
             cx.notify();
@@ -1955,16 +2191,6 @@ impl AppModel {
             self.schedule_session_persistence(cx);
             cx.notify();
         }
-    }
-
-    /// Expands/collapses the Review section's diff surface in Pulsations (hides the pulsation list
-    /// for full-width reading). Formerly a Workspace concept; moved alongside the HITL surface — see
-    /// the UI flow plan Part 1.2.
-    pub fn toggle_pulsation_diff(&mut self, cx: &mut Context<Self>) {
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.diff_expanded = !pulsations.diff_expanded;
-        });
-        cx.notify();
     }
 
     pub fn resolve_workspace_conflict_by_reload(
@@ -2232,67 +2458,20 @@ impl AppModel {
             .iter()
             .map(|pulsation| (pulsation.id.clone(), (pulsation.status, pulsation.stage)))
             .collect();
-        let transitions: Vec<(
-            String,
-            String,
-            PulsationStatus,
-            PulsationStage,
-            Option<String>,
-        )> = if previous_statuses.is_empty() {
-            Vec::new()
-        } else {
-            snapshot
-                .pulsations
-                .iter()
-                .filter(|pulsation| {
-                    previous_statuses
-                        .get(&pulsation.id)
-                        .is_some_and(|(status, stage)| {
-                            *status != pulsation.status || *stage != pulsation.stage
-                        })
-                })
-                .map(|pulsation| {
-                    (
-                        pulsation.id.clone(),
-                        pulsation.feature_name.clone(),
-                        pulsation.status,
-                        pulsation.stage,
-                        pulsation.terminal_reason.clone(),
-                    )
-                })
-                .collect()
-        };
+        let reached_checkpoint = snapshot.pulsations.iter().any(|pulsation| {
+            pulsation.status == PulsationStatus::Checkpoint
+                && previous_statuses
+                    .get(&pulsation.id)
+                    .is_some_and(|(status, stage)| {
+                        *status != pulsation.status || *stage != pulsation.stage
+                    })
+        });
         let active_id = self.pulsations.update(cx, |pulsations, _| {
             pulsations.apply_snapshot(project_id, snapshot, preferred_id)
         });
-        if transitions
-            .iter()
-            .any(|(_, _, status, _, _)| *status == PulsationStatus::Checkpoint)
-            && self.active_view != AppView::Agents
-        {
+        if reached_checkpoint && self.active_view != AppView::Agents {
             // A checkpoint may be a CLI fallback, which only the agents snapshot carries.
             self.refresh_agents_quiet(cx);
-        }
-        for (id, feature, status, stage, terminal_reason) in transitions {
-            let section = match status {
-                PulsationStatus::Checkpoint => PulsationDetailSection::Review,
-                PulsationStatus::Done => PulsationDetailSection::Artifacts,
-                _ => PulsationDetailSection::Overview,
-            };
-            self.record_activity(
-                ActivityKind::Pulsation,
-                format!(
-                    "{} · {} · {}",
-                    feature.trim(),
-                    crate::pipeline_status::step_label(stage),
-                    crate::pulsations::status_label(status, terminal_reason.as_deref())
-                ),
-                Some(FlowTarget::PulsationSection(id, section)),
-                matches!(
-                    status,
-                    PulsationStatus::Failed | PulsationStatus::Checkpoint
-                ),
-            );
         }
         let current_failure = &self.pulsations.read(cx).failure.checkpoint;
         if previous_failure
@@ -2453,7 +2632,7 @@ impl AppModel {
             || self.settings_modal.open
             || self.active_dropdown.is_some()
             || self.notifications.history_open
-            || self.quota.popover_open
+            || self.quota.card.is_some()
             || self.agents.read(cx).active_model_picker.is_some()
             || (self.active_view() == AppView::Chat
                 && !self.chat_draft_input.read(cx).value().trim().is_empty())
@@ -2712,17 +2891,22 @@ impl AppModel {
                 .update(cx, |state, _| state.cleanup.busy = false);
             return;
         };
-        self.cleanup_mutation_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend.cleanup_files(request).await;
-            let _ = this.update(cx, |model, cx| {
+        self.cleanup_mutation_task =
+            Some(cx.spawn(async move |this, cx| {
+                let result = backend.cleanup_files(request).await;
+                let _ = this.update(cx, |model, cx| {
                 model.pulsations.update(cx, |state, _| state.cleanup.busy = false);
                 match result {
                     Ok(report) => {
                         let notice = format!(
-                            "{} file(s) removed, {} kept, {} staging dir(s) cleared. Kept files stay in the base review.",
-                            report.removed_files.len(),
+                            "{} removed, {} kept, {} cleared. Kept files stay in the base review.",
+                            crate::widgets::plural(report.removed_files.len(), "file", "files"),
                             report.kept_files,
-                            report.removed_candidate_dirs
+                            crate::widgets::plural(
+                                report.removed_candidate_dirs,
+                                "staging folder",
+                                "staging folders"
+                            )
                         );
                         model.pulsations.update(cx, |state, _| {
                             state.notice = Some(notice);
@@ -2741,7 +2925,7 @@ impl AppModel {
                 }
                 cx.notify();
             });
-        }));
+            }));
     }
 
     /// Writes the active pulsation's report and hands it to the system's
@@ -3153,7 +3337,6 @@ impl AppModel {
                         if result.is_ok() {
                             pulsations.awaiting_failure =
                                 pulsations.awaiting_failure.saturating_sub(1);
-                            pulsations.diff_expanded = false;
                         }
                     }
                 });
@@ -3286,7 +3469,6 @@ impl AppModel {
                         if result.is_ok() {
                             pulsations.awaiting_failure =
                                 pulsations.awaiting_failure.saturating_sub(1);
-                            pulsations.diff_expanded = false;
                         }
                     }
                 });
@@ -3312,6 +3494,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let pulsation_id = pulsation_id.into();
+        self.want_run_in_pulsations(&pulsation_id);
         let selected = self
             .pulsations
             .update(cx, |pulsations, _| pulsations.select(&pulsation_id));
@@ -3328,9 +3511,6 @@ impl AppModel {
         self.refresh_pulsation_usage(cx);
         self.sync_preparation_inputs(cx);
         self.sync_stage_feedback_scope(cx);
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.diff_expanded = false;
-        });
         self.refresh_pulsation_artifacts(pulsation_id.clone(), cx);
         self.refresh_backend_override(pulsation_id.clone(), cx);
         self.refresh_cleanup_preview(pulsation_id, cx);
@@ -3506,8 +3686,10 @@ impl AppModel {
                         cx,
                     );
                     model.pulsations.update(cx, |pulsations, _| {
-                        pulsations.notice =
-                            Some(format!("{cancelled} job(s) marked for cancellation."));
+                        pulsations.notice = Some(format!(
+                            "{} marked for cancellation.",
+                            crate::widgets::plural(cancelled, "job", "jobs")
+                        ));
                     });
                     if let Some(active_id) = active_id {
                         model.refresh_pulsation_artifacts(active_id, cx);
@@ -3531,10 +3713,9 @@ impl AppModel {
             return;
         }
         self.refresh_sky_notices(cx);
-        if self.active_view() == AppView::Vault
-            && self.sky.vault_section == crate::sky::VaultSection::Sky
-        {
+        if self.active_view() == AppView::Vault && !self.sees_vault_files() {
             self.refresh_sky_overview(cx);
+            self.refresh_observatory(cx);
         }
         let Some(backend) = self.vault_backend.clone() else {
             return;
@@ -3795,18 +3976,6 @@ impl AppModel {
             vault.camera.adjusted = None;
             vault.camera.drag = None;
         });
-        cx.notify();
-    }
-
-    /// Switches the Workspace between the editor and the rendered Markdown. The editor keeps its
-    /// buffer, caret and scroll while the preview shows.
-    pub(crate) fn set_workspace_preview(&mut self, preview: bool, cx: &mut Context<Self>) {
-        if preview {
-            // The preview renders the tab's copy of the text; bring it up to date first.
-            self.sync_active_editor(cx);
-        }
-        self.workspace
-            .update(cx, |workspace, _| workspace.preview_mode = preview);
         cx.notify();
     }
 
@@ -4139,6 +4308,19 @@ impl AppModel {
         self.confirm_hitl_reject = false;
         self.confirm_stage_reject = false;
         self.confirm_failure_abort = false;
+        if self.pulsations_v4.demo {
+            // There is no host behind the demonstration: only an approval shows something.
+            if decision == HitlDecision::Approve {
+                self.approve_in_demo(crate::pulsations_v4::demo::WAITING, cx);
+            } else {
+                self.pulsations.update(cx, |pulsations, _| {
+                    pulsations.hitl.error =
+                        Some("The demonstration has no agent to send this to.".into());
+                });
+                cx.notify();
+            }
+            return;
+        }
         let request = self
             .pulsations
             .update(cx, |pulsations, _| pulsations.hitl.begin(decision));
@@ -4201,7 +4383,6 @@ impl AppModel {
                             if result.is_ok() {
                                 pulsations.awaiting_hitl =
                                     pulsations.awaiting_hitl.saturating_sub(1);
-                                pulsations.diff_expanded = false;
                             }
                         }
                     });
@@ -4479,14 +4660,16 @@ impl AppModel {
         conversation_id: &str,
         cx: &mut Context<Self>,
     ) -> Entity<NativeTextInput> {
-        let input = if let Some(input) = self.chat_composer_inputs.get(conversation_id) {
-            input.clone()
+        let known = self.chat_composer_inputs.get(conversation_id).cloned();
+        let created = known.is_none();
+        let input = if let Some(input) = known {
+            input
         } else {
             let input = if self.chat_composer_inputs.is_empty() {
                 self.chat_initial_input.clone()
             } else {
                 let input =
-                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
+                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).composer());
                 let subscriptions = vec![
                     cx.observe(&input, |model, input, cx| {
                         model.chat_composer_changed(input, cx)
@@ -4513,7 +4696,17 @@ impl AppModel {
         {
             self.chat_draft_input = input.clone();
         }
-        if let Some(restored) = self.companion_dock.restored_drafts.remove(conversation_id)
+        // A new field takes back what was written before the project was switched.
+        let restored = self
+            .companion_dock
+            .restored_drafts
+            .remove(conversation_id)
+            .or_else(|| {
+                created
+                    .then(|| self.companion_dock.draft_text(conversation_id))
+                    .flatten()
+            });
+        if let Some(restored) = restored
             && input.read(cx).value().is_empty()
         {
             input.update(cx, |input, cx| input.set_value(restored, cx));
@@ -4547,7 +4740,14 @@ impl AppModel {
     fn chat_composer_changed(&mut self, input: Entity<NativeTextInput>, cx: &mut Context<Self>) {
         if let Some(conversation_id) = self.conversation_for_chat_composer(&input, cx) {
             let content = input.read(cx).value().to_owned();
-            self.companion_draft_changed(conversation_id, content, cx);
+            // An empty field that belongs to no conversation yet has no draft to erase.
+            let mapped = self
+                .chat_composer_inputs
+                .values()
+                .any(|composer| composer.entity_id() == input.entity_id());
+            if mapped || !content.is_empty() {
+                self.companion_draft_changed(conversation_id, content, cx);
+            }
         }
         cx.notify();
     }
@@ -4565,7 +4765,7 @@ impl AppModel {
         }
     }
 
-    fn hydrate_chat_project(
+    pub(crate) fn hydrate_chat_project(
         &mut self,
         project_id: String,
         restored_conversation_id: Option<String>,
@@ -4576,16 +4776,29 @@ impl AppModel {
         if changed_project {
             self.stage_companion_inputs(cx);
             self.persist_companion_immediately(cx);
-            self.chat_tasks.clear();
+            // What the Companion shows keeps its work and its field through the switch.
+            let kept = self.chat.read(cx).kept.clone();
+            self.chat_tasks.retain(|(id, _), _| kept.contains(id));
             self.chat_create_task.take();
             self.chat_target_task.take();
             self.chat_resync_tasks.clear();
-            self.chat_composer_subscriptions.clear();
-            self.chat_composer_inputs.clear();
+            let initial = self.chat_initial_input.entity_id();
+            let initial_kept = self
+                .chat_composer_inputs
+                .iter()
+                .any(|(id, input)| kept.contains(id) && input.entity_id() == initial);
+            self.chat_composer_subscriptions
+                .retain(|id, _| kept.contains(id));
+            self.chat_composer_inputs.retain(|id, _| kept.contains(id));
             self.chat_question_layout.borrow_mut().reset();
-            self.chat_draft_input = self.chat_initial_input.clone();
-            self.chat_draft_input
-                .update(cx, |input, cx| input.clear(cx));
+            if initial_kept {
+                self.chat_draft_input =
+                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).composer());
+            } else {
+                self.chat_draft_input = self.chat_initial_input.clone();
+                self.chat_draft_input
+                    .update(cx, |input, cx| input.clear(cx));
+            }
         }
         let generation = self.chat.update(cx, |chat, _| {
             chat.begin_hydration(project_id.clone(), restored_conversation_id.clone())
@@ -4638,6 +4851,7 @@ impl AppModel {
         }) {
             return;
         }
+        self.companion.selected = Some(conversation_id.clone());
         if previous.as_ref().map(AsRef::as_ref) != Some(conversation_id.as_str()) {
             // The questions measured so far belong to the conversation that closed.
             self.chat_question_layout.borrow_mut().reset();
@@ -5051,22 +5265,28 @@ impl AppModel {
     }
 
     pub(crate) fn create_chat_conversation(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.read(cx);
+        if let Some(target) = chat
+            .panel_target()
+            .filter(|_| chat.new_conversation_target_available())
+        {
+            self.create_chat_conversation_on(target, cx);
+        }
+    }
+
+    /// A new conversation of the open project, answered by `target`.
+    pub(crate) fn create_chat_conversation_on(
+        &mut self,
+        target: ikore_core::chat_service::ChatExecutionTargetRequest,
+        cx: &mut Context<Self>,
+    ) {
         let Some(backend) = self.chat_backend.clone() else {
             return;
         };
-        let (project_id, target) = {
-            let chat = self.chat.read(cx);
-            let Some(project_id) = chat.project_id.as_ref().map(ToString::to_string) else {
-                return;
-            };
-            let Some(target) = chat.panel_target() else {
-                return;
-            };
-            (project_id, target)
-        };
-        if !self.chat.read(cx).new_conversation_target_available() {
+        let project = self.chat.read(cx).project_id.as_ref();
+        let Some(project_id) = project.map(ToString::to_string) else {
             return;
-        }
+        };
         if !self.chat.update(cx, |chat, _| chat.begin_busy()) {
             return;
         }
@@ -5195,12 +5415,6 @@ impl AppModel {
         self.chat_tasks.insert(task_key, task);
     }
 
-    pub(crate) fn acknowledge_chat_disclosure(&mut self, cx: &mut Context<Self>) {
-        self.chat
-            .update(cx, |chat, _| chat.acknowledge_disclosure());
-        cx.notify();
-    }
-
     pub(crate) fn send_chat_message(&mut self, cx: &mut Context<Self>) {
         let Some(conversation_id) = self
             .chat
@@ -5241,7 +5455,8 @@ impl AppModel {
             let chat = self.chat.read(cx);
             if content.trim().is_empty()
                 || !chat.composer_available_for(&conversation_id)
-                || !chat.disclosure_accepted_for(&conversation_id)
+                || !(chat.disclosure_accepted_for(&conversation_id)
+                    || self.companion.settings.disclosed)
                 || chat.is_streaming(&conversation_id)
                 || chat.is_busy(&conversation_id)
             {
@@ -5905,6 +6120,12 @@ impl AppModel {
                             .update(cx, |agents, _| agents.apply_snapshot(generation, snapshot));
                         if applied {
                             model.finish_agents_resync();
+                            if model.active_view == AppView::Agents
+                                && model.pipelines_v4.active_tab
+                                    == crate::pipelines_v4::PipelinesTab::Terminals
+                            {
+                                model.refresh_terminal_tiles(cx);
+                            }
                             // The dock orders stage verifiers immediately after their stage
                             // (Stage x Position) and pipeline steps as the canvas does
                             // (feature 25, sections 6 & M4).
@@ -7037,7 +7258,10 @@ impl AppModel {
         self.run_free_form_operation(
             Box::pin(async move {
                 let count = backend.clear_slot_history(slot.project_id, slot.id).await?;
-                Ok(format!("History removed: {count} execution(s)."))
+                Ok(format!(
+                    "History removed: {}.",
+                    crate::widgets::plural(count as usize, "execution", "executions")
+                ))
             }),
             cx,
         );
@@ -7128,7 +7352,8 @@ impl AppModel {
                             if generation == agents.generation {
                                 agents.busy = false;
                                 agents.notice = Some(format!(
-                                    "Pulse canceled; {cancelled} job(s) were interrupted."
+                                    "Pulse canceled; {} interrupted.",
+                                    crate::widgets::plural(cancelled, "job was", "jobs were")
                                 ));
                             }
                         });
@@ -7462,8 +7687,10 @@ impl AppModel {
                         model.agents.update(cx, |agents, _| {
                             if agents.generation == generation {
                                 agents.busy = false;
-                                agents.notice =
-                                    Some(format!("History removed: {count} execution(s)."));
+                                agents.notice = Some(format!(
+                                    "History removed: {}.",
+                                    crate::widgets::plural(count, "execution", "executions")
+                                ));
                             }
                         });
                         model.refresh_agents(cx);
@@ -7507,12 +7734,6 @@ impl AppModel {
             )
         };
         self.push_header_notice(kind, format!("{summary} — {diagnostic}"), cx);
-        self.record_activity(
-            ActivityKind::Agent,
-            summary,
-            Some(FlowTarget::AgentFallback(role)),
-            true,
-        );
     }
 
     /// "Update & validate CLI": lets the CLI launch (Gemini updates itself on launch), probes the
@@ -7568,16 +7789,6 @@ impl AppModel {
                                 cx,
                             );
                         }
-                        model.record_activity(
-                            ActivityKind::Agent,
-                            if validated {
-                                format!("{label} v{version} validated · pulsation resumed")
-                            } else {
-                                format!("{label} v{version} failed validation")
-                            },
-                            Some(FlowTarget::View(AppView::Agents)),
-                            !validated,
-                        );
                         model.refresh_agents(cx);
                         model.refresh_pulsations(cx);
                         model.schedule_agents_notice_dismiss(cx);
@@ -8014,7 +8225,6 @@ impl AppModel {
         self.vault
             .update(cx, |vault, _| *vault = VaultModel::default());
         self.forge = crate::forge::ForgeUi::new(cx);
-        self.notes = crate::notes::NotesUi::new(cx);
         self.canvas = crate::canvas::CanvasUi::new(cx);
         self.pending_canvas_workspace = None;
         self.canvas_close_requested = false;
@@ -8706,7 +8916,14 @@ impl AppModel {
                         provider_id: None,
                     })
                     .await?;
-                Ok(format!("{count} resilience state(s) removed."))
+                Ok(format!(
+                    "{} removed.",
+                    crate::companion_reading::plural(
+                        count,
+                        "resilience state",
+                        "resilience states"
+                    )
+                ))
             }),
             cx,
         );
@@ -8716,6 +8933,7 @@ impl AppModel {
         if self.active_view != AppView::Logs {
             return;
         }
+        self.read_logs(cx);
         let Some(backend) = self.logs_backend.clone() else {
             return;
         };
@@ -8723,19 +8941,9 @@ impl AppModel {
         let Some(generation) = generation else {
             return;
         };
-        let active_project_id = self.workspace.read(cx).project_id.clone();
-        let project_id = active_project_id.as_ref().map(ToString::to_string);
         self.logs_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend.observability(project_id, None).await;
+            let result = backend.observability().await;
             let _ = this.update(cx, |model, cx| {
-                if model.workspace.read(cx).project_id != active_project_id {
-                    model.logs.update(cx, |logs, _| {
-                        logs.discard_poll(generation);
-                        logs.reset_expansion();
-                    });
-                    model.refresh_logs(cx);
-                    return;
-                }
                 match result {
                     Ok(snapshot) => {
                         model.logs.update(cx, |logs, _| {
@@ -8753,29 +8961,9 @@ impl AppModel {
         }));
     }
 
+    /// The log of the run of the orchestration another screen names.
     pub(crate) fn select_log_run(&mut self, run_id: String, cx: &mut Context<Self>) {
-        self.logs.update(cx, |logs, _| {
-            logs.selected_run_id = Some(run_id.into());
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_log_pulsation_group(&mut self, key: String, cx: &mut Context<Self>) {
-        self.logs.update(cx, |logs, _| {
-            logs.toggle_group(&key);
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn jump_to_pulsation_from_logs(
-        &mut self,
-        pulsation_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.select(&pulsation_id);
-        });
-        self.select_view(AppView::Pulsations, cx);
+        self.want_log(crate::logs_v4::Wanted::AgentRun(run_id), cx);
     }
 
     fn resync_llm_execution(&mut self, execution_id: String, cx: &mut Context<Self>) {
@@ -8820,6 +9008,7 @@ impl AppModel {
         // Workspace changes may also have been lost; refresh its index without
         // replacing open buffers, the current project, or navigation state.
         self.mark_vault_stale(cx);
+        self.ws_changed(cx);
         self.refresh_canvas_authoring(cx);
     }
 
@@ -8842,7 +9031,12 @@ impl AppModel {
         self.event_resync_pending = false;
         self.needs_resync = false;
         match self.active_view {
-            AppView::Agents => self.refresh_agents(cx),
+            AppView::Agents => {
+                self.refresh_agents(cx);
+                if self.pipelines_v4.tiles.is_empty() {
+                    self.refresh_pipelines_v4(cx);
+                }
+            }
             AppView::Forge => self.refresh_forge(cx),
             AppView::Notes => self.refresh_notes(cx),
             AppView::Canvas => self.refresh_canvas(cx),
@@ -8943,6 +9137,11 @@ impl AppModel {
                         model.poll_file_queue(cx);
                     }
                     model.refresh_projects_sidebar(cx);
+                    model.refresh_needs_you(cx);
+                    // The Home and the rail count the new notes before Notes is opened.
+                    if !model.notes.loaded {
+                        model.refresh_notes(cx);
+                    }
                     // A queued message whose conversation came free without an event (an error
                     // the developer cleared, a target that was applied) leaves on the poll.
                     model.flush_chat_queue(cx);
@@ -8989,6 +9188,23 @@ impl AppModel {
                 .await;
             let _ = this.update(cx, |model, cx| {
                 model.finish_workspace_restore(restored, cx);
+                // A demonstration put the core aside while this was read: it is where it wants to be.
+                if model.core.is_none() {
+                    return;
+                }
+                // The app opens on its front page (`N234`); the place it was left at is one of
+                // the next steps there.
+                if model.active_view != AppView::Home {
+                    model.select_view(AppView::Home, cx);
+                } else {
+                    model.open_home(cx);
+                }
+                if !model.projects_sidebar.user_toggled {
+                    model.projects_sidebar.open =
+                        crate::projects_sidebar::ProjectsSidebar::default_open_for_view(
+                            AppView::Home,
+                        );
+                }
             });
         }));
     }
@@ -9007,11 +9223,13 @@ impl AppModel {
                 self.status = "Ready — select a workspace".into();
             }
             Ok(Err(error)) => {
+                self.give_the_trip_up(cx);
                 self.hydrating = false;
                 self.status = format!("Failed to restore session: {error}").into();
                 self.push_header_notice(HeaderNoticeKind::Error, error, cx);
             }
             Err(error) => {
+                self.give_the_trip_up(cx);
                 self.hydrating = false;
                 self.status = format!("Restore worker failed: {error}").into();
                 self.push_header_notice(
@@ -9024,7 +9242,11 @@ impl AppModel {
         cx.notify();
     }
 
-    fn apply_restored_session(&mut self, restored: RestoredSession, cx: &mut Context<Self>) {
+    pub(crate) fn apply_restored_session(
+        &mut self,
+        restored: RestoredSession,
+        cx: &mut Context<Self>,
+    ) {
         self.brownfield_task.take();
         self.brownfield_generation = self.brownfield_generation.saturating_add(1);
         self.hydrating = true;
@@ -9074,7 +9296,6 @@ impl AppModel {
         self.agent_dock = crate::agent_dock::AgentDock::restore(
             session.and_then(|value| value.agent_dock.as_ref()),
         );
-        self.activity.clear();
         self.workspace.update(cx, |workspace, cx| {
             workspace.project_id = Some(restored.project_id.clone().into());
             workspace.root_path = Some(restored.root_path.clone().into());
@@ -9132,7 +9353,23 @@ impl AppModel {
             session.and_then(|value| value.active_chat_conversation_id.clone());
         self.hydrate_chat_project(restored.project_id.clone(), restored_chat_conversation, cx);
         self.sync_voice_project(cx);
+        self.inspected_branch = None;
         self.active_view = active_view;
+        self.restore_project_place_for_session(&restored.project_id, session.is_none(), cx);
+        if self.core.is_some() && !self.projects_sidebar.user_toggled {
+            self.projects_sidebar.open = self.active_view != AppView::Notes
+                && crate::projects_sidebar::ProjectsSidebar::default_open_for_view(
+                    self.active_view,
+                );
+        }
+        // What the last project had open goes away before a run of this one is opened.
+        self.reset_pipelines_v4_for_project_switch(cx);
+        self.apply_pending_sidebar_session(&restored.project_id, cx);
+        self.arrive_at_visit(&restored.project_id, cx);
+        self.recall_place_for_home(&restored.project_id);
+        self.home_project_opened(&restored.project_id, cx);
+        self.notes_project_opened(&restored.project_id, cx);
+        let active_view = self.active_view;
         self.needs_resync = false;
         self.session_dirty = false;
         self.status = format!(
@@ -9154,11 +9391,22 @@ impl AppModel {
         // Recover committed drawing mirrors even when the restored view is not Canvas.
         self.refresh_canvas(cx);
         match active_view {
-            AppView::Agents => self.refresh_agents(cx),
+            AppView::Agents => {
+                self.refresh_agents(cx);
+                self.refresh_pipelines_v4(cx);
+                if self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Resources {
+                    self.open_pipelines_resource_view(cx);
+                }
+            }
             AppView::Logs => self.refresh_logs(cx),
-            AppView::Home => self.refresh_home_stats(true, cx),
+            AppView::Home => self.open_home(cx),
+            AppView::Pulsations => self.open_pulsations_screen(cx),
+            AppView::Vault => self.open_observatory_screen(cx),
             _ => {}
         }
+        // What the last project ran is not this one's, whatever screen is open.
+        self.own_pulses(cx);
+        self.own_observatory(cx);
         if active_view != AppView::Agents {
             self.refresh_agents_quiet(cx);
         }
@@ -9216,7 +9464,7 @@ impl AppModel {
         cx.notify();
     }
 
-    fn session_request(&self, cx: &gpui::App) -> Option<SaveUiSessionRequest> {
+    pub(crate) fn session_request(&self, cx: &gpui::App) -> Option<SaveUiSessionRequest> {
         let workspace = self.workspace.read(cx);
         let project_id = workspace.project_id.as_ref()?.to_string();
         let workspace_root = workspace.root_path.as_ref()?.to_string();
@@ -9300,6 +9548,7 @@ impl AppModel {
 
     fn flush_pending_session(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let companion = self.flush_companion_for_shutdown(cx);
+        self.close_home(cx);
         if let Some(backend) = &self.pulsations_backend {
             backend.set_viewing_execution(None);
         }
@@ -9474,25 +9723,6 @@ impl AppModel {
             return;
         }
         if let AppEvent::ModelPull(event) = event {
-            match &event {
-                ModelPullEvent::Completed { model } => self.record_activity(
-                    ActivityKind::Indexing,
-                    format!("Embedding model {model} ready"),
-                    Some(FlowTarget::Settings(
-                        crate::settings::SettingsPage::Embeddings,
-                    )),
-                    false,
-                ),
-                ModelPullEvent::Failed { model, error } => self.record_activity(
-                    ActivityKind::Indexing,
-                    format!("Embedding model {model} failed: {error}"),
-                    Some(FlowTarget::Settings(
-                        crate::settings::SettingsPage::Embeddings,
-                    )),
-                    true,
-                ),
-                ModelPullEvent::Started { .. } | ModelPullEvent::Progress { .. } => {}
-            }
             self.model_pull_status = Some(event);
             cx.notify();
             return;
@@ -9527,37 +9757,11 @@ impl AppModel {
                     .as_ref()
                     .is_some_and(|p| p.as_ref() == event.project_id)
                 {
-                    self.activity.push_coalesced(
-                        ActivityEntry {
-                            at: std::time::SystemTime::now(),
-                            kind: ActivityKind::Forge,
-                            summary: if event.feature_id.is_some() {
-                                "Forge feature updated".into()
-                            } else {
-                                "Forge backlog updated".into()
-                            },
-                            target: Some(FlowTarget::ForgeSection(
-                                crate::forge::ForgeSection::Backlog,
-                            )),
-                            attention: false,
-                        },
-                        ACTIVITY_COALESCE_WINDOW,
-                    );
                     self.refresh_forge(cx);
                 }
             }
-            AppEvent::Notes(event) => {
-                if self
-                    .workspace
-                    .read(cx)
-                    .project_id
-                    .as_ref()
-                    .is_some_and(|p| p.as_ref() == event.project_id)
-                {
-                    // Reports what finished once the snapshot shows it (`notes.rs`).
-                    self.refresh_notes(cx);
-                }
-            }
+            // The wall is of every project; it reports what finished once it shows it.
+            AppEvent::Notes(_) => self.refresh_notes(cx),
             AppEvent::Drawings(event) => {
                 if self
                     .workspace
@@ -9588,16 +9792,6 @@ impl AppModel {
                 }
             }
             AppEvent::WorkspaceChanged(event) => {
-                self.activity.push_coalesced(
-                    ActivityEntry {
-                        at: std::time::SystemTime::now(),
-                        kind: ActivityKind::Workspace,
-                        summary: format!("{} {}", event.relative_path, event.kind).into(),
-                        target: Some(FlowTarget::View(AppView::Workspace)),
-                        attention: false,
-                    },
-                    ACTIVITY_COALESCE_WINDOW,
-                );
                 self.logs.update(cx, |logs, _| {
                     logs.record_workspace(event.clone());
                 });
@@ -9618,31 +9812,6 @@ impl AppModel {
                     ikore_core::llm::LlmStreamEvent::RouteFailed { .. }
                         | ikore_core::llm::LlmStreamEvent::AttemptFailed { .. }
                 );
-                match &envelope.event {
-                    ikore_core::llm::LlmStreamEvent::RouteCompleted { model, .. } => {
-                        let stage = envelope
-                            .context
-                            .as_ref()
-                            .map(|context| context.stage.clone())
-                            .filter(|stage| !stage.is_empty())
-                            .unwrap_or_else(|| "LLM".to_string());
-                        self.record_activity(
-                            ActivityKind::Agent,
-                            format!("{stage} · {model} completed"),
-                            Some(FlowTarget::View(AppView::Logs)),
-                            false,
-                        );
-                    }
-                    ikore_core::llm::LlmStreamEvent::RouteFailed { error_code, .. } => {
-                        self.record_activity(
-                            ActivityKind::Agent,
-                            format!("LLM route failed ({error_code})"),
-                            Some(FlowTarget::View(AppView::Logs)),
-                            true,
-                        );
-                    }
-                    _ => {}
-                }
                 let agents_gap = self
                     .agents
                     .update(cx, |agents, _| agents.record_llm(&envelope));
@@ -9673,22 +9842,6 @@ impl AppModel {
                 }
                 let terminal = envelope.run.status.is_terminal()
                     || envelope.run.status == TerminalRunStatus::AwaitingFallback;
-                if terminal {
-                    let agent = match (envelope.run.agent_role, &envelope.run.slot) {
-                        (Some(role), _) => ikore_core::terminals::canonical_agent(role).name,
-                        (None, ikore_core::terminals::SessionSlot::Automation { .. }) => {
-                            "Pipeline step"
-                        }
-                        (None, _) => "Free-form agent",
-                    };
-                    let status = envelope.run.status;
-                    self.record_activity(
-                        ActivityKind::Agent,
-                        format!("{agent} · {}", crate::agents_view::run_status(status)),
-                        Some(FlowTarget::View(AppView::Agents)),
-                        !matches!(status, TerminalRunStatus::Completed),
-                    );
-                }
                 // The dock learns of the run: its tab, and whether it follows it.
                 self.note_agent_dock_run(&envelope, cx);
                 let gap = self
@@ -9708,28 +9861,16 @@ impl AppModel {
                 }
             }
             AppEvent::Chat(envelope) => {
-                match envelope.kind {
-                    ikore_core::chat_service::ChatEventKind::TurnCompleted => self.record_activity(
-                        ActivityKind::Chat,
-                        "Companion replied",
-                        Some(FlowTarget::View(AppView::Chat)),
-                        false,
-                    ),
-                    ikore_core::chat_service::ChatEventKind::TurnFailed => self.record_activity(
-                        ActivityKind::Chat,
-                        "Companion turn failed",
-                        Some(FlowTarget::View(AppView::Chat)),
-                        true,
-                    ),
-                    ikore_core::chat_service::ChatEventKind::TurnCancelled => self.record_activity(
-                        ActivityKind::Chat,
-                        "Companion turn cancelled",
-                        Some(FlowTarget::View(AppView::Chat)),
-                        false,
-                    ),
-                    _ => {}
+                let replied = matches!(
+                    envelope.kind,
+                    ikore_core::chat_service::ChatEventKind::TurnCompleted
+                        | ikore_core::chat_service::ChatEventKind::TurnFailed
+                )
+                .then(|| envelope.conversation_id.clone());
+                self.handle_chat_event(envelope, cx);
+                if let Some(id) = replied {
+                    self.note_companion_reply(&id, cx);
                 }
-                self.handle_chat_event(envelope, cx)
             }
             // Returned early above, before the generic event-count/status preamble.
             AppEvent::ModelPull(_) => unreachable!(),
@@ -9744,6 +9885,7 @@ impl AppModel {
             workspace.mark_external_change(&event.relative_path, &event.kind)
         });
         self.mark_vault_stale(cx);
+        self.ws_changed(cx);
         if !should_reload {
             return;
         }
@@ -10613,14 +10755,16 @@ mod tests {
             .iter()
             .flat_map(|tab| tab.sub_views().iter().copied())
             .collect();
+        // Home, Settings (modal), and transitional Canvas (merged into Pipelines in 4B) are not
+        // listed in `AppTab::RAIL_ORDER`.
         assert_eq!(
             grouped.len(),
-            AppView::ALL.len() - 2,
-            "Home and Settings are ungrouped"
+            AppView::ALL.len() - 3,
+            "Home, Settings, and transitional Canvas are ungrouped"
         );
         grouped.sort_by_key(|view| view.id());
         grouped.dedup_by_key(|view| view.id());
-        assert_eq!(grouped.len(), AppView::ALL.len() - 2);
+        assert_eq!(grouped.len(), AppView::ALL.len() - 3);
         assert_eq!(AppTab::from_view(AppView::Home), None);
         assert_eq!(AppTab::from_view(AppView::Settings), None);
         assert_eq!(AppView::from_id("home"), AppView::Home);
@@ -10922,12 +11066,12 @@ mod tests {
         // Choosing the open tab again saves nothing.
         choose(visual, WorkPanelTab::Files);
         assert!(take().is_empty());
-        // Run is kept: the agent it shows comes back with the dock's session
-        // (ADR-042, item 6).
-        choose(visual, WorkPanelTab::Run);
+        // History is persisted cleanly alongside Files and Search (`N181`: legacy `"run"` and
+        // `"general"` fall back to `Execution`).
+        choose(visual, WorkPanelTab::History);
         let saved = take();
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].work_panel_tab.as_deref(), Some("run"));
+        assert_eq!(saved[0].work_panel_tab.as_deref(), Some("history"));
         // Diff compares what lives in memory: the session keeps the tab saved
         // before it, and no session opens on it (PD6).
         choose(visual, WorkPanelTab::Diff);
@@ -10936,7 +11080,15 @@ mod tests {
         assert_eq!(saved[0].work_panel_tab, None);
         assert_eq!(WorkPanelTab::from_id("diff"), None);
         assert_eq!(WorkPanelTab::from_id("files"), Some(WorkPanelTab::Files));
-        assert_eq!(WorkPanelTab::from_id("run"), Some(WorkPanelTab::Run));
+        assert_eq!(
+            WorkPanelTab::from_id("history"),
+            Some(WorkPanelTab::History)
+        );
+        assert_eq!(WorkPanelTab::from_id("run"), Some(WorkPanelTab::Execution));
+        assert_eq!(
+            WorkPanelTab::from_id("general"),
+            Some(WorkPanelTab::Execution)
+        );
     }
 
     #[gpui::test]
@@ -11050,9 +11202,6 @@ mod tests {
     fn hydrates_persisted_layout_and_resets_transient_state(cx: &mut TestAppContext) {
         let model = cx.new(AppModel::new_for_test);
         model.update(cx, |model, cx| {
-            model.pulsations.update(cx, |pulsations, _| {
-                pulsations.diff_expanded = true;
-            });
             model.work_panel.tab = crate::work_panel::WorkPanelTab::Files;
             model.apply_restored_session(
                 RestoredSession {
@@ -11092,10 +11241,9 @@ mod tests {
             assert_eq!(model.navigation.read(cx).active, AppView::Vault);
             assert!(model.navigation.read(cx).context_rail_collapsed);
             assert!(!model.workspace.read(cx).context_drawer_open);
-            assert!(!model.pulsations.read(cx).diff_expanded);
             assert_eq!(
                 model.work_panel.tab,
-                crate::work_panel::WorkPanelTab::General
+                crate::work_panel::WorkPanelTab::Execution
             );
         });
     }
@@ -12199,7 +12347,7 @@ mod tests {
         cx.read(|cx| {
             assert_eq!(
                 model.read(cx).pulsations.read(cx).notice.as_deref(),
-                Some("1 job(s) marked for cancellation.")
+                Some("1 job marked for cancellation.")
             );
         });
     }
@@ -12308,7 +12456,7 @@ mod tests {
             assert!(!state.cleanup.busy);
             assert_eq!(
                 state.notice.as_deref(),
-                Some("1 file(s) removed, 1 kept, 0 staging dir(s) cleared. Kept files stay in the base review.")
+                Some("1 file removed, 1 kept, 0 staging folders cleared. Kept files stay in the base review.")
             );
         });
         // The cleanup re-reads the preview so the card reflects the new disk state.
@@ -12499,7 +12647,7 @@ mod tests {
             assert_eq!(agents.pending_pipeline_cancel, None);
             assert_eq!(
                 agents.notice.as_deref(),
-                Some("Pulse canceled; 1 job(s) were interrupted.")
+                Some("Pulse canceled; 1 job was interrupted.")
             );
         });
     }
@@ -12609,8 +12757,17 @@ mod tests {
         });
         assert_eq!(
             viewing_calls.lock().unwrap().last().cloned().flatten(),
+            None,
+            "the lanes show every run, and none in detail"
+        );
+        model.update(cx, |model, cx| {
+            model.open_active_run_for_test(cx);
+            model.sync_viewing_execution(cx);
+        });
+        assert_eq!(
+            viewing_calls.lock().unwrap().last().cloned().flatten(),
             Some(pulse_id),
-            "entering Pulsations must mark the active pulsation as viewed"
+            "a pulsation opened inside must be marked as viewed"
         );
 
         // Leaving Pulsations must clear viewing priority immediately (G8).

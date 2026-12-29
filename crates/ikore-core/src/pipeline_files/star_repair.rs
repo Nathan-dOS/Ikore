@@ -881,8 +881,12 @@ impl PersistenceService {
                 "checkpoint_created",
                 false,
                 &format!(
-                    "Star repair: {} proposal(s) wait for your approval.",
-                    parked.len()
+                    "Star repair: {} for your approval.",
+                    if parked.len() == 1 {
+                        "1 proposal waits".to_owned()
+                    } else {
+                        format!("{} proposals wait", parked.len())
+                    }
                 ),
                 &now,
             )?;

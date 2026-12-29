@@ -5,10 +5,10 @@
 //! test in this crate can prove every `Icon` variant maps to a real file; a typo in a path is
 //! otherwise an invisible icon at runtime, not an error.
 //!
-//! Icons use Lucide (ISC licence, see `assets/icons/LICENSE-lucide.txt`) and original
-//! `canvas-*` glyphs with the same 24x24, stroke-only vocabulary:
-//! `currentColor`. The renderer keeps only the alpha mask and tints it with the element's
-//! `text_color`, so the stroke colour inside the file never matters.
+//! Icons follow the unified Proposta B Pulso vocabulary: 24x24 viewBox, `stroke-width="1.7"`,
+//! round caps/joins, monochrome `currentColor` (`fill="none"`). The GPUI renderer keeps only the
+//! alpha mask and tints it with the element's `text_color`, so every static icon and animated
+//! keyframe adapts cleanly to Dark and Light themes.
 
 use std::borrow::Cow;
 
@@ -30,10 +30,21 @@ macro_rules! icon_asset {
 /// Every embedded asset, keyed by the path the UI requests it with.
 pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("activity"),
+    icon_asset!("film"),
+    icon_asset!("music"),
+    icon_asset!("repeat"),
+    icon_asset!("type"),
+    icon_asset!("chevrons-down-up"),
+    icon_asset!("hash"),
+    icon_asset!("undo-2"),
+    icon_asset!("list-tree"),
+    icon_asset!("volume-2"),
+    icon_asset!("volume-x"),
     icon_asset!("archive"),
     icon_asset!("arrow-right"),
     icon_asset!("ban"),
     icon_asset!("bell"),
+    icon_asset!("book-open"),
     icon_asset!("bot"),
     icon_asset!("canvas-cursor"),
     icon_asset!("canvas-hand"),
@@ -46,12 +57,14 @@ pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("canvas-lock-open"),
     icon_asset!("chart-column"),
     icon_asset!("check"),
+    icon_asset!("check-circle"),
     icon_asset!("circle-help"),
     icon_asset!("chevron-down"),
     icon_asset!("chevron-left"),
     icon_asset!("chevron-right"),
     icon_asset!("chevron-up"),
     icon_asset!("clock"),
+    icon_asset!("command"),
     icon_asset!("copy"),
     icon_asset!("cpu"),
     icon_asset!("database"),
@@ -64,27 +77,38 @@ pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("folder-open"),
     icon_asset!("git-branch"),
     icon_asset!("git-compare"),
+    icon_asset!("grid"),
     icon_asset!("hammer"),
     icon_asset!("heart-pulse"),
     icon_asset!("house"),
     icon_asset!("info"),
     icon_asset!("keyboard"),
     icon_asset!("layers"),
+    icon_asset!("nut"),
+    icon_asset!("guides"),
+    icon_asset!("contrast"),
+    icon_asset!("link"),
     icon_asset!("list-todo"),
+    icon_asset!("loop"),
     icon_asset!("maximize"),
     icon_asset!("message-square"),
     icon_asset!("minus"),
     icon_asset!("mic"),
+    icon_asset!("moon"),
     icon_asset!("network"),
     icon_asset!("notebook-pen"),
     icon_asset!("panel-right-close"),
     icon_asset!("panel-right-open"),
+    icon_asset!("parallel"),
+    icon_asset!("parallel-maybe"),
     icon_asset!("pause"),
+    icon_asset!("pause-circle"),
     icon_asset!("pencil"),
     icon_asset!("pin"),
     icon_asset!("play"),
     icon_asset!("plug"),
     icon_asset!("plus"),
+    icon_asset!("repo"),
     icon_asset!("rotate-cw"),
     icon_asset!("route"),
     icon_asset!("save"),
@@ -95,7 +119,9 @@ pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("shield-check"),
     icon_asset!("signpost"),
     icon_asset!("sparkles"),
+    icon_asset!("sun"),
     icon_asset!("target"),
+    icon_asset!("terminal"),
     icon_asset!("sliders-horizontal"),
     icon_asset!("square"),
     icon_asset!("timer"),
@@ -104,7 +130,21 @@ pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("vault"),
     icon_asset!("waves"),
     icon_asset!("workflow"),
+    icon_asset!("step-back"),
+    icon_asset!("step-forward"),
+    icon_asset!("trace"),
+    icon_asset!("code"),
+    icon_asset!("braces"),
+    icon_asset!("table"),
+    icon_asset!("key"),
+    icon_asset!("image"),
+    icon_asset!("package"),
+    icon_asset!("external-link"),
+    icon_asset!("cloud"),
+    icon_asset!("users"),
+    icon_asset!("star"),
     icon_asset!("x"),
+    icon_asset!("x-circle"),
     icon_asset!("zap"),
 ];
 
@@ -176,30 +216,14 @@ macro_rules! anim_clip_14 {
 pub(crate) type AnimAssetEntry = (&'static str, &'static [u8]);
 pub(crate) type AnimClipGroup = (&'static str, &'static [AnimAssetEntry]);
 
-/// Animated SVG frame sequences baked from Lordicon Lottie JSONs (`anim/<clip>/f00.svg`).
+/// Animated SVG frame sequences unified to the Proposta B Pulso 24x24 / 1.7 stroke grammar
+/// (`anim/<clip>/f00.svg`).
 pub(crate) static ANIM_GROUPS: &[AnimClipGroup] = &[
-    anim_clip_16!("ikore-brand"),
     anim_clip_16!("status-saved"),
     anim_clip_16!("status-loading"),
     anim_clip_16!("status-idle"),
     anim_clip_14!("status-attention"),
     anim_clip_16!("status-error"),
-    anim_clip_16!("info-tip"),
-    anim_clip_16!("nav-home"),
-    anim_clip_16!("nav-new-work"),
-    anim_clip_16!("nav-projects"),
-    anim_clip_16!("nav-pulsations"),
-    anim_clip_16!("nav-logs"),
-    anim_clip_16!("nav-chat"),
-    anim_clip_16!("nav-notes"),
-    anim_clip_16!("nav-canvas"),
-    anim_clip_16!("nav-workspace"),
-    anim_clip_16!("header-health"),
-    anim_clip_16!("agents-ghost"),
-    anim_clip_16!("agents-terminal"),
-    anim_clip_16!("agents-api"),
-    anim_clip_16!("agents-wand"),
-    anim_clip_16!("agents-oracle"),
 ];
 
 fn load_anim_asset(path: &str) -> Option<&'static [u8]> {
@@ -215,6 +239,11 @@ impl AssetSource for IkoreAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, bytes)) = ASSETS.iter().find(|(asset_path, _)| *asset_path == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        if let Some(drawing) =
+            crate::live_icon::load_asset(path).or_else(|| crate::quota_ring::load_asset(path))
+        {
+            return Ok(Some(drawing));
         }
         Ok(load_anim_asset(path).map(Cow::Borrowed))
     }
@@ -254,6 +283,44 @@ mod tests {
                 "{} is not a 24x24 vector icon",
                 icon.path()
             );
+            assert!(
+                text.contains("stroke-width=\"1.7\""),
+                "{} does not match Proposta B stroke-width=1.7",
+                icon.path()
+            );
+            assert!(
+                text.contains("stroke-linecap=\"round\"")
+                    && text.contains("stroke-linejoin=\"round\""),
+                "{} does not have round caps/joins",
+                icon.path()
+            );
+            assert!(
+                text.contains("fill=\"none\""),
+                "{} must remain monochrome stroke-only",
+                icon.path()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn every_static_icon_rasterizes_with_visible_alpha(cx: &mut gpui::TestAppContext) {
+        let renderer = cx.update(|app| app.svg_renderer());
+        for icon in Icon::ALL {
+            let bytes = IkoreAssets
+                .load(icon.path())
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing static icon {}", icon.path()));
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes.into_owned());
+            let rendered = image
+                .to_image_data(renderer.clone())
+                .unwrap_or_else(|err| panic!("failed to rasterize {}: {err}", icon.path()));
+            let pixels = rendered.as_bytes(0).expect("svg frame 0 bytes");
+            let has_visible_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 0);
+            assert!(
+                has_visible_alpha,
+                "static icon {} rendered completely transparent",
+                icon.path()
+            );
         }
     }
 
@@ -282,6 +349,23 @@ mod tests {
         }
     }
 
+    /// Frames that no clip plays would stay in the binary for nothing.
+    #[test]
+    fn every_folder_of_frames_belongs_to_a_clip() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/anim");
+        let mut found: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        found.sort_unstable();
+        let mut clips: Vec<&str> = crate::animated_icon::AnimClip::ALL
+            .into_iter()
+            .map(crate::animated_icon::AnimClip::slug)
+            .collect();
+        clips.sort_unstable();
+        assert_eq!(found, clips);
+    }
+
     #[test]
     fn anim_asset_table_has_no_duplicates() {
         let mut paths: Vec<&str> = ANIM_GROUPS
@@ -289,7 +373,7 @@ mod tests {
             .flat_map(|(_, frames)| frames.iter().map(|(path, _)| *path))
             .collect();
         let total = paths.len();
-        assert_eq!(total, 350);
+        assert_eq!(total, 78);
         paths.sort_unstable();
         paths.dedup();
         assert_eq!(paths.len(), total, "duplicate path in ANIM_GROUPS");
@@ -310,6 +394,15 @@ mod tests {
                     .load(path.as_ref())
                     .unwrap()
                     .unwrap_or_else(|| panic!("missing animated frame {path}"));
+                let text = std::str::from_utf8(&bytes).unwrap();
+                assert!(
+                    text.contains("viewBox=\"0 0 24 24\"")
+                        && text.contains("stroke-width=\"1.7\"")
+                        && text.contains("stroke-linecap=\"round\"")
+                        && text.contains("stroke-linejoin=\"round\"")
+                        && text.contains("fill=\"none\""),
+                    "animated frame {path} violates Proposta B visual unity"
+                );
                 let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes.into_owned());
                 let rendered = image
                     .to_image_data(renderer.clone())

@@ -12,15 +12,15 @@ use std::sync::Arc;
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, Task};
 use ikore_core::AppCore;
 use ikore_core::sky_ui::{
-    SKY_COVERAGE_GUIDANCE, SkyApplyCompanionFixOutcome, SkyApplyCompanionFixRequest,
-    SkyApplySymbolUpdateOutcome, SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdOutcome,
+    SkyApplyCompanionFixOutcome, SkyApplyCompanionFixRequest, SkyApplySymbolUpdateOutcome,
+    SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdOutcome,
     SkyApproveDuplicateStarIdRequest, SkyBranchInventoryView, SkyBranchSwitchOutcomeView,
     SkyBranchSwitchPreviewView, SkyCompanionFixView, SkyConflictResolutionOutcome, SkyConflictSide,
     SkyDirtyWorktreeAction, SkyEditorLifecycleEvent, SkyExecuteBranchSwitchRequest,
     SkyGitImportReportView, SkyHeadWatcherNoticeView, SkyHumanEditNoticeView, SkyNoticesSnapshot,
     SkyProjectOverview, SkyResolveConstellationConflictRequest, SkyResolveJournalOutcome,
     SkyResolveJournalRequest, SkyResolveStarMetadataConflictRequest, SkyRevertHumanEditOutcome,
-    SkyRevertHumanEditRequest, SkyStarView, SkyUiError, build_companion_fix_message,
+    SkyRevertHumanEditRequest, SkyUiError, build_companion_fix_message,
     extract_companion_star_proposal, sky_open_observatory_editor_session,
 };
 use ikore_editor::TextPosition;
@@ -415,11 +415,12 @@ impl SkyBackend for CoreSkyBackend {
     }
 }
 
-/// Active section inside the existing Vault view (`4-Q98`: no new top-level view).
+/// What the Observatory shows: the Sky, or the files and links of the workspace, which stay here
+/// until the Workspace has them (`4-Q98`, `4D4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum VaultSection {
-    #[default]
     FilesAndGraph,
+    #[default]
     Sky,
 }
 
@@ -470,6 +471,73 @@ pub(crate) struct BranchSwitcherState {
     pub(crate) preview: Option<SkyBranchSwitchPreviewView>,
     pub(crate) preview_refusal: Option<String>,
     pub(crate) switching: bool,
+    /// The choice the keyboard is on, among those the text leaves.
+    pub(crate) cursor: usize,
+    query: String,
+    /// Where the branch is written in the line at the top: the menu opens under it.
+    pub(crate) anchor: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// The field takes the keyboard when the menu opens, and gives it back when it closes.
+    pub(crate) takes_focus: bool,
+    pub(crate) return_focus: Option<gpui::FocusHandle>,
+}
+
+const NO_REPOSITORY: &str = "There is no Git repository behind this project.";
+
+/// What the branch menu offers for the text in its field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BranchChoice {
+    Local(String),
+    Remote(String),
+    Create(String),
+}
+
+impl BranchSwitcherState {
+    /// The branches that have the text in their names, the current one first, then the new
+    /// branch the text would name.
+    pub(crate) fn choices(&self) -> Vec<BranchChoice> {
+        let Some(inventory) = &self.inventory else {
+            return self
+                .new_name()
+                .map(BranchChoice::Create)
+                .into_iter()
+                .collect();
+        };
+        let query = self.query.trim().to_lowercase();
+        let matches = |name: &&String| name.to_lowercase().contains(&query);
+        let current = &inventory.current_branch;
+        let mut choices: Vec<BranchChoice> = std::iter::once(current)
+            .filter(|name| inventory.local_branches.contains(*name))
+            .chain(
+                inventory
+                    .local_branches
+                    .iter()
+                    .filter(|name| *name != current),
+            )
+            .filter(matches)
+            .cloned()
+            .map(BranchChoice::Local)
+            .collect();
+        choices.extend(
+            inventory
+                .remote_branches
+                .iter()
+                .filter(matches)
+                .cloned()
+                .map(BranchChoice::Remote),
+        );
+        choices.extend(
+            self.new_name()
+                .filter(|name| !inventory.local_branches.contains(name))
+                .map(BranchChoice::Create),
+        );
+        choices
+    }
+
+    /// The text as the name of a branch: Git takes no spaces.
+    fn new_name(&self) -> Option<String> {
+        let name = self.query.split_whitespace().collect::<Vec<_>>().join("-");
+        (!name.is_empty()).then_some(name)
+    }
 }
 
 /// UI state for Sky surfaces inside `AppModel`.
@@ -486,8 +554,6 @@ pub(crate) struct SkyUi {
     pub(crate) loading: bool,
     pub(crate) notices_loading: bool,
     pub(crate) busy: bool,
-    pub(crate) selected_constellation_id: Option<String>,
-    pub(crate) selected_star_id: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) copied_trailer_id: Option<String>,
@@ -530,8 +596,6 @@ impl SkyUi {
         self.loading = false;
         self.notices_loading = false;
         self.busy = false;
-        self.selected_constellation_id = None;
-        self.selected_star_id = None;
         self.notice = None;
         self.error = None;
         self.copied_trailer_id = None;
@@ -596,36 +660,6 @@ impl SkyUi {
     pub(crate) fn apply_overview(&mut self, overview: SkyProjectOverview) {
         self.loading = false;
         self.error = None;
-        // Keep current selection when still present; otherwise pick the first Constellation/Star.
-        let con_valid = self
-            .selected_constellation_id
-            .as_ref()
-            .is_some_and(|id| overview.constellations.iter().any(|c| &c.id == id));
-        if !con_valid {
-            self.selected_constellation_id = overview.constellations.first().map(|c| c.id.clone());
-        }
-        let star_valid = self.selected_star_id.as_ref().is_some_and(|id| {
-            overview
-                .constellations
-                .iter()
-                .flat_map(|c| c.stars.iter())
-                .any(|s| &s.id == id)
-        });
-        if !star_valid {
-            self.selected_star_id = self
-                .selected_constellation_id
-                .as_ref()
-                .and_then(|cid| overview.constellations.iter().find(|c| &c.id == cid))
-                .and_then(|c| c.stars.first())
-                .or_else(|| {
-                    overview
-                        .constellations
-                        .iter()
-                        .flat_map(|c| c.stars.iter())
-                        .next()
-                })
-                .map(|s| s.id.clone());
-        }
         // Keep per-file linter error highlights in sync with active human-edit notifications.
         self.sync_error_lines_from_notices(&overview.human_edit_notices);
         self.last_overview_revision = Some(overview.revision);
@@ -714,34 +748,6 @@ impl SkyUi {
         }
     }
 
-    /// Discrete fixed guidance line shown once in the Sky section (`4-Q98`).
-    pub(crate) fn guidance_text(&self) -> &str {
-        self.overview
-            .as_ref()
-            .map(|o| o.coverage.guidance_message.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(SKY_COVERAGE_GUIDANCE)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn selected_constellation(
-        &self,
-    ) -> Option<&ikore_core::sky_ui::SkyConstellationView> {
-        let overview = self.overview.as_ref()?;
-        let id = self.selected_constellation_id.as_ref()?;
-        overview.constellations.iter().find(|c| &c.id == id)
-    }
-
-    pub(crate) fn selected_star(&self) -> Option<&SkyStarView> {
-        let overview = self.overview.as_ref()?;
-        let id = self.selected_star_id.as_ref()?;
-        overview
-            .constellations
-            .iter()
-            .flat_map(|c| c.stars.iter())
-            .find(|s| &s.id == id)
-    }
-
     pub(crate) fn persistent_red_banners(&self) -> Vec<&SkyHumanEditNoticeView> {
         self.human_edit_notices()
             .iter()
@@ -811,40 +817,12 @@ impl AppModel {
     pub(crate) fn select_vault_section(&mut self, section: VaultSection, cx: &mut Context<Self>) {
         self.sky.vault_section = section;
         if section == VaultSection::Sky {
-            self.refresh_sky_overview(cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn select_sky_constellation(&mut self, id: String, cx: &mut Context<Self>) {
-        self.sky.selected_constellation_id = Some(id.clone());
-        if let Some(first_star) = self
-            .sky
-            .overview
-            .as_ref()
-            .and_then(|o| o.constellations.iter().find(|c| c.id == id))
-            .and_then(|c| c.stars.first())
-            .map(|s| s.id.clone())
-        {
-            self.sky.selected_star_id = Some(first_star);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn select_sky_star(&mut self, id: String, cx: &mut Context<Self>) {
-        self.sky.selected_star_id = Some(id.clone());
-        if let Some(con_id) = self
-            .sky
-            .overview
-            .as_ref()
-            .and_then(|o| {
-                o.constellations
-                    .iter()
-                    .find(|c| c.stars.iter().any(|s| s.id == id))
-            })
-            .map(|c| c.id.clone())
-        {
-            self.sky.selected_constellation_id = Some(con_id);
+            // The Sky is only read while it is in front, so it may never have been.
+            if self.active_view() == AppView::Vault {
+                self.open_observatory_screen(cx);
+            } else {
+                self.refresh_sky_overview(cx);
+            }
         }
         cx.notify();
     }
@@ -890,6 +868,7 @@ impl AppModel {
                         && model.sky.vault_section == VaultSection::Sky;
                     if sky_visible && model.sky.last_overview_revision != Some(revision) {
                         model.refresh_sky_overview(cx);
+                        model.refresh_observatory(cx);
                     }
                 }
                 cx.notify();
@@ -983,10 +962,10 @@ impl AppModel {
         for report in git_reports {
             if self.sky.seen_git_import_seqs.insert(report.generation_seq) {
                 let msg = format!(
-                    "{} Author: {}. {} Star(s) quarantined.",
+                    "{} Author: {}. {} quarantined.",
                     report.notice_message,
                     report.git_author,
-                    report.quarantined_stars.len()
+                    crate::widgets::plural(report.quarantined_stars.len(), "Star", "Stars")
                 );
                 self.notifications.queue.push_from(
                     "Sky".into(),
@@ -1068,16 +1047,30 @@ impl AppModel {
                     Ok(outcome) => {
                         let msg = match outcome.action {
                             ikore_core::sky_ui::SkyJournalAction::KeepCurrentFiles => format!(
-                                "Kept current files for journal {} and queued {} note(s) for validation.",
+                                "Kept current files for journal {} and queued {} for validation.",
                                 outcome.tx_id,
-                                outcome.validated_constellations.len()
+                                crate::widgets::plural(
+                                    outcome.validated_constellations.len(),
+                                    "note",
+                                    "notes"
+                                )
                             ),
-                            ikore_core::sky_ui::SkyJournalAction::RestorePreviousVersion => format!(
-                                "Preserved {} file(s) locally and restored {} target(s) for journal {}.",
-                                outcome.preserved_files.len(),
-                                outcome.restored_targets.len(),
-                                outcome.tx_id
-                            ),
+                            ikore_core::sky_ui::SkyJournalAction::RestorePreviousVersion => {
+                                format!(
+                                    "Preserved {} locally and restored {} for journal {}.",
+                                    crate::widgets::plural(
+                                        outcome.preserved_files.len(),
+                                        "file",
+                                        "files"
+                                    ),
+                                    crate::widgets::plural(
+                                        outcome.restored_targets.len(),
+                                        "target",
+                                        "targets"
+                                    ),
+                                    outcome.tx_id
+                                )
+                            }
                         };
                         model.sky.notice = Some(msg);
                         model.refresh_sky_overview(cx);
@@ -1173,7 +1166,7 @@ impl AppModel {
                 .git_import_reports
                 .retain(|r| r.generation_seq != generation_seq);
         }
-        self.sky.notice = Some("Kept imported Star(s) quarantined.".to_owned());
+        self.sky.notice = Some("Kept the imported Stars quarantined.".to_owned());
         if let Some(backend) = self.sky.backend.clone() {
             self.sky.action_task = Some(cx.spawn(async move |this, cx| {
                 let _ = backend
@@ -1768,12 +1761,22 @@ impl AppModel {
             cx.notify();
             return;
         }
+        self.close_dropdown(cx);
         self.sky.branch_switcher.dropdown_open = true;
+        self.sky.branch_switcher.takes_focus = true;
+        self.sky.branch_switcher.cursor = 0;
         self.sky.branch_switcher.new_branch_error = None;
         if self.sky.branch_switcher.new_branch_input.is_none() {
-            let input = cx.new(|cx| NativeTextInput::new("New branch name", cx));
-            cx.observe(&input, |model, _, cx| {
-                model.sky.branch_switcher.new_branch_error = None;
+            let input =
+                cx.new(|cx| NativeTextInput::new("Find a branch or name a new one", cx).bare());
+            cx.observe(&input, |model, input, cx| {
+                let query = input.read(cx).value().to_owned();
+                let switcher = &mut model.sky.branch_switcher;
+                if switcher.query != query {
+                    switcher.query = query;
+                    switcher.cursor = 0;
+                    switcher.new_branch_error = None;
+                }
                 cx.notify();
             })
             .detach();
@@ -1813,15 +1816,41 @@ impl AppModel {
         cx.notify();
     }
 
-    pub(crate) fn submit_sky_new_branch(&mut self, cx: &mut Context<Self>) {
-        let name = self
-            .sky
-            .branch_switcher
-            .new_branch_input
+    /// Moves the keyboard along the choices of the branch menu.
+    pub(crate) fn step_sky_branch_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
+        let last = self.sky.branch_switcher.choices().len().saturating_sub(1);
+        let cursor = &mut self.sky.branch_switcher.cursor;
+        *cursor = cursor.saturating_add_signed(step).min(last);
+        cx.notify();
+    }
+
+    /// Goes to a branch, or creates it: either way a preview comes before anything changes.
+    pub(crate) fn take_sky_branch(&mut self, choice: BranchChoice, cx: &mut Context<Self>) {
+        let switcher = &self.sky.branch_switcher;
+        if switcher.loading {
+            return;
+        }
+        let current = switcher
+            .inventory
             .as_ref()
-            .map(|input| input.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        self.create_and_preview_sky_branch(name, cx);
+            .map(|inventory| inventory.current_branch.clone());
+        match choice {
+            BranchChoice::Local(name) if Some(&name) == current.as_ref() => {
+                self.close_sky_branch_dropdown(cx);
+            }
+            BranchChoice::Local(name) | BranchChoice::Remote(name) => {
+                self.prepare_sky_branch_switch(name, cx);
+            }
+            BranchChoice::Create(name) => self.create_and_preview_sky_branch(name, cx),
+        }
+    }
+
+    /// Takes the choice the keyboard is on.
+    pub(crate) fn take_sky_branch_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let switcher = &self.sky.branch_switcher;
+        if let Some(choice) = switcher.choices().get(switcher.cursor).cloned() {
+            self.take_sky_branch(choice, cx);
+        }
     }
 
     pub(crate) fn create_and_preview_sky_branch(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1835,6 +1864,8 @@ impl AppModel {
             return;
         };
         let Some(backend) = self.sky.backend.clone() else {
+            self.sky.branch_switcher.new_branch_error = Some(NO_REPOSITORY.into());
+            cx.notify();
             return;
         };
         self.sky.branch_switcher.new_branch_error = None;
@@ -1893,6 +1924,8 @@ impl AppModel {
             return;
         };
         let Some(backend) = self.sky.backend.clone() else {
+            self.sky.branch_switcher.new_branch_error = Some(NO_REPOSITORY.into());
+            cx.notify();
             return;
         };
         self.sky.branch_switcher.dropdown_open = false;
@@ -2061,8 +2094,8 @@ impl AppModel {
                     Ok(outcome) => {
                         model.sky.conflict_choices.remove(&path_copy);
                         model.sky.notice = Some(format!(
-                            "Resolved conflict in {path_copy} ({} path(s) staged).",
-                            outcome.staged_paths.len()
+                            "Resolved conflict in {path_copy} ({} staged).",
+                            crate::widgets::plural(outcome.staged_paths.len(), "path", "paths")
                         ));
                         model.refresh_sky_overview(cx);
                     }
@@ -2109,8 +2142,8 @@ impl AppModel {
                 match res {
                     Ok(outcome) => {
                         model.sky.notice = Some(format!(
-                            "Resolved metadata conflict for {id_copy} ({} path(s) staged).",
-                            outcome.staged_paths.len()
+                            "Resolved metadata conflict for {id_copy} ({} staged).",
+                            crate::widgets::plural(outcome.staged_paths.len(), "path", "paths")
                         ));
                         model.refresh_sky_overview(cx);
                     }
@@ -2754,9 +2787,6 @@ pub(crate) mod tests {
         let mut sky = SkyUi::default();
         sky.apply_overview(empty_overview(false));
         assert_eq!(sky.coverage_line(), None);
-        assert_eq!(sky.guidance_text(), SKY_COVERAGE_GUIDANCE);
-        assert!(sky.selected_constellation().is_none());
-        assert!(sky.selected_star().is_none());
         assert_eq!(sky.attention_count(), 0);
         assert!(!sky.overview.as_ref().unwrap().is_git_repo);
     }
@@ -2790,12 +2820,19 @@ pub(crate) mod tests {
         assert_eq!(sky.coverage_line(), Some("Sky: indexing"));
     }
 
+    /// A project whose Sky has no notes, for what the panel says beside them.
+    fn empty_sky() -> Arc<dyn crate::observatory_v4::backend::ObservatoryBackend> {
+        use crate::observatory_v4::demo::{DemoBackend, Loading};
+        Arc::new(DemoBackend::new(Loading::Ready, false))
+    }
+
     #[gpui::test]
     fn sky_vault_actions_delegate_to_backend_and_sync_notifications(cx: &mut gpui::TestAppContext) {
         let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
         let (model, visual) = cx.add_window_view(|_, cx| {
             let mut m = AppModel::new_for_test(cx);
             m.set_sky_backend_for_test(backend.clone());
+            m.observatory_v4.backend = Some(empty_sky());
             m.workspace.update(cx, |ws, _| {
                 ws.project_id = Some("proj-1".into());
                 ws.root_path = Some("/repo".into());
@@ -2839,7 +2876,6 @@ pub(crate) mod tests {
         // Persistent red banner renders non-modally and Sky section elements exist.
         assert!(visual.debug_bounds("sky-persistent-red-banner:2").is_some());
         assert!(visual.debug_bounds("sky-coverage-label").is_some());
-        assert!(visual.debug_bounds("sky-guidance-text").is_some());
         assert!(visual.debug_bounds("sky-journal-keep:tx-proj-1").is_some());
         assert!(
             visual
@@ -2847,7 +2883,6 @@ pub(crate) mod tests {
                 .is_some()
         );
         assert!(visual.debug_bounds("sky-journal-keep:tx-neb-1").is_some());
-        assert!(visual.debug_bounds("sky-apply-symbol:0").is_some());
         assert!(
             visual
                 .debug_bounds("sky-copy-trailer:pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A")
@@ -2932,6 +2967,7 @@ pub(crate) mod tests {
         let (model, visual) = cx.add_window_view(|_, cx| {
             let mut m = AppModel::new_for_test(cx);
             m.set_sky_backend_for_test(backend.clone());
+            m.observatory_v4.backend = Some(empty_sky());
             m.workspace.update(cx, |ws, _| {
                 ws.project_id = Some("proj-1".into());
                 ws.root_path = Some("/repo".into());
@@ -2951,9 +2987,8 @@ pub(crate) mod tests {
             visual.debug_bounds("sky-coverage-label").is_none(),
             "coverage line must be omitted completely when denominator is absent (4-Q98, 4d)"
         );
-        assert!(visual.debug_bounds("sky-guidance-text").is_some());
         assert!(visual.debug_bounds("sky-non-git-note").is_some());
-        assert!(visual.debug_bounds("sky-constellations-empty").is_some());
+        assert!(visual.debug_bounds("observatory-empty").is_some());
     }
 
     #[test]
@@ -3275,8 +3310,8 @@ pub(crate) mod tests {
             chat.selected_connection_id = Some("conn-1".into());
             chat.conversations = vec![FakeSkyChatBackend::conversation(conv_id)];
             chat.active_conversation = Some(conv_id.to_owned().into());
-            if acknowledge_disclosure {
-                chat.acknowledge_disclosure();
+            if acknowledge_disclosure && let Some(id) = chat.active_conversation.clone() {
+                chat.acknowledge_disclosure_for(&id);
             }
             if streaming {
                 chat.messages_by_conversation.insert(
@@ -3641,6 +3676,8 @@ pub(crate) mod tests {
                 w.project_id = Some("proj-ng".into());
                 w.root_path = Some("/tmp/ng".into());
             });
+            // The Home has no menu of branches (`R78`).
+            m.select_view(crate::AppView::Vault, cx);
             m
         });
         model.update(visual, |m, cx| m.refresh_sky_overview(cx));
@@ -3970,8 +4007,9 @@ pub(crate) mod tests {
         assert!(visual.debug_bounds("sky-branch-selector").is_some());
         assert!(visual.debug_bounds("sky-red-banner-strip").is_some());
 
-        // Switching to Vault on `Files & Graph` still does NOT call `overview`.
+        // The files and links of the workspace still do NOT call `overview`.
         model.update(visual, |m, cx| {
+            m.select_vault_section(VaultSection::FilesAndGraph, cx);
             m.select_view(AppView::Vault, cx);
             m.refresh_sky_notices(cx);
         });

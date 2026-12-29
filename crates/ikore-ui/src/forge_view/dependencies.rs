@@ -65,7 +65,7 @@ fn dependency_analysis_card(model: &AppModel, f: &Feature, cx: &mut Context<AppM
                 .when(agent_edges > 0, |row| {
                     row.child(button_variant(
                         "clear-agent-dependencies",
-                        format!("Remove all {agent_edges} agent-proposed relation(s)"),
+                        format!("Remove {}", crate::widgets::plural(agent_edges, "agent-proposed relation", "agent-proposed relations")),
                         ButtonVariant::Secondary,
                         ForgeAction::ClearAgentDependencies,
                         Some(Icon::Trash),
@@ -180,7 +180,14 @@ pub(super) fn dependencies(
                     .child(if pending_prereqs > 0 {
                         pill_icon(
                             Icon::Ban,
-                            format!("Blocked: {pending_prereqs} pending prerequisite(s)"),
+                            format!(
+                                "Blocked: {}",
+                                crate::widgets::plural(
+                                    pending_prereqs,
+                                    "pending prerequisite",
+                                    "pending prerequisites"
+                                )
+                            ),
                             theme::warning_soft(),
                             theme::warning(),
                         )
@@ -389,7 +396,7 @@ pub(super) fn dependencies(
                                         .items_center()
                                         .gap_1()
                                         .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(theme::strong())
                                         .text_color(theme::warning())
                                         .child(widgets::icon(
                                             Icon::Sparkles,
@@ -757,7 +764,7 @@ fn feature_graph(
                 .left(px(i as f32 * pitch))
                 .top_0()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_subtle())
                 .child(title.to_uppercase()),
         );
@@ -840,7 +847,7 @@ fn feature_graph(
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(f.title),
@@ -857,7 +864,7 @@ fn feature_graph(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(if is_selected {
                                     theme::accent()

@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::terminals::{
     AgentExecutionMode, SessionSlot, TerminalRun, TerminalRunStatus, ThinkingLevel,
 };
@@ -171,7 +171,7 @@ pub(super) fn summary(facts: SynthesisFacts, cx: &mut Context<AppModel>) -> AnyE
                     .text_xs()
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .text_color(theme::running())
                             .child("Now"),
                     )
@@ -359,7 +359,7 @@ pub(super) fn drawer(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .text_sm()
                         .child(tab.label()),
                 )

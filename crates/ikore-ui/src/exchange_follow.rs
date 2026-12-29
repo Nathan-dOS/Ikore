@@ -25,14 +25,6 @@ const TERMINAL_REREAD_PAGES: usize = 20;
 const DOORBELL_REFRESH_DELAY: Duration = Duration::from_millis(250);
 
 impl AppModel {
-    fn open_project_id(&self, cx: &Context<Self>) -> Option<String> {
-        self.workspace
-            .read(cx)
-            .project_id
-            .as_ref()
-            .map(ToString::to_string)
-    }
-
     /// Doorbells drive refreshes while healthy: a follower exists and no
     /// reset happened in the last minute.
     pub(crate) fn exchange_healthy(&self) -> bool {

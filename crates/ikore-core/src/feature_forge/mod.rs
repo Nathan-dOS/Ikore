@@ -4,6 +4,8 @@ pub use assumptions::{
     AssumptionCategory, AssumptionReviewAction, FeatureAssumption, ReviewAssumptionRequest,
 };
 pub(crate) mod batch_budget;
+pub(crate) mod board;
+pub use board::{CompletionReceipt, is_evidence_task, proof_of, tasks_of};
 mod destinations;
 mod failure;
 pub use destinations::*;

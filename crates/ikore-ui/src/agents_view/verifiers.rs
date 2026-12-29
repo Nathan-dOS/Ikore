@@ -2,7 +2,7 @@
 //! canvas nodes under Labs, read-only synthesis without Run, history drawer,
 //! and create/edit form.
 
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
 use ikore_core::custom_pipelines::STAGE_VALUES;
 use ikore_core::persistence_service::PulsationStage;
 use ikore_core::stage_verifiers::{
@@ -15,9 +15,10 @@ use ikore_core::terminals::{CliBackend, ThinkingLevel};
 use crate::agents::{AgentDetailTab, AgentIdentifier, AgentsModel, CliModelPickerTarget};
 use crate::agents_canvas::layout::stage_column;
 use crate::agents_canvas::{CanvasNode, NodeState};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode};
+use crate::animated_icon::AnimatedIcon;
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::session::HeaderNoticeKind;
 use crate::text_input::NativeTextInput;
 use crate::theme;
@@ -137,7 +138,7 @@ fn choice(
 fn field_label(text: &'static str) -> AnyElement {
     div()
         .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::text_muted())
         .child(text)
         .into_any_element()
@@ -283,7 +284,7 @@ pub(super) fn canvas_verifiers(
                     agent: AgentIdentifier::StageVerifier(verifier.id.clone()),
                     label: verifier.label.clone(),
                     color: theme::purple(),
-                    clip: AnimClip::AgentsOracle,
+                    clip: LiveIcon::Eye,
                     state,
                     status,
                     transport: verifier_transport(model, &verifier.agent, cx),
@@ -376,10 +377,9 @@ pub(super) fn verifier_synthesis(
                 .items_center()
                 .gap_2()
                 .child(
-                    AnimatedIcon::clip(
+                    AnimatedIcon::live(
                         format!("verifier-header-icon:{}", verifier.id),
-                        AnimClip::AgentsOracle,
-                        PlayMode::HoverOneshot,
+                        LiveIcon::Eye,
                         px(16.0),
                         theme::purple(),
                     )
@@ -389,7 +389,7 @@ pub(super) fn verifier_synthesis(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(verifier.label.clone()),
                 )
                 .child(
@@ -608,7 +608,7 @@ fn verifier_history_drawer(runs: &[StageVerifierRunView]) -> AnyElement {
                     .w_full()
                     .min_w_0()
                     .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(format!(
                         "{} · attempt {} · gen {} · {}",
                         run.status, run.attempt, run.stage_generation, run.created_at
@@ -691,7 +691,7 @@ pub(super) fn verifier_editor_panel(model: &AppModel, cx: &mut Context<AppModel>
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title),
                 )
                 .child(icon_action(

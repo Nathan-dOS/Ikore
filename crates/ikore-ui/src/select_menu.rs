@@ -1,3 +1,5 @@
+use crate::appearance::geometry::{Side, Surface};
+use crate::icons::Icon;
 use crate::{AppModel, text_input::NativeTextInput, theme};
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
@@ -51,7 +53,7 @@ impl SelectMenu {
         cx: &mut Context<Self>,
     ) -> Self {
         let return_focus = window.focused(cx);
-        let search = cx.new(|cx| NativeTextInput::new("Search options", cx));
+        let search = cx.new(|cx| NativeTextInput::new("Search options", cx).bare());
         let subscription = cx.observe(&search, |m, _, cx| {
             m.cursor = 0;
             m.scroll.scroll_to_item(0);
@@ -117,6 +119,15 @@ impl SelectMenu {
     }
 }
 
+/// Whether a click is only the release of a key. The key already opened the list on its way
+/// down, or chose in it and gave the focus back: its release must not open the list again.
+pub(crate) fn released_key(event: &gpui::ClickEvent) -> bool {
+    matches!(event, gpui::ClickEvent::Keyboard(_))
+}
+
+const SEARCH_HEIGHT: f32 = 42.0;
+const LIST_PADDING: f32 = 6.0;
+
 pub(crate) fn menu_bounds(
     anchor: Bounds<Pixels>,
     viewport: gpui::Size<Pixels>,
@@ -129,7 +140,10 @@ pub(crate) fn menu_bounds(
         .max(px(240.0))
         .min(px(360.0))
         .min(viewport.width - px(16.0));
-    let desired = px(count.min(8) as f32 * 46.0 + if search { 66.0 } else { 16.0 });
+    let desired = px(count.clamp(1, 9) as f32 * crate::sheet::ROW_HEIGHT
+        + LIST_PADDING * 2.0
+        + 2.0
+        + if search { SEARCH_HEIGHT } else { 0.0 });
     let below = viewport.height - anchor.bottom() - px(12.0);
     let above = anchor.top() - px(12.0);
     let upwards = below < desired && above > below;
@@ -156,6 +170,7 @@ pub(crate) fn menu_bounds(
 impl Render for SelectMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let choices = self.filtered(cx);
+        let last = choices.len().saturating_sub(1);
         self.cursor = self.cursor.min(choices.len().saturating_sub(1));
         let bounds = menu_bounds(
             self.anchor,
@@ -173,15 +188,10 @@ impl Render for SelectMenu {
             .h(bounds.size.height)
             .track_focus(&self.focus)
             .occlude()
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::border_strong())
-            .bg(theme::surface_raised())
-            .shadow_lg()
+            .overflow_hidden()
+            .map(crate::sheet::look)
             .flex()
             .flex_col()
-            .gap_1()
             .on_mouse_down_out(cx.listener(|m, _, window, cx| {
                 m.close(window, cx);
                 cx.stop_propagation();
@@ -209,46 +219,70 @@ impl Render for SelectMenu {
                 }
                 cx.stop_propagation();
             }))
-            .when(self.choices.len() > 8, |d| d.child(self.search.clone()))
+            .when(self.choices.len() > 8, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(SEARCH_HEIGHT))
+                        .px(px(5.0))
+                        .flex()
+                        .items_center()
+                        .divider(Side::Bottom)
+                        .child(self.search.clone()),
+                )
+            })
             .child(
                 div()
                     .id("selection-options")
                     .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
+                    .py(px(LIST_PADDING))
                     .overflow_y_scroll()
                     .when(choices.is_empty(), |d| {
-                        d.child(div().p_2().child("No matching options"))
+                        d.child(
+                            div()
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .text_size(px(13.0))
+                                .text_color(theme::text_muted())
+                                .child("No matching options"),
+                        )
                     })
                     .children(choices.into_iter().enumerate().map(|(i, c)| {
-                        let selected = c.selected;
-                        div()
-                            .id(SharedString::from(format!("choice:{}", c.value)))
-                            .debug_selector({
-                                let value = c.value.clone();
-                                move || format!("choice:{value}")
-                            })
-                            .px_2()
-                            .py_2()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_sm()
-                            .bg(if self.cursor == i {
-                                theme::accent_soft()
-                            } else {
-                                theme::surface_raised()
-                            })
-                            .hover(|s| s.bg(theme::hover_bg()))
-                            .opacity(if c.reason.is_some() { 0.55 } else { 1.0 })
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .child(c.label.clone())
-                                    .child(if selected { "✓" } else { "" }),
-                            )
-                            .when_some(c.reason.clone(), |d, r| d.child(div().text_xs().child(r)))
-                            .on_click(cx.listener(move |m, _, window, cx| m.choose(&c, window, cx)))
+                        let node = if c.selected {
+                            crate::sheet::Node::Current
+                        } else {
+                            crate::sheet::Node::Choice
+                        };
+                        let ends = (i == 0, i == last);
+                        crate::sheet::row(
+                            format!("choice:{}", c.value),
+                            node,
+                            ends,
+                            self.cursor == i,
+                        )
+                        .when(c.reason.is_some(), |row| row.opacity(0.55))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.0))
+                                .truncate()
+                                .child(c.label.clone()),
+                        )
+                        .when_some(c.reason.clone(), |row, reason| {
+                            row.tooltip(crate::widgets::text_tooltip(reason.clone()))
+                                .child(
+                                    div()
+                                        .max_w(px(140.0))
+                                        .text_size(px(11.5))
+                                        .text_color(theme::text_subtle())
+                                        .truncate()
+                                        .child(reason),
+                                )
+                        })
+                        .on_click(cx.listener(move |m, _, window, cx| m.choose(&c, window, cx)))
                     })),
             )
     }
@@ -349,8 +383,10 @@ fn control_options(
         .max_w(px(360.0))
         .p_2()
         .rounded_md()
+        .control_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .control_edge(Some(theme::accent()))
         .bg(theme::surface_raised())
         .opacity(if enabled { 1.0 } else { 0.55 })
         .child(
@@ -384,8 +420,10 @@ fn control_options(
         )
         .when(enabled, |d| {
             d.cursor_pointer()
-                .on_click(cx.listener(move |m, _, window, cx| {
-                    m.open_select(&id, bounds.get(), window, cx);
+                .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                    if !released_key(event) {
+                        m.open_select(&id, bounds.get(), window, cx);
+                    }
                 }))
                 .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                     if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -500,7 +538,7 @@ pub(crate) fn field_control(
         .child(
             div()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(theme::text_muted())
                 .child(label.into()),
         )
@@ -518,9 +556,11 @@ pub(crate) fn field_control(
                 .justify_between()
                 .gap_2()
                 .rounded_md()
+                .control_corners()
                 .border_1()
                 .border_color(theme::border_strong())
-                .bg(theme::canvas())
+                .control_edge(Some(theme::accent()))
+                .bg(theme::surface())
                 .opacity(if enabled { 1.0 } else { 0.55 })
                 .child(
                     canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
@@ -544,8 +584,10 @@ pub(crate) fn field_control(
                     control
                         .cursor_pointer()
                         .hover(|style| style.border_color(theme::accent()))
-                        .on_click(cx.listener(move |m, _, window, cx| {
-                            m.open_select(&id, bounds.get(), window, cx);
+                        .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                            if !released_key(event) {
+                                m.open_select(&id, bounds.get(), window, cx);
+                            }
                         }))
                         .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                             if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -582,7 +624,13 @@ pub(crate) fn compact_control(
         crate::widgets::ButtonVariant::Secondary,
         enabled,
     )
-    .gap_2()
+    .h(px(26.0))
+    .button_space(9., 0.)
+    .gap(px(6.0))
+    .rounded(px(theme::RADIUS_BTN))
+    .control_corners()
+    .text_size(px(12.5))
+    .font_weight(gpui::FontWeight::NORMAL)
     .child(
         canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
             .absolute()
@@ -601,8 +649,10 @@ pub(crate) fn compact_control(
     ))
     .when(enabled, |control| {
         control
-            .on_click(cx.listener(move |m, _, window, cx| {
-                m.open_select(&id, bounds.get(), window, cx);
+            .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                if !released_key(event) {
+                    m.open_select(&id, bounds.get(), window, cx);
+                }
             }))
             .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -612,6 +662,65 @@ pub(crate) fn compact_control(
             }))
     })
     .into_any_element()
+}
+
+/// [`compact_control`] without a box: a word of a line that opens its menu.
+pub(crate) fn quiet_control(
+    id: impl Into<String>,
+    value: impl Into<SharedString>,
+    tip: &'static str,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let id = id.into();
+    let debug = id.clone();
+    let key_id = id.clone();
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let measured = bounds.clone();
+    let key_bounds = bounds.clone();
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || debug.clone())
+        .relative()
+        .tab_index(0)
+        .h(px(20.0))
+        .px(px(4.0))
+        .rounded(px(5.0))
+        .control_corners()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .text_color(if enabled {
+            theme::text_muted()
+        } else {
+            theme::text_subtle()
+        })
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .child(
+            canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(value.into())
+        .tooltip(crate::widgets::text_tooltip(tip))
+        .when(enabled, |control| {
+            control
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
+                .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                    if !released_key(event) {
+                        m.open_select(&id, bounds.get(), window, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
+                        m.open_select(&key_id, key_bounds.get(), window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+        })
+        .into_any_element()
 }
 
 impl AppModel {
@@ -643,6 +752,148 @@ impl AppModel {
             }));
         cx.notify();
     }
+}
+
+/// Whose the field was before it was one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeBefore {
+    Home,
+    Companion,
+    Notes,
+    /// Logs and Pulsations, of a branch.
+    Branch,
+}
+
+struct ScopeLook {
+    glyph: Icon,
+    ink: gpui::Rgba,
+    arrow: gpui::Rgba,
+    letters: gpui::Rgba,
+    edge: gpui::Rgba,
+    inset: f32,
+    widest: f32,
+}
+
+impl ScopeLook {
+    fn of(glyph: Icon, narrowed: bool) -> Self {
+        let (ink, letters, edge) = if narrowed {
+            (theme::accent(), theme::accent(), theme::accent())
+        } else {
+            (theme::text_muted(), theme::text(), theme::border_strong())
+        };
+        Self {
+            glyph,
+            ink,
+            arrow: ink,
+            letters,
+            edge,
+            inset: 9.0,
+            widest: 180.0,
+        }
+    }
+
+    fn go_back(&mut self, before: ScopeBefore, narrowed: bool) {
+        match before {
+            ScopeBefore::Home => {}
+            ScopeBefore::Companion => {
+                self.ink = theme::text_subtle();
+                self.arrow = theme::text_muted();
+                self.letters = theme::text();
+                self.widest = 160.0;
+            }
+            // Every project was the lit choice there.
+            ScopeBefore::Notes if narrowed => {
+                self.glyph = Icon::Folder;
+                self.ink = theme::text_muted();
+                self.arrow = self.ink;
+                self.letters = theme::text();
+                self.edge = theme::border_strong();
+            }
+            ScopeBefore::Notes => {
+                self.glyph = Icon::Network;
+                self.ink = theme::accent();
+                self.arrow = self.ink;
+                self.letters = self.ink;
+                self.edge = theme::mix(theme::accent(), theme::border_strong(), 0.55);
+            }
+            ScopeBefore::Branch => {
+                self.letters = self.ink;
+                self.inset = 8.0;
+            }
+        }
+    }
+}
+
+/// The field of the top line that says of which project, or of which branch, the screen shows
+/// things. It takes the action colour only while something is left out, on every screen.
+///
+/// In the v4 each screen had one of its own, and `before` says whose it was.
+pub(crate) fn scope_chip(
+    before: ScopeBefore,
+    id: &'static str,
+    glyph: Icon,
+    words: impl Into<SharedString>,
+    narrowed: bool,
+    anchor: &std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    cx: &mut Context<AppModel>,
+) -> gpui::Stateful<gpui::Div> {
+    let (measured, clicked, keyed) = (anchor.clone(), anchor.clone(), anchor.clone());
+    let mut look = ScopeLook::of(glyph, narrowed);
+    if crate::appearance::profiles::active().is_v4() {
+        look.go_back(before, narrowed);
+    }
+    let ScopeLook {
+        glyph,
+        ink,
+        arrow,
+        letters,
+        edge,
+        inset,
+        widest,
+    } = look;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .relative()
+        .flex_shrink_0()
+        .tab_index(0)
+        .h(px(24.0))
+        .rounded(px(12.0))
+        .control_corners()
+        .border_1()
+        .border_color(edge)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(12.5))
+        .text_color(letters)
+        .cursor_pointer()
+        .hover(|chip| chip.bg(theme::surface_hover()))
+        .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(inset, 0.0, theme::accent())
+        .child(
+            gpui::canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(crate::widgets::icon(glyph, px(12.0), ink))
+        .child(div().max_w(px(widest)).truncate().child(words.into()))
+        .child(crate::widgets::icon(Icon::ChevronDown, px(11.0), arrow))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if !released_key(event) {
+                    model.open_select(id, clicked.get(), window, cx);
+                }
+            }),
+        )
+        .on_key_down(
+            cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                    model.open_select(id, keyed.get(), window, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
 }
 
 #[cfg(test)]

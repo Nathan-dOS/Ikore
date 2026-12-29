@@ -248,6 +248,29 @@ pub fn relative_timestamp(rfc3339: &str, now: DateTime<chrono::Utc>) -> String {
     }
 }
 
+/// How long ago `timestamp` was, in the one unit that matters: `now`, `18m`, `2h`, `3d`. `None`
+/// when it is not an RFC 3339 instant.
+pub fn elapsed_since(timestamp: &str) -> Option<String> {
+    elapsed_between(timestamp, chrono::Utc::now())
+}
+
+fn elapsed_between(timestamp: &str, now: DateTime<chrono::Utc>) -> Option<String> {
+    let then = DateTime::parse_from_rfc3339(timestamp.trim()).ok()?;
+    let minutes = now.signed_duration_since(then).num_minutes().max(0);
+    Some(match minutes {
+        0 => "now".to_owned(),
+        1..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    })
+}
+
+/// The hour and minute of an instant on this computer's clock: `15:00`.
+pub fn clock_label(timestamp: &str) -> Option<String> {
+    let instant = DateTime::parse_from_rfc3339(timestamp.trim()).ok()?;
+    Some(instant.with_timezone(&Local).format("%H:%M").to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

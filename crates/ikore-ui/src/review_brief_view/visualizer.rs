@@ -7,62 +7,63 @@
 use gpui::{AnyElement, SharedString, div, prelude::*, px};
 use ikore_core::orchestration::review_brief::{CheckpointVisualization, VisualizationState};
 
-use super::{Provenance, card, card_header, pill};
+use super::{Provenance, card_header, card_tinted, pill};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::icon;
 
 pub(crate) fn visualizer_card(visualization: &CheckpointVisualization) -> AnyElement {
     match (visualization.state, visualization.note.as_ref()) {
-        (VisualizationState::Validated, Some(note)) => card("brief-visualizer")
-            .w_full()
-            .border_color(theme::purple_soft())
-            .child(card_header(
-                Icon::Sparkles,
-                theme::purple(),
-                "Visualizer note",
-                None,
-                Provenance::Agent,
-            ))
-            .child(
-                div()
-                    .debug_selector(|| "brief-visualizer-headline".into())
-                    .min_w_0()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(SharedString::from(note.headline.clone())),
-            )
-            .children(note.notes.iter().enumerate().map(|(index, line)| {
-                div()
-                    .debug_selector(move || format!("brief-visualizer-note-{index}"))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(theme::purple_soft())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_sm()
-                            .child(SharedString::from(line.text.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(line.refs.iter().map(|reference| pill(reference.clone()))),
-                    )
-            }))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child("Written by the Visualizer from this brief. It cannot add, remove or change any item, verdict or check."),
-            )
-            .into_any_element(),
+        (VisualizationState::Validated, Some(note)) => {
+            card_tinted("brief-visualizer", theme::purple_soft())
+                .w_full()
+                .child(card_header(
+                    Icon::Sparkles,
+                    theme::purple(),
+                    "Visualizer note",
+                    None,
+                    Provenance::Agent,
+                ))
+                .child(
+                    div()
+                        .debug_selector(|| "brief-visualizer-headline".into())
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(theme::strong())
+                        .child(SharedString::from(note.headline.clone())),
+                )
+                .children(note.notes.iter().enumerate().map(|(index, line)| {
+                    div()
+                        .debug_selector(move || format!("brief-visualizer-note-{index}"))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(theme::purple_soft())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_sm()
+                                .child(SharedString::from(line.text.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(line.refs.iter().map(|reference| pill(reference.clone()))),
+                        )
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_muted())
+                        .child("Written by the Visualizer from this brief. It cannot add, remove or change any item, verdict or check."),
+                )
+                .into_any_element()
+        }
         (VisualizationState::Pending, _) => quiet_line(
             "brief-visualizer-pending",
             Icon::Clock,

@@ -1,4 +1,5 @@
 //! Minimal host safety surfaces. Full resource settings belong to the settings page.
+use crate::appearance::geometry::Surface;
 use crate::{app_model::AppModel, theme};
 use gpui::{
     AnyElement, App, Context, FocusHandle, IntoElement, Render, SharedString, Window,
@@ -41,6 +42,7 @@ pub fn open_history_reader(
     entries: Vec<String>,
     cx: &mut App,
 ) -> anyhow::Result<()> {
+    crate::appearance::load_fonts(cx);
     cx.on_window_closed(|cx| {
         if cx.windows().is_empty() {
             cx.quit()
@@ -82,6 +84,18 @@ impl Safety {
 }
 
 impl AppModel {
+    /// Closing with agents at work, as the caption asks for it, and whether it still waits.
+    #[cfg(test)]
+    pub(crate) fn ask_before_closing(&mut self, window: &mut Window) {
+        self.safety.flow = CloseFlow::request(2);
+        self.safety.focus.focus(window);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn asks_before_closing(&self) -> bool {
+        self.safety.flow != CloseFlow::Open
+    }
+
     pub(crate) fn request_execution_close(
         &mut self,
         window: &mut Window,
@@ -182,7 +196,9 @@ impl AppModel {
         let button = |label: &'static str| {
             div()
                 .id(SharedString::from(label))
+                .debug_selector(move || format!("safety:{label}"))
                 .rounded_md()
+                .card_corners()
                 .px_3()
                 .py_2()
                 .bg(theme::surface_raised())
@@ -196,10 +212,12 @@ impl AppModel {
             .flex_col()
             .w(px(480.))
             .rounded_lg()
+            .card_corners()
             .p_5()
             .gap_4()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface())
             .text_color(theme::text());
         let modal = div()
@@ -209,7 +227,7 @@ impl AppModel {
             .items_center()
             .justify_center()
             .occlude()
-            .bg(gpui::rgba(0x00000088));
+            .bg(theme::backdrop(0x0000_0088));
         let flow = self.safety.flow;
         if let Some(prompt) = flow.prompt() {
             return Some(

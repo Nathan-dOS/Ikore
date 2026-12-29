@@ -1169,6 +1169,13 @@ physical display/DPI/IME behavior remain unqualified; the optional document
 resolver is not exposed. Actual results and execution limits are recorded in the
 [publication record](../quality/canvas-ai-publication-2026-10-29.md).
 
+Quota sources never touch a real account in tests: the meter is scripted
+(`quota::meter_tests`), and `f28_quota_usage_request_e2e` starts the fixture CLI
+as `claude`. The fixture answers `get_usage` with
+`fixtures/cli/claude/current/usage.json`, or with `claude.fixture-usage.json`
+beside the executable; the states `usage_error`, `usage_cut` and `usage_old` make
+it fail. All numbers are invented.
+
 Quota meter tests distinguish historical captured windows from live-window
 fixtures. Tests needing live windows copy the fixture and set relative future
 resets; captured files and production expiry rules remain unchanged.
@@ -1438,3 +1445,211 @@ The opt-in binary `f28_bench` (`crates/ikore-test-support/src/bin/f28_bench.rs`)
 - **Codex model provenance regressions (`ikore-terminal`):**
   - `codex_primary_account_resolves_sessions_root_and_extra_account_stays_strictly_isolated` and `codex_primary_account_provenance_rejects_unverified_edge_cases_and_accepts_correlated_turn` prove primary-account rollout root resolution without weakening identity checks or falling back from extra accounts.
   - `codex_transient_run_verifies_model_without_persisting_session_id` proves zero-retention `transient` Codex runs verify `codex_turn_context` in memory while keeping `native_session_id == NULL` and zero persisted stream events in SQLite.
+
+## Feature 28 Layer 4A common shell, themes, motion, and visual QA
+
+Run `cargo nextest run --locked --workspace -E 'package(ikore-ui)' --retries 0` for the UI suite, including `shell_v4_tests`, `command_palette`, `motion`, `theme`, `projects_sidebar`, `work_panel`, and `shell_commands`.
+
+- **Offline Visual QA Driver ([scripts/capture-ui-visual.ps1](../scripts/capture-ui-visual.ps1))**: Launches a compiled `ikore.exe` against a disposable `IKORE_DATA_DIR` with env-gated offline scenarios (`4a-shell`, `4a-learning`, `4a-palette`, `4a-collapsed`, `4a-home`), zero external LLM/provider calls, and Per-Monitor DPI-aware Win32 window capture across all 4 quadrants (`dark-normal`, `dark-reduced`, `light-normal`, `light-reduced`) and target sizes (`1440x900`, `1280x800`). Pass `-PrototypeHtml <path>` to capture matching Dark/Light headless browser reference PNGs alongside the GPUI captures.
+- **`ADR-039` Single-Page Shell Benchmark (`shell-single-page`)**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario shell-single-page -OutputPath target/stage6/ui-latency-4a.json` alongside `-Scenario idle` to compare frame callback latency (`P50`/`P95`/`P99`) and process memory against the monitor's native refresh baseline on the same run.
+- Evidence record: [Feature 28 Sublayer 4A validation](../quality/f28-4a-validation-2026-12-21.md).
+
+## Feature 28 Layer 4B unified Pipelines screen, editor, Skills Chest, and F28-Q56/Q58
+
+Run `cargo nextest run --locked --workspace -E 'package(ikore-ui) and (test(pipelines_v4) or test(agents_strings_are_english) or test(ui_source_contains_no_unapproved_portuguese_literals))' --retries 0`, `cargo nextest run --locked --workspace --test f28_edit_and_approve --profile strict`, and `cargo nextest run --locked --workspace --test f28_4b_usage_proof --profile strict` for focused 4B regressions.
+
+- **`Pipelines` on a real core (`pipelines_v4_core_tests`)**: Opens the screen on a real `AppCore` in a temporary folder, with no provider: the canvas shows the stages of the pulsations, the pipeline files and the links the project has; a clicked drawing opens itself; `+ Pipeline` and `+ Agent` write a file the registry accepts; two runs take two cases while the file stays the same; and the core keeps the session of every screen and every panel tab. Add a case here when a screen shows something a fixture could invent.
+- **Canvas geometry (`pipelines_v4::world`)**: Checks the camera, the flights, the placement of blocks, links and labels, and that no label sits on a block or on another label.
+- **Unified `Pipelines` UI suite (`pipelines_v4`, `pipelines_v4_tests`)**: Covers `N303`/`R146` icon thumbnails (zero status inside thumbnails `R2`), drag-snap-swap grid layout (`R3`) and local-only coordinate persistence (`N182`), 2-level zoom flight (`N175`) + `Esc` zoom-out + architecture drawings on the same grid (`N184`), 3-level agent blocks (`N161`), `WillRunInParallel` vs `MayRunInParallel` + `round X of Y` (`N220`), write-scope overlap blocking, multiline UTF-8 `Instructions` editor + non-truncating byte-limit validation + draft preservation across accumulated tabs (`N174`), personal local Skills Chest CRUD + Undo + independence from inserted copies, simultaneous `Terminals` tab + bottom dock filtering (`N164`), per-owner `Resources` tab without a summed grand total (`N119`, `I39`, `UF7`), `F28-Q56` `WouldReformat` confirmation, and `F28-Q58` staged edit-and-approve flow.
+- **Layer 3 Offline Usage Proof (`crates/ikore-test-support/tests/f28_4b_usage_proof.rs`)**: Boots the real `PersistenceService` + `TerminalService` + `cli_fixture` against a disposable workspace and isolated `data_dir` (zero real providers/credentials), executing a 3-stage pipeline (`analyst -> observer -> verifier`) across independent runs (`Case Report Alpha` / `Beta` / `Gamma`) to prove fixed `AgentBlockV1.instructions` delivery (once per invocation), visible context for non-hidden agents (`observer`) vs hidden initial input (`hiddenFrom: [verifier]`), authorized `triage_summary` artifact handoff, zero cross-run leakage, zero Skills Chest leakage into CLI prompts or repo YAML, clean-profile execution after deleting the Skills Chest, `ResourceView` subscriber lifecycle (`I39`), `F28-Q56` `WouldReformat` preservation of hand-formatted YAML comments, and multiline UTF-8 persistence across service reopen.
+- **A pipeline on its own and the menu of branches (`pipelines_v4_focus_tests`)**: Checks that a link says its name only under the pointer, that a pipeline in focus is alone on its canvas and neither the wheel nor a drag loses it or leaves it, and that the menu of branches finds a branch, names a new one, takes the keyboard and gives it back.
+- **Edit and approve (`crates/ikore-test-support/tests/f28_edit_and_approve.rs`)**: Drives a real pulsation with fake CLIs until a stage pauses, then approves the developer's version. The host runs its own checks on it, no model is called for that stage, and the run goes on to the next stages. The other cases refuse an edit without touching the pause, pause again when the base of the edit changed in the workspace, and prove that "One more round" calls the agent exactly once after the automatic rounds.
+- **`ADR-039` 4B Scale Benchmark (`pipelines-v4-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario pipelines-v4-scale -WindowSize 1440x900 -OutputPath <abs-path>/ui-latency-4b-scale.json` (15 pipelines × 8 agents = 120 blocks + inter-pipeline arrows + animated zoom flights) alongside `-Scenario idle`.
+- **Visual QA (`4B`)**: `scripts/capture-ui-visual.ps1` takes the `4a-*` scenarios above and `4b-overview`, `4b-inside`, `4b-agent-editor`, `4b-terminals`, `4b-resources`, `4b-edit-approve`, `4b-branch`, `4b-drawing`, `4b-empty`, `4b-run-form` and `4b-far`, a pipeline from as far as it may be seen. `4a-branches`, `4a-branch-switch`, `4a-usage` and `4a-notices` open the menus of the top line. The demonstration puts the core and its backends aside, so it reads and writes nothing. `-Scenarios 4b-project -Workspace <folder>` opens a real folder with the real core in a disposable data folder: use it for every change of this screen, because a demonstration hides what the core refuses. `-PointerAt x,y` rests the pointer on a pixel of the capture, for cards and tooltips. Call the script with `powershell -Command "& ..."` when a parameter takes a list.
+- **Looking at it by hand**: `scripts/open-visual-demo.ps1` opens the release build on the same demonstration in its own data folder, and with `-Workspace <folder>` on a real one.
+- Evidence records: [Feature 28 Sublayer 4B validation](../quality/f28-4b-validation-2026-12-21.md) and [the review and finish of 4A and 4B](../quality/f28-4a-4b-finish-2026-12-22.md).
+
+## Feature 28 Layer 4C decisions, review, sounds and `ComponentTreeV1`
+
+Run `cargo nextest run --locked --workspace -E 'test(needs_you) or test(checkpoint_review) or test(component_tree) or test(activity_events) or test(app_sound)' --retries 0` for focused 4C regressions.
+
+- **The list (`orchestration::needs_you_tests`)**: Writes each wait on a real database and checks the order, the silent runs, the size of a review, a project that cannot be read, and that a wait of a run that ended waits for nobody.
+- **The card (`needs_you::tests`)**: Drives the card by keyboard and pointer: the counter, `Ctrl+J`, questions, confirmations, the text not sent that comes back, `Enter` held down, and shortcuts of the screen under it. `debug_bounds` keeps the name of an element that left the screen, so assert on the state of the model that something is gone.
+- **The review (`checkpoint_review::tests`)**: Checks who wrote each line, notes on a line and on a range, the batch that sends them, the size a file opens by itself, the presentation that arrives late without moving the page, and the visit that comes back to the exact place.
+- **Both on a real core (`needs_you_core_tests`)**: A checkpoint of another project approved without leaving this one, an accepted quota wait, a batch of notes that reaches the agent, a batch of questions, the first answer that wins, and the presentation of the visualizer. No provider is called.
+- **The eight components (`component_tree_tests`)**: Each one at the width of a page and at 400 px, all of them stacked, and the mark of a tree an agent wrote.
+- **`ADR-039` 4C benchmark (`review-large-diff`)**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario review-large-diff -OutputPath <abs-path>/ui-latency-4c-review.json` (a file of 4,000 changed lines with two authors, 60 files beside it, 20 entries in the list, scrolled on every frame while the card opens and closes) alongside `-Scenario idle`.
+- **Visual QA (`4C`)**: `scripts/capture-ui-visual.ps1` takes `4c-needs`, `4c-needs-question`, `4c-needs-loop`, `4c-needs-confirm`, `4c-needs-write`, `4c-needs-architecture`, `4c-needs-empty`, `4c-review`, `4c-review-note`, `4c-review-large`, `4c-review-text`, `4c-review-closed`, `4c-components` and `4c-sounds`. `scripts/open-visual-demo.ps1 -Scenario demo-4c` opens the same demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4C validation](../quality/f28-4c-validation-2026-12-22.md).
+
+## Feature 28 Layer 4E Companion across projects and the Settings of `S13`
+
+Run `cargo nextest run --locked --workspace -E 'test(companion) or test(settings_host) or test(shortcut)' --retries 0` for focused 4E regressions.
+
+- **Scope and tools (`companion_reach`)**: The five layers on two projects (renamed agent, ambiguous name, excluded project), and the six read-only tools: no write to the database or the workspace, `not_recorded` for a step nobody kept, secrets removed from diffs, no credential and no other conversation.
+- **Journey 7 (`cli_executor`)**: A CLI turn reads the run it was asked about through the fake CLI, answers, and keeps the link to what it read. No real model is called.
+- **The tab and the floating chat (`companion_hub_tests`, `companion_dock`, `layout_tests`)**: Groups and filters, the bubble rules, a composer in one surface only, a decision that opens nothing, the shortcut with the same confirmation, and the provider notice read once.
+- **Settings (`settings_host_tests`)**: The pages read and write the preferences of a real core in a temporary folder.
+- **`ADR-039` 4E benchmark (`companion-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario companion-scale -EnforceThresholds` on a release build: 118 conversations of 12 projects, the tab and two floating windows with replies on the way. The script measures `idle` first.
+- **Latency rule**: P99 up to 16.67 ms and P95 at most 4 ms above the idle app of the same session (`scripts/lib/latency-verdict.ps1`, tested by `scripts/tests/latency-verdict-tests.ps1`).
+- **Visual QA (`4E`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4E` takes `4e-tab`, `4e-scope`, `4e-start`, `4e-search`, `4e-away`, `4e-float`, `4e-bubbles`, `4e-two`, `4e-minimized`, `4e-settings-companion`, `4e-settings-machine`, `4e-settings-runtime`, `4e-settings-permissions` and `4e-settings-shortcuts`. `scripts/open-visual-demo.ps1 -Scenario demo-4e` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4E validation](../quality/f28-4e-validation-2026-12-23.md).
+
+## Feature 28 Layer 4D2 `Pulsations`
+
+Run `cargo nextest run --locked --workspace -E 'test(pulsations_v4) or test(pulse_history) or test(n72_a_typed)' --retries 0` for focused 4D2 regressions.
+
+- **Reading (`pulse_history_tests`)**: On a real database: when each agent worked and what it waited for, a question between agents as a run that comes back, a pulsation rebuilt from its transitions, what a pulsation starts, and the limit of the window. `n72_a_typed_consultation_releases_the_only_slot_without_advancing_the_graph` reads the same history after a consultation of two agents played by the test CLI (`F28-Q74`).
+- **The model (`pulsations_v4::tests`)**: Any moment rebuilt the same way, rounds that do not raise the pulse, what the window of time draws, the counted pattern of the grid, the search, and a way back for every way in.
+- **The screen (`pulsations_v4_tests`)**: Going in and out by pointer and keys, one clock for the map, the trace, the history and the panel, a replay that starts no run, a branch filter that leaves the checkout alone, long names in small windows, and a new reading that moves nothing. The model rests with `settle()`; without it a test reads a flight.
+- **`ADR-039` 4D2 benchmark (`pulsations-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario pulsations-scale -EnforceThresholds -Samples 320` on a release build: 16 pipelines and about 650 runs, in acts of 30 frames (the opening sweep, a lit chain, the time, the pulses that turn into the map, the replay on the map, the trace, the inside of a run and the grid). At least 280 samples pass through every act.
+- **Visual QA (`4D2`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D2` takes `4d2-week`, `4d2-day`, `4d2-hover`, `4d2-filter`, `4d2-search`, `4d2-map`, `4d2-replay`, `4d2-live`, `4d2-trace`, `4d2-inside`, `4d2-review`, `4d2-report`, `4d2-grid`, `4d2-large` and `4d2-empty`. `4d2-project` with `-Workspace <folder>` opens a real folder with the real core. `scripts/open-visual-demo.ps1 -Scenario demo-4d2` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D2 validation](../quality/f28-4d2-validation-2026-12-23.md).
+
+## Feature 28 Layer 4D5a `Home`
+
+Run `cargo nextest run --locked --workspace -E 'test(home_v4) or test(home_reading) or test(needs_you)' --retries 0` for focused 4D5a regressions.
+
+- **Reading (`home_reading_tests`)**: On a real database: every project at once with its branch (a linked worktree and a commit without a branch too), only the files a run left different, and days of tokens that end at the midnight of the developer, also on the night the clocks change.
+- **The sentences and the numbers (`home_v4::tests`)**: What happened by kind, what is only counted and where it leads, rework against the week before, a typical pulsation without the time that waited for the developer, the next run that should stop, the strip, and what is kept from one opening to the next.
+- **The screen (`home_v4_tests`)**: A queue that answers and moves on, one answer for a key held down, the five cards of the architecture, one project or all of them, the search, the trip to another screen and back, a trip that is given up, and each day of the charts centred under its bar (`N235`).
+- **On a real core (`home_v4_core_tests`)**: Two projects: the app opens on the Home, an answer reaches the database, a run of the other project opens that project, and one whose folder is gone leaves the Home as it was. No provider, and the worker is stopped first.
+- **`ADR-039` 4D5a benchmark (`home-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario home-scale -EnforceThresholds -Samples 320 -WarmupSamples 40` on a release build: 12 projects and 16 waits, in acts of 40 frames (the pulses under the pointer, answers one after the other, the page moving, the charts, one project and all of them, a screen that folds back).
+- **Visual QA (`4D5a`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D5a` takes `4d5a-queue`, `4d5a-question`, `4d5a-loop`, `4d5a-confirm`, `4d5a-rule`, `4d5a-pulse`, `4d5a-since`, `4d5a-week`, `4d5a-system`, `4d5a-filter`, `4d5a-search`, `4d5a-resolved`, `4d5a-calm`, `4d5a-large` and `4d5a-wide`. `4d5a-project` with `-Workspace <folder>` opens a real folder with the real core. `scripts/open-visual-demo.ps1 -Scenario demo-4d5a` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D5a validation](../quality/f28-4d5a-validation-2026-12-23.md).
+
+## Feature 28 Layer 4D5b `Forge`
+
+Run `cargo nextest run --locked --workspace -E 'test(forge_v4) or test(reading_tests) or test(feature_forge::)' --retries 0` for focused 4D5b regressions.
+
+- **Reading and choices (`create_feature_reading_tests`)**: On a real database: a creation with its talk, its cards and its agents, what may be chosen for a break, the grades of the developer, going on with the alternative or an older plan without Compass, a fourth feature that enters a full Now and waits to start, a card dragged without moving the others, and a delivery closed with a reason whose missing proofs the core counts.
+- **The cards and the steps (`forge_v4::desk::tests`, `forge_v4::rupture::tests`)**: Health, proofs by the plan, a week of deliveries, what stops a batch, circles, who works on a creation and what an interrupted one says, and the drawing of the reach.
+- **The screen (`forge_v4_tests`)**: Every place at three sizes, a card dragged past the limit, a page that folds into its card, evidence and reasons, a batch, a few words that become a feature in its wave, another plan, a break from its price to its approval, the fast path, version 2, drafts and notes that survive, and `Esc` one layer at a time.
+- **On a real core (`forge_v4_core_tests`)**: What is done on the board reaches the database, and no creation begins without an agent. No provider, and the worker is stopped first.
+- **`ADR-039` 4D5b benchmark (`forge-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario forge-scale -EnforceThresholds -Samples 360 -WarmupSamples 40` on a release build: 63 features and 433 tasks, in acts of 40 frames (the columns under the wheel, a card held and dropped, a page that grows and folds, the tasks, the map under the pointer, a journey and the page of a break).
+- **Visual QA (`4D5b`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D5b` takes the scenarios of `forge_v4/shots.rs` (`4d5b-board` to `4d5b-large-map`). `4d5b-project` with `-Workspace` opens a folder with the real core. `demo-4d5b` is the one to open by hand.
+- **The whole journey without a model**: `cli_fixture` answers as Amber, Compass, Prumo and Sextant. Copied as `claude.exe` first in `PATH`, with a data folder and a user folder of its own and the Integrator on `claude` with the model `claude-haiku-4-5-20251001`, the real app goes from the first words to a feature on the board. `[fixture:ask-once]` in the words makes Amber ask.
+- Evidence record: [Feature 28 Sublayer 4D5b validation](../quality/f28-4d5b-validation-2026-12-24.md).
+
+## Feature 28 Layer 4D3 `Logs`
+
+Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(logs_reading)' --retries 0` for focused 4D3 regressions.
+
+- **Reading (`logs_reading_tests`)**: On a real database: a step linked to its session, still running too, a session with no tokens measured, what the app wrote placed on the run going then and only there, one run whole with its request and recording, only by its project, a wait for the developer, a provider call with its redacted answer, and a payload that does not parse.
+- **The view (`logs_v4::data::tests`, `logs_v4::term::tests`)**: Long outputs folded around their failures, calls and results as one block, patterns, run naming, what opens by itself, turns, facets, the histogram, a run that failed without a step saying so, and a line end cut between two pieces.
+- **The screen (`logs_v4_tests`)**: Every state at three sizes, patterns and their occurrences, facets and chips, the search, the runs of one agent, the live run that stops following, the wheel, the terminal, arrivals from other screens, the whole output without a panel, keys after a click, and a run that ends while away, on a stand-in backend.
+- **`ADR-039` 4D3 benchmark (`logs-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario logs-scale -EnforceThresholds -Samples 400` on a release build: 793 runs, 5,660 events and an output past 5,000 lines, in acts of 40 frames (every event under the wheel, the histogram, a pattern, a row that grows into its run, the blocks and the tape, the replay, the terminal and the whole output, and the runs of one agent).
+- **Visual QA (`4D3`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D3` takes `4d3-explorer`, `4d3-pattern`, `4d3-events`, `4d3-filtered`, `4d3-search`, `4d3-run`, `4d3-live`, `4d3-terminal`, `4d3-full`, `4d3-raw`, `4d3-agent`, `4d3-waiting`, `4d3-large`, `4d3-empty` and `4d3-loading`. `scripts/open-visual-demo.ps1 -Scenario demo-4d3` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D3 validation](../quality/f28-4d3-validation-2026-12-24.md).
+
+## Feature 28 Layer 4D1 `Observatory`
+
+Run `cargo nextest run --locked --workspace -E 'test(observatory_v4) or test(sky_survey) or test(sky_reading) or test(what_an_agent_read)' --retries 0` for focused 4D1 regressions.
+
+- **Reading (`sky_survey_tests`, `logs_reading_tests`)**: On a real project with Git and the Sky index: notes, Stars, Lines and folders; another branch without touching the checkout; a branch over a tag of the same name; a new branch that claims nothing before its index; names of Git that would lead out of a folder; the words, literals, authors and commits of a note; and what an agent read, from the answers of its session.
+- **The shape and the light (`land`, `chart`, `flight`)**: Regions that stay when a folder comes, names inside the oval, notes by region, light and rank, the same figure for the same Stars, and the flight of van Wijk and Nuij.
+- **The screen (`observatory_v4::tests`, `observatory_v4_tests`)**: Every place at three sizes, a note that gives the very same camera back with `Esc`, reduced motion, keys after a click, the search, what a run read, another branch that changes nothing, another project, the arrival from a block and the way back, and the load: count, sample, limits, quota, pause, stop, branch warning, the three ways to begin and an answer without the panel.
+- **Columns that hold still (`steady_tests`)**: What is under the pointer stays while lines come in above, several at once or going away; after the pointer left; with the wheel; and another page begins at its top.
+- **`debug_bounds` in a test window**: GPUI never forgets a selector it drew once. Look for what must not be there in a window that opens on that state, or ask the model.
+- **`ADR-039` 4D1 benchmark (`observatory-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario observatory-scale -EnforceThresholds -Samples 480` on a release build: 10,000 notes in acts of 60 frames (closer and back, the pointer over a region, notes that open and close, what a run read, the search and one type of note, another branch and another project).
+- **Visual QA (`4D1`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D1` takes the scenarios of `observatory_v4/shots.rs` (`4d1-whole` to `4d1-files`). `4d1-project` with `-Workspace` opens a folder with the real core. `demo-4d1` is the one to open by hand: its agent goes from note to note, and its load answers the buttons without a model.
+- Evidence record: [Feature 28 Sublayer 4D1 validation](../quality/f28-4d1-validation-2026-12-24.md).
+
+## Feature 28 Layer 4D4 `Workspace`
+
+Run `cargo nextest run --locked --workspace -E 'test(workspace_v4) or test(workspace_reading) or package(ikore-editor) or package(ikore-media)' --retries 0` for focused 4D4 regressions.
+
+- **Readers (`ikore-editor`)**: Pages with callouts, tasks, tables, badges and Mermaid; code colors and symbols; JSON, YAML and TOML trees; CSV; diffs and merges; ZIP listings; Word, PowerPoint and Excel files; the letters of a font; and documents made to be endless.
+- **Audio, video and PDF (`ikore-media`)**: The files of `crates/ikore-ui/assets/demo` are opened, played and drawn by Windows without sound, and an open file can still be written and deleted. A machine without the media pieces of Windows gets an error, which the tests accept. `cargo run -p ikore-media --example make_demo` makes the two files again.
+- **Reading and saving (`workspace_reading`, `ikore-test-support/tests/workspace_reading.rs`)**: Over a real Git repository: ignored files, another branch without touching the checkout, history, and a save refused when the file changed on disk or an execution holds it.
+- **The screen (`workspace_v4_tests`)**: Every state opens; tabs, links, Coordinates and the way back; the search of files, symbols, words and lines; a note in another language refused; the caret while writing; an unreadable project; and rows that stay under the pointer when a file appears above them. Also tabs of one width that close under a pointer that does not move, a tree that never climbs by itself, the writer's name that slides once, tasks ticked in the page, a drawing seen closely, words picked, copied and found, and the keys left to a field that has the keyboard.
+- **`ADR-039` 4D4 benchmark (`workspace-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario workspace-scale -EnforceThresholds -Samples 720` on a release build: 12,000 files and a source of 20,000 lines in acts of 45 frames (the tree under the wheel, the long source with authorship, the search, tabs and back, a page, an agent writing, another branch with the panel, the changes, a video that plays for two acts, and a PDF with a workbook). A full turn is 495 frames.
+- **Visual QA (`4D4`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D4` takes the scenarios of `workspace_v4/shots.rs` (`demo-4d4`, then `4d4-*`). `4d4-project` with `-Workspace` opens a folder with the real core. `scripts/open-visual-demo.ps1 -Scenario demo-4d4` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D4 validation](../quality/f28-4d4-validation-2026-12-25.md).
+
+## Feature 28 Layer 4 finishing pass 1 (`Companion`, `Settings`, `Logs`)
+
+Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(companion) or test(settings) or test(selectable_message) or test(the_keys_still_answer)' --retries 0` for focused regressions of the first finishing pass.
+
+- **What the eye measures (`logs_v4_tests`, `companion_hub_tests`, `layout_tests`)**: Blocks clear of the edges and of the minimap, rows of the conversations inside their margin, the bar of a run on two lines at both sizes with its gaps, a ring around the chosen block, a command that still runs up to the present on the tape, and the open page in view in the list of Settings.
+- **The keyboard after a click (`logs_v4_tests`, `pulsations_v4_tests`)**: The keys of the screen answer after a click on a button, Space acts once, a control reached with Tab keeps Space, and the shell takes the keyboard back when what had it leaves the screen (`screen_focus.rs`).
+- **Words with a shape (`selectable_message`, `ikore-editor`)**: Code and strong words of a reply have letters of their own, and what is selected and copied stays the plain text.
+- **Visual QA**: `demo-4e` opens the three screens to use by hand, the Logs with their week. `4e-settings-<page>` takes any page of Settings on the demonstration, with the ids of `SettingsPage::id`; `4e-settings-search` takes the search. `4e-project-settings-<page>` with `-Workspace <folder>` opens the page on a real folder with the real core.
+- Evidence record: [Feature 28 Layer 4 finishing pass 1 validation](../quality/f28-acabamento-1-validation-2026-12-24.md).
+
+## Feature 28 Layer 4D6: Notes
+
+Run `cargo nextest run --locked --workspace -E 'test(notes_v4) or test(companion_notes) or binary(f28_notes_v4_upgrade)' --retries 0` for focused regressions.
+
+- **The screen (`notes_v4_tests`)**: The wall and its groups, filters and search, the page with Undo, "Review new", "Start a feature", the Home line, voice states and the two window sizes, on the demonstration. `debug_bounds` keeps the name of an element that left the screen, so assert on the state of the model that something is gone.
+- **On a real core (`notes_v4_core_tests`)**: A typed capture stored and redacted before the Scribe, the wall of two projects, two marks in a row and "Start a feature" of another project. The roles are set to a custom command line, which the host refuses before starting any process: no model is called.
+- **Core and upgrade (`companion_notes::v4_tests`, `f28_notes_v4_upgrade`)**: Marks, Undo and the list of every project; `V115 -> V116` on real notes, a second open and an interrupted migration.
+- **`ADR-039` `notes-scale`**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario notes-scale -WindowSize 1440x900 -EnforceThresholds -OutputPath <abs-path>/ui-latency-4d6-notes.json` (12 projects, about 170 notes: the wall, the filters, a note that grows into its page, "Review new", the search, a capture, the voice and the panel).
+- **Visual QA**: `scripts/capture-ui-visual.ps1` takes `demo-4d6` and the `4d6-*` scenarios of `notes_v4/shots.rs`; `-Scenarios 4d6-project -Workspace <folder>` opens a real folder with the real core.
+- Evidence record: [Feature 28 Sublayer 4D6 validation](../quality/f28-4d6-validation-2026-12-25.md).
+
+## Feature 28 Layer 4 finishing pass 2 (`Workspace`, `Notes`)
+
+Run `cargo nextest run --locked --workspace -E 'package(ikore-editor) or test(workspace_v4) or test(notes_v4) or test(coded_text) or test(companion_notes)' --retries 0` for focused regressions of the second finishing pass.
+
+- **Logs in columns (`ikore-editor` `tables`, `workspace_v4::files`, `workspace_v4_tests`)**: The parts of a line, the sign that begins a word, a line that does not fit its columns, the whole file measured when it is read, and a stretch picked over the columns that is still the line as it is written.
+- **The place in view (`workspace_v4_tests`)**: The title of a page and the symbol of the code follow the reading, by line, since names repeat.
+- **A page written again under a pick (`workspace_v4_tests`)**: What was picked cannot end inside a letter of the new text, which ends a release build.
+- **Code in a sentence (`coded_text`)**: The runs of a text whose code has the letters of a terminal; a back quote that closes nothing is a letter.
+- **Notes that cannot be read (`notes_v4_tests`, `notes_v4_core_tests`, `notes_fixture::readable`)**: The wall says so and `Try again` reads them, on a real core.
+- **Visual QA**: `4d6-unread` is the wall of a reading that failed. `demo-4d4` and `demo-4d6` open the two screens to use by hand.
+- **A real folder is not cut from providers**: With `4d4-project` and `4d6-project` the core is the real one, and it reads keys from the credential store of the system even with an isolated `IKORE_DATA_DIR`. Only read there: a note captured on it asks a model.
+- Evidence record: [Feature 28 Layer 4 finishing pass 2 validation](../quality/f28-acabamento-2-validation-2026-12-26.md).
+
+## Feature 28 Layer 4F: live icons and quota rings
+
+Run `cargo nextest run --locked --workspace -E 'test(live_icon) or test(rail_tests) or test(quota) or binary(/f28_quota/)' --retries 0` for focused regressions.
+
+- **The icons (`live_icon::tests`, `animated_icon::tests`)**: The still drawings the app had, both ends of every scene on its drawing, at least 60 positions and 3 moving pieces for the icons of the rail, no piece cut by its picture, and no folder of frames without a clip.
+- **The rail (`rail_tests`)**: The four corners of every button in both heights, with the neighbour still; the focus of the keyboard; a press on an icon that finished; reduced motion and a rail at rest without a frame asked. `animated_icon::take_plays` lists the icons that started.
+- **What a ring says (`quota_ring::tests`)**: The windows an account reports, the limit of 30%, what lights the dot, a window that turned, an extra account, and each provider told apart with a contrast of 3:1 on both themes.
+- **The card (`quota_ring::tests`)**: A pointer that passes opens nothing and moves nothing; a click opens the card and another closes it; the keyboard in and back; and every situation inside the narrowest window. The rings move once, with their first numbers, and the bars of a card each time it opens. A button that has the focus is pressed when the key goes **up**, so a test sends both events.
+- **The sources (`quota::meter_tests`, `terminals::plan_usage`, `f28_quota_usage_request_e2e`)**: `get_usage` against the fixture CLI, never the real one; the limits of a model that hold nothing back; and the queue that waits before the first run of the day. `a_cli_that_renews_its_sign_in_is_never_ended_in_the_middle` has the fixture still writing its new sign-in when the answer came, and when the app closed: ended there, a real CLI leaves the developer signed out.
+- **Upgrade (`f28_quota_request_upgrade`)**: `V116 -> V117` beside a history that keeps its shape.
+- **`ADR-039` `rail-live`**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario rail-live -Samples 600 -WindowSize 1440x900 -EnforceThresholds -OutputPath <abs-path>/ui-latency-4f-rail.json`. The script walks the pointer of that window alone, by messages, over the rail and the rings. Every report counts the frames the icons and the rings asked for after the warm-up (`iconFramesAsked`, `ringFramesAsked`). In the `idle` scenario both must be zero: use `-WarmupSamples 240`, because a state of the status bar plays once while the app opens. An app opened to be measured reads no account, so no CLI of the machine starts.
+- **Visual QA**: `4f-icons` and `4f-icons-around` paint every icon at eleven instants, because a still capture shows no movement. `4f-rings` has every situation of a ring, and `4f-card-<codex|claude|antigravity|low|over|turned|stale|extra|notice|signed-out>` keeps a card open. `demo-4f` is for the hand: its Refresh spends 9% of Claude's 5 hours.
+- Evidence record: [Feature 28 Sublayer 4F validation](../quality/f28-4f-validation-2026-12-26.md).
+
+## Feature 28 Layer 4G: typefaces and profiles
+
+- **The files (`appearance::font_catalog`)**: the SHA-256 of every embedded file against [its record of origin](../crates/ikore-ui/assets/fonts/README.md), the name each gives itself, its permission to be embedded and its license.
+- **What Windows serves (`appearance::font_tests`, Windows only)**: the tests of a screen use a text system that knows no typeface, so these open a real one, in a window nobody sees. For every family: the ink of 400, 500, 600, 700 and the italic against the file itself, so a weight cannot stand in for another; an embedded file before an installed one of the same name; a bad file that costs only its own family; one cell per letter in code, with no sign joined to the next; and a caret that stops at each letter, with an emoji and wide letters in the line. Two lean on typefaces every Windows has: Verdana, for the one of the same name, and the emoji and wide letters of the caret. On a machine without the families installed, they fail with `font not found` when the embedded ones are left out.
+- **The catalogue (`appearance::profile_tests`)**: every colour of the six profiles, in both modes, against `approved_colors.json`, the record of what was approved; the radii, contours and shadows; and the v4 against the values it had before there was a catalogue. A screen asks `theme` for a role, never a profile by name.
+- **Saving the choice (`appearance::service_tests`, `appearance::preferences`)**: `appearance::service` writes `ui.appearance` first and changes the look after, once for every window. The tests open a real database three times, and put a store in front that fails before the write, fails after it, is slow or cannot be read. A record this app cannot use (cut, newer, of a profile that left) stays as it is until the person replaces it. `ui.theme` is only read from there.
+- **From 12H on**, normal launches offer the six profiles in `Settings › General › Appearance` and open in `Ikore Default`, preserving a legacy `ui.theme` mode (`Dark` or `Light`, defaulting to `Dark`) without writing until the first `Apply` (falling back safely to `v4` if the default typefaces are unavailable; `service::start(..., false, ...)` preserves the legacy `v4` / `ui.theme` compatibility test coverage). `IKORE_VISUAL_QA_FAIL_SAVES` and `IKORE_VISUAL_QA_PROFILE` (including `-Look v4` for historical comparison) stay strictly gated behind QA/demo sessions (`VisualQaSession::under_qa()`).
+- **Settings › General › Appearance (`settings_appearance_tests`)**: a hundred tries with no write, no change of the app and no caption painted; every way out of the draft; one write for a double press; a failure said in the foot and tried again; a change made in another window; a saved choice that is replaced in two presses; the keyboard alone; and the foot in sight with nothing sticking out from 960 x 640 up. `Ctrl+K` lies over Settings, and its theme entry changes the draft.
+- **The outline (`appearance::geometry`)**: 2 px take the room of 1. The words, the size and the click stay where they were.
+- **Visual QA**: `4g-fonts` puts the six pairs side by side. `-Look <profile>` (or `-Look v4` for historical comparison) in `scripts/capture-ui-visual.ps1`, `scripts/open-visual-demo.ps1`, and `scripts/benchmark-ui-latency.ps1` draws any scenario with a specific look: its typefaces, colours and shadows; omitting `-Look` uses `ikore-default` from 12H on. The shell, reading views, technical views, and exceptions use profile corners, dividers, outlines, and approved contrast tokens. The capture stops if the app drew another look. An unknown scenario name stops the app instead of opening the real one.
+- **The profiles by hand**: `scripts/open-visual-demo.ps1 -Scenario demo-4g` offers them over demonstration data, with a real database in a folder of its own. `-Again` opens that folder a second time, and `-FailSave` makes the first save fail.
+- **The profiles in captures**: `4g-try-<profile>-<dark|light>-<runs|logs|diff>`, with `-details` at the end for the open details, are the 72 states of the preview. `4g-saving`, `4g-failed`, `4g-conflict`, `4g-fallback`, `4g-replace`, `4g-unread`, `4g-palette` and `4g-search` are the others. `-Look` says which profile is in use around them.
+- **`ADR-039` `appearance-preview` and `appearance-apply`**: `scripts/benchmark-ui-latency.ps1 -Scenario appearance-apply -Samples 1200 -TimeoutSeconds 60 -EnforceThresholds`. The first tries a profile every eight frames; the second saves and shows one over the Companion at scale, from the widest letters to the narrowest and back, and between two of them only the mode. Besides the frames, the report has `choices`: from a choice to the frame after the one that drew it, with the first apart, against 100 ms and 250 ms.
+- **Changing a file**: `scripts/prepare_typefaces.py` makes the two that are not as published (Iosevka and Space Grotesk). Update the SHA-256 in the record.
+- **Shell and reading-surface geometry and contrast** (`appearance::surface_tests`, `settings_appearance_tests`, `companion_list::appearance_tests`, `pipelines_v4_focus_tests`) cover control and sheet radii, asymmetric insets (`control_insets`), hit areas and non-intercepting invisible jump buttons, full-opacity stroke-width edge progress on Pipelines, `REM = 15.0` Settings focus rings, distinct 2 px selected-control focus rings, WCAG AA status-bar and stepper badges (`theme::attention_badge`, `widgets::stepper_current_colors`), full-opacity dashed archived/declined cards, wrapped Companion list headers within `296 px`, the footer across 432 preview states, and a live workspace during six profile changes (118 conversations, three incoming replies, three active runs, a Unicode draft, a selected pipeline node, a scroll anchor, and a log query). Run `cargo nextest run --locked -p ikore-ui --profile strict -E 'test(appearance)'` for the focused appearance suite.
+- **Window scale** on Windows can be simulated in the disposable QA client with `-ScalePercent 100`, `125`, `150` or `200`. Without the option the physical monitor is used. Check the effective viewport, scale, profile version, core connection, canonical scenario name and number of print attempts in the manifest. The driver rejects stale frames that show the unshaded rail behind a profiled modal.
+- **12G paired release timing**: Measure `idle`, `shell-single-page`, `home-scale`, `forge-scale`, `pipelines-v4-scale`, `review-large-diff`, `notes-scale`, `companion-scale`, `dock-closed`, `dock-three-streams`, `agents-canvas-physics`, `appearance-preview`, and `appearance-apply` in `-Look high-contrast` at `1280x800` on an idle machine against the preserved baseline executable (`Samples=400`, `1200` for `appearance-*`, `WarmupSamples=30`).
+- [12G validation record](../quality/f28-4g-reading-validation-2026-12-27.md)
+- Evidence record: [Feature 28 Sublayer 4G typefaces](../quality/f28-4g-fonts-validation-2026-12-26.md).
+
+### 4G technical views (12H)
+
+Run `cargo nt --profile strict -E 'package(ikore-ui) & (test(/appearance/) | test(=agents_view::tests::agents_strings_are_english))'` with four test threads. Exercise the Workspace tab widths against the text system, both profile orders for the author gutter, reverse mouse selection, CRLF and tab clipboard contents, UTF-16 composition, the dirty editor across all twelve looks, 6-digit line numbers, code, log, data-tree, search-hit, notice-strip, file-tree, pill (`pill_ink`/`pill_ground`), selected-link, and agent-console stdout contrast, recorded terminal output, dashed variable slots, zero-shift keyboard focus on Logs segments (`ringed_padded`), and 2 px control outlines/dividers across Logs and Review. Compare real views with the matching Settings examples in both motion modes and verify 11-scenario paired release latency (`idle`, `shell-single-page`, `forge-scale`, `pulsations-scale`, `dock-three-streams`, `workspace-scale`, `logs-scale`, `review-large-diff`, `agent-dock-streams`, `appearance-preview`, `appearance-apply`) on an idle machine. See the [12H evidence](../quality/f28-4g-technical-validation-2026-12-28.md).
+
+### 4G finish and acceptance (12I)
+
+Run `cargo nt --profile strict -E 'package(ikore-ui) & test(/finish3/)'` for what the joint review of every screen left behind, always over the twelve looks:
+
+- **Meters and steps** (`Surface::track`, `Surface::unfilled`): where the divider is as strong as a mark, the empty part of a bar is a line and the step to come is a ring. Never fill the rest of a meter with `theme::border()` by hand.
+- **The chosen row on the canvas** (`theme::chosen_on_canvas`): it shows at least three quarters of what the row under the pointer does.
+- **The keyboard** (`Surface::focus_row`): a row, a line or an icon with no border of its own takes a 2 px ring and nothing moves. Call it after the insets, the size and the border of the element, which it reads. A text link takes an underline.
+- **The page list of Settings** (`every_page_opens_without_a_pointer`): one stop for Tab, the arrows walk it, and only a press opens. Among the results of a search Tab stops at each.
+- **Small squares** (`Surface::mark_corners`): a checkbox or the square of a run keeps its shape in the round looks.
+- **The rounds on a cell of Pulsations** (`grid::number_on`): 4.5 to 1 over the fill, 7 to 1 in High Contrast.
+- **The words**: no `(s)` in a sentence of the app (`widgets::plural`), and one backdrop for every window (`theme::scrim`).
+- **A demonstration keeps its data** (`home_v4_core_tests`): detaching the core drops the readings on their way. Before that, an empty reading that came late emptied the Home of a capture.
+
+[12I acceptance record](../quality/f28-4g-acceptance-2026-12-29.md).

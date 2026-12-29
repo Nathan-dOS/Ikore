@@ -9,3 +9,6 @@ a real account is stored here.
 - `codex/usage-endpoint.json` - the Codex usage endpoint reply (only `plan_type` and `rate_limit` are read).
 - `claude/usage-endpoint.json` - the Claude usage endpoint reply (only the named windows are read).
 - `claude/rate-limit-event.jsonl` - a `rate_limit_event` frame of `--output-format stream-json`.
+- `claude/usage-request.json` - the `response` of a `get_usage` control request, in the shape
+  observed on 2026-12-23 with Claude Code 2.1.353 (`model_scoped` was empty there; its items here
+  are an assumption, which is why an item that does not fit is left out alone).

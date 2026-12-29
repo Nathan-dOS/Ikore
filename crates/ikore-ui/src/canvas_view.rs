@@ -1,7 +1,7 @@
 //! Native GPUI drawing surface and compact project document explorer.
 use gpui::{
-    AnyElement, App, Bounds, Context, FontWeight, MouseButton, PathBuilder, Pixels, SharedString,
-    TextRun, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, MouseButton, PathBuilder, Pixels, SharedString, TextRun,
+    Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 use ikore_core::companion_drawings::{
     CanvasBackgroundMode, CanvasConnectorCurve as Curve, CanvasElementKindV1 as Kind,
@@ -12,6 +12,7 @@ use ikore_core::companion_drawings::{
 
 use crate::{
     AppModel,
+    appearance::geometry::{Side, Surface},
     canvas::{CanvasAction as Action, EditorState, Tool},
     icons::Icon,
     theme,
@@ -58,7 +59,7 @@ fn action(
     selected: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    btn(
+    crate::widgets::small_btn(
         id,
         label,
         if selected {
@@ -68,8 +69,9 @@ fn action(
         },
         enabled,
         cx,
-        move |model, cx| model.canvas_action(command.clone(), cx),
+        move |model, _, cx| model.canvas_action(command.clone(), cx),
     )
+    .into_any_element()
 }
 
 /// Compact, keyboard-readable controls: the glyph identifies the tool and the full
@@ -83,6 +85,7 @@ fn tool_control(
     command: Action,
     enabled: bool,
     selected: bool,
+    compact: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let id = id.into();
@@ -94,7 +97,7 @@ fn tool_control(
     } else {
         theme::text_muted()
     };
-    let tooltip = crate::widgets::Tooltip::new(name).with_shortcut(shortcut);
+    let tooltip = crate::widgets::Tooltip::new(name);
     crate::widgets::button_frame(
         div().id(id).debug_selector(move || debug_id.to_string()),
         if selected {
@@ -104,9 +107,11 @@ fn tool_control(
         },
         enabled,
     )
-    .w(px(56.))
-    .h(px(36.))
-    .gap(px(6.))
+    .w(px(if compact { 37. } else { 46. }))
+    .h(px(28.))
+    .px(px(4.))
+    .py_0()
+    .gap(px(5.))
     .tab_index(0)
     .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
     .when(enabled, |button| {
@@ -119,13 +124,13 @@ fn tool_control(
             .debug_selector(move || glyph_debug.clone())
             .flex()
             .items_center()
-            .child(crate::widgets::icon(glyph, px(18.), ink)),
+            .child(crate::widgets::icon(glyph, px(15.), ink)),
     )
     .child(
         div()
             .debug_selector(move || key_debug.clone())
             .text_xs()
-            .font_family(theme::FONT_MONO)
+            .font_family(theme::code_font())
             .child(shortcut),
     )
     .into_any_element()
@@ -154,7 +159,7 @@ fn master(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Project drawings"),
                 )
                 .child(action(
@@ -199,6 +204,7 @@ fn master(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 })
                 .p_2()
                 .rounded_md()
+                .row_corners()
                 .cursor_pointer()
                 .min_w_0()
                 .flex()
@@ -254,6 +260,33 @@ fn master(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     column.into_any_element()
 }
 
+/// The way to the other drawings, when their list is closed, and what can be done with this one.
+pub(crate) fn drawing_actions(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
+    let ui = &model.canvas;
+    let enabled = ui.active.is_some() && !ui.busy && !model.canvas_project_switching;
+    let mut actions = Vec::new();
+    if ui.list_collapsed {
+        let list = Action::ToggleList;
+        actions.push(action(
+            "canvas-show-list",
+            "Drawings",
+            list,
+            true,
+            false,
+            cx,
+        ));
+    }
+    for (id, label, command) in [
+        ("canvas-rename", "Rename", Action::BeginRename),
+        ("canvas-duplicate", "Duplicate", Action::Duplicate),
+        ("canvas-export", "Export SVG/JSON", Action::RetryFiles),
+        ("canvas-delete", "Delete", Action::Delete),
+    ] {
+        actions.push(action(id, label, command, enabled, false, cx));
+    }
+    actions
+}
+
 fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let ui = &model.canvas;
     let enabled = ui.active.is_some() && !ui.busy && !model.canvas_project_switching;
@@ -266,50 +299,36 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex()
         .flex_col()
         .overflow_hidden();
-    let mut header = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(theme::border());
-    if ui.list_collapsed {
-        header = header.child(action(
-            "canvas-show-list",
-            "Drawings",
-            Action::ToggleList,
-            true,
-            false,
-            cx,
-        ));
+    if !ui.floating_bars {
+        let title = ui
+            .active
+            .as_ref()
+            .map_or("Canvas", |drawing| drawing.title.as_str())
+            .to_owned();
+        let mut actions = drawing_actions(model, cx);
+        let list = ui.list_collapsed.then(|| actions.remove(0));
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .divider(Side::Bottom)
+                .children(list)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(theme::strong())
+                        .truncate()
+                        .child(title),
+                )
+                .children(actions),
+        );
     }
-    header = header.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(
-                ui.active
-                    .as_ref()
-                    .map_or("Canvas", |d| d.title.as_str())
-                    .to_owned(),
-            ),
-    );
-    for (id, label, command) in [
-        ("canvas-rename", "Rename", Action::BeginRename),
-        ("canvas-duplicate", "Duplicate", Action::Duplicate),
-        ("canvas-export", "Export SVG/JSON", Action::RetryFiles),
-        ("canvas-delete", "Delete", Action::Delete),
-    ] {
-        header = header.child(action(id, label, command, enabled, false, cx));
-    }
-    panel = panel.child(header);
     if ui.renaming {
         panel = panel.child(
             div()
@@ -342,7 +361,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(theme::danger())
+                        .text_color(theme::pill_ink(theme::danger()))
                         .child("Delete this drawing and its managed files?"),
                 )
                 .child(btn(
@@ -378,7 +397,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .text_color(theme::danger())
+                        .text_color(theme::pill_ink(theme::danger()))
                         .child(error.clone()),
                 )
                 .child(action(
@@ -414,7 +433,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_xs()
-                        .text_color(theme::warning())
+                        .text_color(theme::pill_ink(theme::warning()))
                         .child(notice.clone()),
                 )
                 .child(action(
@@ -444,9 +463,10 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_1()
-        .px_2()
-        .py_1();
+        .map(|row| match ui.floating_bars {
+            true => row.gap(px(1.)),
+            false => row.gap_1().px_2().py_1(),
+        });
     for (index, (tool, _)) in Tool::ALL.into_iter().enumerate() {
         if ui.editor.scene.document.is_some()
             && !matches!(tool, Tool::Select | Tool::Hand | Tool::Eraser)
@@ -461,6 +481,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             Action::Tool(tool),
             enabled,
             ui.editor.tool == tool,
+            ui.floating_bars,
             cx,
         ));
     }
@@ -480,8 +501,25 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         Action::Lock,
         enabled,
         ui.editor.locked,
+        ui.floating_bars,
         cx,
     ));
+    if ui.floating_bars {
+        return panel
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .child(surface(model, cx))
+                    .child(floating_top(tools.into_any_element(), model, cx))
+                    .child(floating_foot(model, enabled, cx))
+                    .child(floating_zoom(model, enabled, cx)),
+            )
+            .into_any_element();
+    }
     panel = panel.child(tools).child(styles(model, cx));
     if ui.editor.scene.document.is_some() {
         panel = panel.child(semantic_controls(model, cx));
@@ -496,9 +534,9 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .justify_between()
                 .gap_1()
                 .px_2()
+                .when(ui.corner_taken, |bar| bar.pr(px(140.0)))
                 .py_1()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .flex()
@@ -553,7 +591,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                             div()
                                 .text_xs()
                                 .text_color(if ui.editor.dirty {
-                                    theme::warning()
+                                    theme::words(theme::warning())
                                 } else {
                                     theme::text_muted()
                                 })
@@ -574,6 +612,198 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+/// The bars over a drawing, in the frame every bar of the Pipelines screen has.
+fn floating_bar(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    crate::pipelines_v4::canvas_view::bar_group(id)
+}
+
+fn floating_top(tools: AnyElement, model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let ui = &model.canvas;
+    let measured = ui.bars_height.clone();
+    let mut bars = div()
+        .absolute()
+        .top(px(12.))
+        .left(px(12.))
+        .right(px(12.))
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(6.))
+        .child(
+            canvas(
+                move |bounds, _, _| measured.set(bounds.size.height + px(12.)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(crate::pipelines_v4::canvas_view::drawing_tabs(model, cx))
+                .child(floating_bar("canvas-tools-bar").child(tools)),
+        )
+        .child(
+            floating_bar("canvas-styles-bar")
+                .max_w_full()
+                .child(div().flex_1().min_w_0().child(styles(model, cx))),
+        );
+    if ui.editor.scene.document.is_some() {
+        bars = bars.child(floating_bar("canvas-semantic-bar").child(semantic_controls(model, cx)));
+    }
+    bars.into_any_element()
+}
+
+/// What can be done with this drawing, and whether it is saved.
+fn floating_foot(model: &AppModel, enabled: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let ui = &model.canvas;
+    let mut bar = floating_bar("canvas-foot-bar")
+        .absolute()
+        .left(px(12.))
+        .bottom(px(12.));
+    if ui.list_collapsed {
+        let list = Action::ToggleList;
+        bar = bar.child(glyph(
+            "canvas-show-list",
+            Icon::Layers,
+            "All drawings",
+            list,
+            true,
+            cx,
+        ));
+    }
+    for (id, icon, tip, command, able) in [
+        (
+            "canvas-rename",
+            Icon::Pencil,
+            "Rename",
+            Action::BeginRename,
+            enabled,
+        ),
+        (
+            "canvas-duplicate",
+            Icon::Copy,
+            "Duplicate",
+            Action::Duplicate,
+            enabled,
+        ),
+        (
+            "canvas-export",
+            Icon::Download,
+            "Export SVG and JSON",
+            Action::RetryFiles,
+            enabled,
+        ),
+        (
+            "canvas-delete",
+            Icon::Trash,
+            "Delete",
+            Action::Delete,
+            enabled,
+        ),
+    ] {
+        bar = bar.child(glyph(id, icon, tip, command, able, cx));
+    }
+    let (undo, redo) = (ui.editor.can_undo(), ui.editor.can_redo());
+    for (id, label, command, able) in [
+        ("canvas-undo", "Undo", Action::Undo, enabled && undo),
+        ("canvas-redo", "Redo", Action::Redo, enabled && redo),
+    ] {
+        bar = bar.child(action(id, label, command, able, false, cx));
+    }
+    bar.child(
+        div()
+            .px(px(6.))
+            .text_size(px(12.))
+            .text_color(if ui.editor.dirty {
+                theme::words(theme::warning())
+            } else {
+                theme::text_muted()
+            })
+            .child(if ui.redaction_notice {
+                format!("{} · secrets redacted", ui.status())
+            } else {
+                ui.status().to_owned()
+            }),
+    )
+    .when(ui.editor.dirty || ui.error.is_some(), |bar| {
+        bar.child(action(
+            "canvas-save",
+            "Save",
+            Action::Save,
+            enabled && !ui.saving,
+            false,
+            cx,
+        ))
+    })
+    .into_any_element()
+}
+
+/// The zoom box of a drawing, where the one of a pipeline is.
+fn floating_zoom(model: &AppModel, enabled: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let ui = &model.canvas;
+    let (out, into) = (Action::Zoom(0.8), Action::Zoom(1.25));
+    floating_bar("canvas-zoom-bar")
+        .absolute()
+        .right(px(if ui.corner_taken { 144. } else { 12. }))
+        .bottom(px(12.))
+        .child(glyph(
+            "canvas-zoom-out",
+            Icon::Minus,
+            "Zoom out",
+            out,
+            enabled,
+            cx,
+        ))
+        .child(
+            div()
+                .w(px(42.))
+                .flex()
+                .justify_center()
+                .font_family(theme::code_font())
+                .text_size(px(11.))
+                .text_color(theme::text_muted())
+                .child(format!("{:.0}%", ui.editor.viewport.zoom * 100.)),
+        )
+        .child(glyph(
+            "canvas-zoom-in",
+            Icon::Plus,
+            "Zoom in",
+            into,
+            enabled,
+            cx,
+        ))
+        .child(glyph(
+            "canvas-fit",
+            Icon::Maximize,
+            "Fit to the screen",
+            Action::Fit,
+            enabled,
+            cx,
+        ))
+        .into_any_element()
+}
+
+fn glyph(
+    id: &'static str,
+    glyph: Icon,
+    tip: &'static str,
+    command: Action,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    crate::widgets::small_icon_button(
+        id,
+        glyph,
+        crate::widgets::Tooltip::new(tip),
+        enabled,
+        cx,
+        move |model, _, cx| model.canvas_action(command.clone(), cx),
+    )
 }
 
 fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
@@ -606,8 +836,7 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         .gap_2()
         .px_2()
         .py_1()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .text_xs()
@@ -714,12 +943,12 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
             .px_3()
             .py_1()
             .text_xs()
-            .text_color(theme::warning())
+            .text_color(theme::words(theme::warning()))
             .flex()
             .flex_col()
             .gap_1()
             .child(format!(
-                "{} guidance warning(s). These draft checks do not prove process correctness.",
+                "To review: {}. These checks help with the draft and do not prove the process.",
                 editor.diagnostics.len()
             ));
         for warning in editor.diagnostics.iter().take(3) {
@@ -736,7 +965,7 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         }
         if editor.diagnostics.len() > 3 {
             guidance = guidance.child(format!(
-                "{} additional guidance warning(s) remain.",
+                "and {} more to review.",
                 editor.diagnostics.len() - 3
             ));
         }
@@ -800,17 +1029,16 @@ fn styles(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .border_b_1()
-        .border_color(theme::border());
+        .map(|row| match ui.floating_bars {
+            true => row.gap(px(1.)),
+            false => row.gap_1().px_2().py_1().divider(Side::Bottom),
+        });
     for (index, value) in Color::ALL.into_iter().enumerate() {
         row = row.child(
             div()
                 .id(SharedString::from(format!("canvas-color-{index}")))
-                .size(px(24.))
-                .m_1()
+                .size(px(18.))
+                .m(px(3.))
                 .rounded_full()
                 .bg(rgb(value.rgb(ui.editor.scene.background_mode)))
                 .border_2()
@@ -965,9 +1193,9 @@ fn styles(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     row.child(action(
         "canvas-background",
         if ui.editor.scene.background_mode == CanvasBackgroundMode::Dark {
-            "Light background"
+            "Light paper"
         } else {
-            "Dark background"
+            "Dark paper"
         },
         Action::Background,
         enabled,
@@ -1080,10 +1308,12 @@ fn surface(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .h(px(178.))
                 .p_2()
                 .rounded_md()
+                .control_corners()
                 .border_1()
                 .border_color(theme::accent())
+                .frame()
                 .bg(theme::surface_raised())
-                .shadow_lg()
+                .shadow(theme::floating_shadow())
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -1237,7 +1467,7 @@ fn paint_scene(
             for (index, text) in geometry::label_lines(element).iter().enumerate() {
                 let run = TextRun {
                     len: text.len(),
-                    font: font(theme::FONT_UI),
+                    font: font(theme::ui_font()),
                     color: color.into(),
                     background_color: None,
                     underline: None,
@@ -1315,7 +1545,7 @@ fn paint_semantic_marker(
     let font_size = if gateway { 14. } else { 10. } * view.zoom;
     let run = TextRun {
         len: marker.len(),
-        font: font(theme::FONT_UI),
+        font: font(theme::ui_font()),
         color: color.into(),
         background_color: None,
         underline: None,

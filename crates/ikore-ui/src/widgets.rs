@@ -1,10 +1,11 @@
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::pipeline_status::{PipelineStatus, step_label};
 use crate::pulsations::{PIPELINE_STAGES, stage_label};
 use crate::sizing::StyledExt;
 use crate::theme;
-use gpui::{AnyElement, Context, IntoElement, Pixels, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, Pixels, Rgba, SharedString, div, prelude::*, px};
 
 // `btn`/`btn_confirm`/`inline_banner`/`loading_pill` are adopted progressively as each view is
 // touched during the UI flow overhaul (see the navigation/flow plan); until a view is converted,
@@ -21,6 +22,35 @@ pub enum ButtonVariant {
     Tinted,
 }
 
+/// A card with a coloured left edge, as `border-left` draws it. An element has one border
+/// colour, so the edge is a strip behind the card. `card` brings its own opaque background.
+pub(crate) fn edged(tone: Rgba, card: gpui::Div) -> gpui::Div {
+    // The strip reaches under the card on the left only, so the colour cannot fringe elsewhere.
+    div()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(px(12.0))
+                .rounded_tl(px(9.0))
+                .rounded_bl(px(9.0))
+                .bg(tone),
+        )
+        .child(
+            card.ml(px(3.0))
+                .rounded(px(9.0))
+                .rounded_tl(px(6.0))
+                .rounded_bl(px(6.0))
+                .border_t_1()
+                .border_r_1()
+                .border_b_1()
+                .border_color(theme::border_strong()),
+        )
+}
+
 /// Colours, radius, padding and interaction states shared by every text button. The outer
 /// geometry is identical for every variant and state — a 1px border is always there, transparent
 /// when a variant has no outline, and the padding is reduced by that pixel so the box keeps the
@@ -32,6 +62,12 @@ pub(crate) fn button_frame(
     enabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let clear = gpui::transparent_black();
+    let focus =
+        if variant == ButtonVariant::Primary && !crate::appearance::profiles::active().is_v4() {
+            theme::on_accent()
+        } else {
+            theme::accent()
+        };
     let button = button
         .flex_shrink_0()
         .flex()
@@ -40,10 +76,11 @@ pub(crate) fn button_frame(
         .px(px(11.0))
         .py(px(7.0))
         .rounded_md()
+        .control_corners()
         .border_1()
         .text_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .focus_visible(|style| style.border_color(theme::accent()));
+        .focus_visible(|style| style.border_color(focus));
     if !enabled {
         return button
             .bg(theme::surface_raised())
@@ -55,7 +92,7 @@ pub(crate) fn button_frame(
         ButtonVariant::Primary => button
             .bg(theme::accent())
             .border_color(theme::accent())
-            .text_color(theme::canvas())
+            .text_color(theme::on_accent())
             .hover(|style| {
                 style
                     .bg(theme::accent_hover())
@@ -88,15 +125,17 @@ pub(crate) fn button_frame(
 }
 
 /// The recessed track of a segmented control (a view's section strip). Segments go inside it.
-pub(crate) fn segment_track<E: Styled>(track: E) -> E {
+pub(crate) fn segment_track<E: Styled + ParentElement + FluentBuilder>(track: E) -> E {
     track
         .flex()
         .items_center()
         .gap_1()
         .p(px(3.0))
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::canvas())
 }
 
@@ -105,21 +144,45 @@ pub(crate) fn segment(
     segment: gpui::Stateful<gpui::Div>,
     selected: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    segment_in_rem(segment, selected, 16.0)
+}
+
+fn segment_in_rem(
+    segment: gpui::Stateful<gpui::Div>,
+    selected: bool,
+    rem: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let focus_px = (0.75 * rem - 2.0).max(0.0);
     let segment = segment
         .flex_shrink_0()
         .px_3()
         .py(px(5.0))
         .rounded_md()
+        .control_corners()
         .text_sm()
         .cursor_pointer()
         // Background only: a refinement that sets the text colour replaces the whole text style in
         // GPUI, so the label would lose its `text_sm` size while focused.
-        .focus_visible(|style| style.bg(theme::accent_soft()));
+        .focus_visible(move |style| {
+            let style = style.bg(theme::accent_soft());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(focus_px))
+                    .py(px(3.))
+            }
+        });
     if selected {
         segment
             .bg(theme::surface_hover())
             .text_color(theme::text())
             .font_weight(gpui::FontWeight::MEDIUM)
+            .when(!crate::appearance::profiles::active().is_v4(), |s| {
+                s.bg(theme::accent_soft()).font_weight(theme::strong())
+            })
     } else {
         segment
             .text_color(theme::text_muted())
@@ -195,7 +258,7 @@ pub(crate) fn tree_capped_notice() -> AnyElement {
         .mx_2()
         .px_2()
         .py_1()
-        .rounded_md()
+        .rounded_md().card_corners()
         .bg(theme::surface_raised())
         .text_xs()
         .text_color(theme::text_muted())
@@ -212,7 +275,7 @@ pub(crate) fn button_ink(variant: ButtonVariant, enabled: bool) -> gpui::Rgba {
         return theme::text_subtle();
     }
     match variant {
-        ButtonVariant::Primary => theme::canvas(),
+        ButtonVariant::Primary => theme::on_accent(),
         ButtonVariant::Secondary => theme::text(),
         ButtonVariant::Ghost => theme::text_muted(),
         ButtonVariant::Danger => theme::danger(),
@@ -249,6 +312,162 @@ pub(crate) fn action_icon(id: &str) -> Option<Icon> {
     })
 }
 
+/// The size of a button inside Settings: 28 px, between the 26 px of a panel and the 36 px of a
+/// form that has the screen to itself.
+pub(crate) fn settings_size(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    button
+        .h(px(28.0))
+        .button_space(10., 0.)
+        .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
+        .text_size(px(12.5))
+}
+
+/// [`btn`] at the size of Settings.
+pub(crate) fn settings_btn(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let selector = id.clone();
+    // Its own row: a block would stretch the button over the whole column.
+    div()
+        .flex()
+        .flex_shrink_0()
+        .child(
+            settings_size(button_frame(
+                div()
+                    .id(id)
+                    .debug_selector(move || selector.to_string())
+                    .self_start()
+                    .tab_index(0),
+                variant,
+                enabled,
+            ))
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
+            })
+            .child(label.into()),
+        )
+        .into_any_element()
+}
+
+/// A [`segment`] with a ring on the chosen one, so the choice reads in the light theme too.
+/// `rem` is the enclosing rem scale (`15.0` inside Settings), so the 2 px focus ring subtracts
+/// from the exact pixel width of `px_3()`.
+pub(crate) fn ringed_in_rem(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+    rem: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let element = segment_in_rem(element.tab_index(0), chosen, rem);
+    if !chosen {
+        return element;
+    }
+    element
+        .when(crate::appearance::profiles::active().is_v4(), |s| {
+            s.bg(theme::surface())
+        })
+        .relative()
+        .child(ring(
+            theme::border_strong(),
+            1.0,
+            0.0,
+            crate::appearance::profiles::active()
+                .profile
+                .shape
+                .control_radius,
+        ))
+}
+
+/// A compact [`ringed`] segment with explicit resting padding so the 2 px keyboard focus ring
+/// deducts from that exact padding and causes zero width shift.
+pub(crate) fn ringed_padded(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+    horizontal: f32,
+    vertical: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let focus_px = (horizontal - 2.0).max(0.0);
+    let focus_py = (vertical - 2.0).max(0.0);
+    let element = element
+        .tab_index(0)
+        .flex_shrink_0()
+        .px(px(horizontal))
+        .py(px(vertical))
+        .rounded_md()
+        .control_corners()
+        .text_sm()
+        .cursor_pointer()
+        .focus_visible(move |style| {
+            let style = style.bg(theme::accent_soft());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style
+                    .border_2()
+                    .border_color(theme::accent())
+                    .px(px(focus_px))
+                    .py(px(focus_py))
+            }
+        });
+    let element = if chosen {
+        element
+            .bg(theme::surface_hover())
+            .text_color(theme::text())
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .when(!crate::appearance::profiles::active().is_v4(), |s| {
+                s.bg(theme::accent_soft()).font_weight(theme::strong())
+            })
+    } else {
+        element
+            .text_color(theme::text_muted())
+            .hover(|style| style.text_color(theme::text()).bg(theme::surface_raised()))
+    };
+    if !chosen {
+        return element;
+    }
+    element
+        .when(crate::appearance::profiles::active().is_v4(), |s| {
+            s.bg(theme::surface())
+        })
+        .relative()
+        .child(ring(
+            theme::border_strong(),
+            1.0,
+            0.0,
+            crate::appearance::profiles::active()
+                .profile
+                .shape
+                .control_radius,
+        ))
+}
+
+/// A ring just outside an element, as `box-shadow: 0 0 0 <width>` draws it. GPUI paints nothing
+/// for a shadow without blur, so it is a border of its own. The element is `relative`, does not
+/// clip, and has a `border` and a `radius` of its own.
+pub(crate) fn ring(
+    color: impl Into<gpui::Hsla>,
+    width: f32,
+    border: f32,
+    radius: f32,
+) -> gpui::Div {
+    let out = px(-(width + border));
+    div()
+        .absolute()
+        .top(out)
+        .bottom(out)
+        .left(out)
+        .right(out)
+        .rounded(px(radius + width))
+        .border(px(width))
+        .border_color(color)
+}
+
 /// Track-and-knob switch. Purely visual: the row that owns it handles the click, so the whole
 /// row is the hit area.
 pub(crate) fn switch(on: bool, enabled: bool) -> AnyElement {
@@ -270,7 +489,7 @@ pub(crate) fn switch(on: bool, enabled: bool) -> AnyElement {
         })
         .opacity(if enabled { 1.0 } else { 0.45 })
         .child(div().size(px(14.0)).rounded_full().bg(if on {
-            theme::canvas()
+            theme::on_accent()
         } else {
             theme::text_muted()
         }))
@@ -299,6 +518,7 @@ pub fn btn(
         variant,
         enabled,
     )
+    .button_space(11., 7.)
     // Enter and Space reach `on_click` through GPUI's keyboard click on the focused button.
     .when(enabled, |b| {
         b.on_click(cx.listener(move |model, _, _, cx| {
@@ -371,8 +591,9 @@ pub fn inline_banner(message: impl Into<SharedString>, kind: BannerKind) -> AnyE
         .debug_selector(move || debug_key.to_string())
         .p_3()
         .rounded_md()
+        .card_corners()
         .bg(bg)
-        .text_color(fg)
+        .text_color(theme::words(fg))
         .text_sm()
         .child(message)
         .into_any_element()
@@ -422,7 +643,7 @@ pub fn section_header(
                 .child(
                     div()
                         .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(title.into()),
                 ),
         )
@@ -480,12 +701,7 @@ fn empty_block(glyph: Icon, title: Option<SharedString>, message: SharedString) 
                 .child(icon(glyph, px(20.0), theme::text_subtle())),
         )
         .when_some(title, |block, title| {
-            block.child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
-            )
+            block.child(div().text_lg().font_weight(theme::strong()).child(title))
         })
         .child(
             div()
@@ -504,6 +720,7 @@ pub fn fact(label: impl Into<SharedString>, value: impl Into<SharedString>) -> A
     div()
         .p_3()
         .rounded_md()
+        .card_corners()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -533,13 +750,12 @@ pub(crate) const ICON_SIZE: Pixels = px(18.0);
 /// Hit area of an icon-only control; matches the nav rail item size.
 pub(crate) const ICON_BUTTON_SIZE: Pixels = px(36.0);
 
-/// Hover tooltip for icon-only controls: a label and, optionally, the keyboard shortcut that
-/// does the same thing. The value is the spec; GPUI builds the view lazily when the pointer
-/// rests on the control, so it costs nothing until then.
+/// Hover tooltip for icon-only controls and info tips (`N195`: tooltips never display keyboard
+/// shortcuts — shortcuts live centrally in Settings → Keyboard shortcuts). GPUI builds the view
+/// lazily when the pointer rests or keyboard focus lands on the control.
 #[derive(Clone)]
 pub(crate) struct Tooltip {
     text: SharedString,
-    shortcut: Option<SharedString>,
     /// Extra wait on top of GPUI's 500 ms before the text shows, for explanations of an action
     /// that should not pop up while the pointer merely crosses the control.
     rest: Option<std::time::Duration>,
@@ -551,16 +767,10 @@ impl Tooltip {
     pub(crate) fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
-            shortcut: None,
             rest: None,
             rested: false,
             waiting: false,
         }
-    }
-
-    pub(crate) fn with_shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(shortcut.into());
-        self
     }
 
     /// Shows the tooltip only once the pointer has rested `total` on the control (GPUI's own
@@ -617,23 +827,18 @@ impl gpui::Render for Tooltip {
             .px_2()
             .py_1()
             .rounded_md()
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface_raised())
             .text_xs()
             .text_color(theme::text())
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             // Explanations wrap at a readable width instead of stretching across the window.
             .max_w(px(320.0))
+            .shadow(theme::floating_shadow())
             .child(div().min_w_0().child(self.text.clone()))
-            .when_some(self.shortcut.clone(), |tip, shortcut| {
-                tip.child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_color(theme::text_muted())
-                        .child(shortcut),
-                )
-            })
             .into_any_element()
     }
 }
@@ -674,10 +879,9 @@ pub(crate) fn info_tip(id: impl Into<SharedString>, text: impl Into<SharedString
                 .bg(theme::surface_hover())
         })
         .child(
-            crate::animated_icon::AnimatedIcon::clip(
+            crate::animated_icon::AnimatedIcon::live(
                 format!("info-anim:{id}"),
-                crate::animated_icon::AnimClip::InfoTip,
-                crate::animated_icon::PlayMode::HoverOneshot,
+                crate::live_icon::LiveIcon::Info,
                 px(14.0),
                 theme::text_subtle(),
             )
@@ -701,8 +905,9 @@ pub(crate) fn icon_button(
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
-    icon_button_div(
-        id,
+    let id = id.into();
+    let button = icon_button_div(
+        id.clone(),
         glyph,
         tooltip,
         selected,
@@ -710,36 +915,8 @@ pub(crate) fn icon_button(
         enabled,
         cx,
         handler,
-    )
-    .into_any_element()
-}
-
-/// [`icon_button`] with an explicit baked [`AnimClip`] override (used when two controls share a
-/// static fallback `Icon`, such as `AppView::Workspace` vs `rail-projects`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn icon_button_clip(
-    id: impl Into<SharedString>,
-    glyph: Icon,
-    clip: crate::animated_icon::AnimClip,
-    tooltip: impl Into<Tooltip>,
-    selected: bool,
-    badge_count: Option<usize>,
-    enabled: bool,
-    cx: &mut Context<AppModel>,
-    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
-) -> AnyElement {
-    icon_button_div_with_spec(
-        id,
-        glyph,
-        Some(crate::animated_icon::IconHoverSpec::Clip(clip)),
-        tooltip,
-        selected,
-        badge_count,
-        enabled,
-        cx,
-        handler,
-    )
-    .into_any_element()
+    );
+    crate::live_icon::LiveArea::new(format!("icon-area:{id}"), button, None).into_any_element()
 }
 
 /// [`icon_button`] before it is erased, for the caller that tracks the button's focus itself.
@@ -757,7 +934,6 @@ pub(crate) fn icon_button_div(
     icon_button_div_with_spec(
         id,
         glyph,
-        crate::animated_icon::hover_spec(glyph),
         tooltip,
         selected,
         badge_count,
@@ -771,7 +947,6 @@ pub(crate) fn icon_button_div(
 fn icon_button_div_with_spec(
     id: impl Into<SharedString>,
     glyph: Icon,
-    hover: Option<crate::animated_icon::IconHoverSpec>,
     tooltip: impl Into<Tooltip>,
     selected: bool,
     badge_count: Option<usize>,
@@ -788,17 +963,12 @@ fn icon_button_div_with_spec(
     } else {
         theme::text_muted()
     };
-    let glyph_el = match hover.filter(|_| enabled) {
-        Some(spec) => crate::animated_icon::AnimatedIcon::from_spec(
-            anim_id,
-            spec,
-            crate::animated_icon::PlayMode::HoverOneshot,
-            ICON_SIZE,
-            ink,
-        )
-        .hover_pad(px(9.0))
-        .into_any_element(),
-        None => icon(glyph, ICON_SIZE, ink).into_any_element(),
+    let glyph_el = if enabled {
+        crate::animated_icon::AnimatedIcon::interactive(anim_id, glyph, ICON_SIZE, ink)
+            .hover_pad(px(9.0))
+            .into_any_element()
+    } else {
+        icon(glyph, ICON_SIZE, ink).into_any_element()
     };
 
     div()
@@ -811,13 +981,21 @@ fn icon_button_div_with_spec(
         .items_center()
         .justify_center()
         .rounded_md()
+        .control_corners()
         .border_1()
         .border_color(gpui::transparent_black())
         .when(selected, |b| b.bg(theme::accent_soft()))
         .text_color(ink)
         .opacity(if enabled { 1.0 } else { 0.45 })
         .tab_index(0)
-        .focus_visible(|style| style.border_color(theme::accent()))
+        .focus_visible(|style| {
+            let style = style.border_color(theme::accent());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style.border_2()
+            }
+        })
         .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
         .when(enabled, |b| {
             b.cursor_pointer()
@@ -831,7 +1009,7 @@ fn icon_button_div_with_spec(
             button.child(div().absolute().top_0().right_0().child(badge(
                 count,
                 theme::accent(),
-                theme::canvas(),
+                theme::on_accent(),
             )))
         })
 }
@@ -848,9 +1026,14 @@ pub(crate) fn badge(count: usize, bg: gpui::Rgba, fg: gpui::Rgba) -> AnyElement 
         .justify_center()
         .text_xs()
         .bg(bg)
-        .text_color(fg)
+        .text_color(theme::words(fg))
         .child(count.to_string())
         .into_any_element()
+}
+
+/// A count with its word, in the number it asks for.
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// 8px status dot; the shell's cheapest live indicator.
@@ -873,7 +1056,7 @@ pub(crate) fn chip(label: impl Into<SharedString>, color: gpui::Rgba) -> AnyElem
         .border_1()
         .border_color(color)
         .text_xs()
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(label.into())
         .into_any_element()
 }
@@ -887,6 +1070,17 @@ pub(crate) fn rail_divider() -> AnyElement {
         .my_1()
         .bg(theme::border())
         .into_any_element()
+}
+
+/// Current-step badge colours in [`pipeline_stepper`]: keeps v4's solid fills, and in profiles
+/// replaces `on_accent` over `warning` (which fails WCAG contrast on light screens) with the
+/// readable `warning_soft` / `words(warning)` pair.
+pub(crate) fn stepper_current_colors(current_fill: gpui::Rgba) -> (gpui::Rgba, gpui::Rgba) {
+    if !crate::appearance::profiles::active().is_v4() && current_fill == theme::warning() {
+        (theme::warning_soft(), theme::words(theme::warning()))
+    } else {
+        (current_fill, theme::on_accent())
+    }
 }
 
 /// The six-stage stepper for a pulsation. `id_prefix` scopes the debug selectors
@@ -927,7 +1121,7 @@ pub(crate) fn pipeline_stepper(
                     let (fill, ink) = if complete {
                         (theme::success_soft(), theme::success())
                     } else if current {
-                        (current_fill, theme::canvas())
+                        stepper_current_colors(current_fill)
                     } else {
                         (theme::surface_raised(), theme::text_muted())
                     };
@@ -946,10 +1140,8 @@ pub(crate) fn pipeline_stepper(
                                 .items_center()
                                 .justify_center()
                                 .bg(fill)
-                                .text_color(ink)
-                                .when(current, |circle| {
-                                    circle.font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
+                                .text_color(theme::words(ink))
+                                .when(current, |circle| circle.font_weight(theme::strong()))
                                 .when(complete, |circle| {
                                     circle.child(icon(Icon::Check, px(12.0), ink))
                                 })
@@ -962,9 +1154,7 @@ pub(crate) fn pipeline_stepper(
                                 } else {
                                     theme::text_muted()
                                 })
-                                .when(current, |label| {
-                                    label.font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
+                                .when(current, |label| label.font_weight(theme::strong()))
                                 .child(step_label(stage)),
                         );
                     let connector = (index + 1 < PIPELINE_STAGES.len()).then(|| {
@@ -984,6 +1174,177 @@ pub(crate) fn pipeline_stepper(
                 }),
         )
         .into_any_element()
+}
+
+/// The state of a run, a pipeline or a project as one small sign, the same on every surface
+/// (`N165`). Red belongs to failures alone, and the orange disc to what waits for the developer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StateMark {
+    NeedsYou,
+    Failed,
+    Running,
+    WaitingQuota,
+    Unconfirmed,
+    Queued,
+    Cancelled,
+    Done,
+    Never,
+}
+
+pub(crate) fn state_mark(id: impl Into<SharedString>, mark: StateMark, size: Pixels) -> AnyElement {
+    let disc = |share: f32, color: gpui::Rgba| {
+        div()
+            .flex_shrink_0()
+            .size(size)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(size * share).rounded_full().bg(color))
+            .into_any_element()
+    };
+    let ring = |color: gpui::Rgba, dashed: bool| {
+        div()
+            .flex_shrink_0()
+            .size(size)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(size * 0.78)
+                    .rounded_full()
+                    .border(px(1.5))
+                    .when(dashed, |ring| ring.border_dashed())
+                    .border_color(color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!dashed, |ring| {
+                        ring.child(div().w(size * 0.34).h(px(1.5)).bg(color))
+                    }),
+            )
+            .into_any_element()
+    };
+    match mark {
+        StateMark::NeedsYou => div()
+            .flex_shrink_0()
+            .size(size)
+            .rounded_full()
+            .bg(theme::needs())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(size * 0.72)
+            .line_height(size)
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(theme::surface())
+            .child("?")
+            .into_any_element(),
+        StateMark::Failed => disc(0.68, theme::danger()),
+        StateMark::Cancelled => disc(0.68, theme::gray()),
+        StateMark::Running => crate::animated_icon::status_glyph(
+            id,
+            crate::animated_icon::StatusGlyph::Loading,
+            size,
+            theme::running(),
+        ),
+        StateMark::WaitingQuota => icon(Icon::Clock, size, theme::warning()).into_any_element(),
+        StateMark::Unconfirmed => ring(theme::warning(), true),
+        StateMark::Queued => ring(theme::gray(), false),
+        StateMark::Never => ring(theme::text_subtle(), true),
+        StateMark::Done => icon(Icon::Check, size, theme::success()).into_any_element(),
+    }
+}
+
+/// The icon of a dense bar: 26 px, where [`icon_button`] takes 36.
+pub(crate) fn small_icon_button(
+    id: impl Into<SharedString>,
+    glyph: Icon,
+    tooltip: impl Into<Tooltip>,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    small_icon_control(id, glyph, tooltip, enabled, cx, handler).into_any_element()
+}
+
+/// An icon that can also be revealed when its row is hovered or the icon receives Tab.
+pub(crate) fn small_icon_control(
+    id: impl Into<SharedString>,
+    glyph: Icon,
+    tooltip: impl Into<Tooltip>,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.clone();
+    let tooltip = tooltip.into();
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .flex_shrink_0()
+        .size(px(26.0))
+        .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .tab_index(0)
+        .focus_visible(|style| {
+            let style = style.border_color(theme::accent());
+            if crate::appearance::profiles::active().is_v4() {
+                style
+            } else {
+                style.border_2()
+            }
+        })
+        .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::surface_hover()))
+                .on_click(cx.listener(move |model, _, window, cx| {
+                    handler(model, window, cx);
+                }))
+        })
+        .child(icon(glyph, px(14.0), theme::text_muted()))
+}
+
+/// The compact button of panels, cards and floating bars: 26 px tall, where the 36 px [`btn`] of
+/// forms would shout. It is returned open so a caller may add an icon or a tooltip.
+pub(crate) fn small_btn(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.clone();
+    let ghost = matches!(variant, ButtonVariant::Ghost);
+    let button = button_frame(div().id(id), variant, enabled)
+        .debug_selector(move || selector.to_string())
+        .h(px(26.0))
+        .button_space(9., 0.)
+        .gap(px(6.0))
+        .rounded(px(theme::RADIUS_BTN))
+        .control_corners()
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(label.into());
+    if !enabled {
+        return button.when(ghost, |button| button.bg(gpui::transparent_black()));
+    }
+    button
+        .tab_index(0)
+        .on_click(cx.listener(move |model, _, window, cx| {
+            handler(model, window, cx);
+        }))
 }
 
 #[cfg(test)]
@@ -1267,9 +1628,8 @@ mod tests {
 
     #[gpui::test]
     fn tooltip_and_stepper_render_with_real_geometry(cx: &mut TestAppContext) {
-        let (_, visual) = cx.add_window_view(|_, cx| {
-            TooltipHarness(cx.new(|_| Tooltip::new("Home").with_shortcut("ctrl-1")))
-        });
+        let (_, visual) =
+            cx.add_window_view(|_, cx| TooltipHarness(cx.new(|_| Tooltip::new("Home"))));
         let tooltip = visual.debug_bounds("tooltip").unwrap();
         assert!(tooltip.size.width > px(0.0) && tooltip.size.height > px(0.0));
         // A paragraph wraps at the tooltip's reading width instead of running off the window.

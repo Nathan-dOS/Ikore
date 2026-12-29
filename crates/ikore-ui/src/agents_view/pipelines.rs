@@ -2,7 +2,7 @@
 //! boxes on the canvas, the synthesis a box's title opens, a step's synthesis
 //! and the archived pipelines. The editor is `pipeline_editor.rs`.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::custom_pipelines::{
     CustomPipelineView, FindingSeverity, MAX_PROJECT_PIPELINES, PipelineRunStatus, PipelineRunView,
     PipelineStep, PipelineStepRunView, StageVerdictV1, StepRunStatus, StepTransport,
@@ -10,9 +10,10 @@ use ikore_core::custom_pipelines::{
 
 use crate::agents::{AgentIdentifier, AgentsModel};
 use crate::agents_canvas::{CanvasNode, CanvasPipeline, NodeState};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode, StatusGlyph, status_glyph};
+use crate::animated_icon::{AnimatedIcon, StatusGlyph, status_glyph};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use super::{action_button, empty_state, icon_action};
@@ -117,17 +118,17 @@ pub(crate) fn step_transport(model: &AppModel, step: &PipelineStep, cx: &gpui::A
     }
 }
 
-fn step_clip(step: &PipelineStep) -> AnimClip {
+fn step_clip(step: &PipelineStep) -> LiveIcon {
     match step {
         PipelineStep::Agent(agent) => match agent.agent.transport {
-            StepTransport::Cli => AnimClip::AgentsTerminal,
-            StepTransport::Api => AnimClip::AgentsApi,
+            StepTransport::Cli => LiveIcon::Terminal,
+            StepTransport::Api => LiveIcon::Chip,
         },
-        PipelineStep::Gate(_) => AnimClip::AgentsOracle,
-        PipelineStep::HostTool(_) => AnimClip::AgentsTerminal,
+        PipelineStep::Gate(_) => LiveIcon::Eye,
+        PipelineStep::HostTool(_) => LiveIcon::Terminal,
         // The active canonical roles a step can run all sit outside the
         // pulsation, which the Agents list draws with the wand.
-        PipelineStep::Canonical(_) => AnimClip::AgentsWand,
+        PipelineStep::Canonical(_) => LiveIcon::Companion,
     }
 }
 
@@ -228,7 +229,7 @@ fn plural(count: usize, noun: &str) -> String {
 fn heading(text: impl Into<SharedString>) -> AnyElement {
     div()
         .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::text_muted())
         .child(text.into())
         .into_any_element()
@@ -260,7 +261,7 @@ fn panel_header(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title),
         )
         .when_some(chip, |row, chip| {
@@ -308,7 +309,7 @@ fn verdict_view(verdict: &StageVerdictV1, selector: String) -> AnyElement {
         .child(
             div()
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .text_color(match verdict.verdict {
                     ikore_core::custom_pipelines::Verdict::Pass => theme::success(),
                     ikore_core::custom_pipelines::Verdict::Reject => theme::danger(),
@@ -562,7 +563,7 @@ fn run_detail(
                     div()
                         .flex_1()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("{status} · v{}", run.version)),
                 )
                 .when(run.status.is_active(), |row| {
@@ -831,10 +832,9 @@ pub(super) fn pipeline_synthesis(
             px(15.0),
             theme::danger(),
         ),
-        NodeState::Idle | NodeState::Done => AnimatedIcon::clip(
+        NodeState::Idle | NodeState::Done => AnimatedIcon::live(
             "agents-pipeline-synthesis-icon",
-            AnimClip::AgentsWand,
-            PlayMode::HoverOneshot,
+            LiveIcon::Companion,
             px(16.0),
             theme::accent(),
         )
@@ -1064,10 +1064,9 @@ pub(super) fn step_synthesis(
     panel("agents-step-synthesis")
         .child(panel_header(
             "agents-step-synthesis-header",
-            AnimatedIcon::clip(
+            AnimatedIcon::live(
                 "agents-step-synthesis-icon",
                 step_clip(step),
-                PlayMode::HoverOneshot,
                 px(16.0),
                 step_color,
             )
@@ -1133,7 +1132,7 @@ pub(super) fn global_pipelines(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("Global pipelines \u{b7} {count}")),
                 )
                 .child(icon_action(
@@ -1171,7 +1170,7 @@ pub(super) fn global_pipelines(
                         .child(
                             div()
                                 .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(theme::strong())
                                 .child(global.name.clone()),
                         )
                         .when(global.is_builtin, |row| {
@@ -1223,7 +1222,7 @@ pub(super) fn archived_pipelines(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("Archived pipelines · {count}")),
                 )
                 .child(icon_action(
@@ -1254,7 +1253,7 @@ pub(super) fn archived_pipelines(
                 .border_color(theme::border())
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(pipeline.name.clone()),
                 )
                 .child(muted(format!(

@@ -1,7 +1,7 @@
 //! The free-form agents' synthesis on the Agents canvas (feature 25, M1;
 //! before, the cards of ADR-040 M7, 12.4), and the archived ones' rows.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::terminals::{
     AgentExecutionMode, CliAvailabilityState, CliBackend, TerminalRunStatus,
 };
@@ -51,19 +51,19 @@ pub(super) fn archived_free_form_card(
             div()
                 .flex_1()
                 .min_w(px(160.0))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(slot.label.clone()),
-                )
+                .child(div().font_weight(theme::strong()).child(slot.label.clone()))
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme::text_muted())
                         .child(format!(
-                            "{} · {} local run(s)",
+                            "{} · {}",
                             slot.backend.label(),
-                            free_form.recent_runs.len()
+                            crate::widgets::plural(
+                                free_form.recent_runs.len(),
+                                "local run",
+                                "local runs"
+                            )
                         )),
                 ),
         )
@@ -590,9 +590,9 @@ pub(super) fn free_form_card(
                 subtitle: Some("Free-form".into()),
                 color: theme::accent(),
                 clip: if slot.execution_mode == AgentExecutionMode::ApiDirect {
-                    crate::animated_icon::AnimClip::AgentsApi
+                    crate::live_icon::LiveIcon::Chip
                 } else {
-                    crate::animated_icon::AnimClip::AgentsWand
+                    crate::live_icon::LiveIcon::Companion
                 },
                 status,
                 status_color: status_color(active_run.map(|run| run.status)),

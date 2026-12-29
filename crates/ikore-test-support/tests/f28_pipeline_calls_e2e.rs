@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use composition_support::SilentEvents;
 use ikore_core::host::policy::JobOrigin;
 use ikore_core::persistence_service::{
-    CallDecision, CreateProjectRequest, JoinDecision, PersistenceService,
+    CallDecision, CreateProjectRequest, JoinDecision, PersistenceService, RunLinkKind, WaitFor,
 };
 use ikore_core::pipeline_files::execution::{
     ExecutionStatus, ExecutionTrigger, PipelineExecutionView, StartPipelineOutcome,
@@ -913,6 +913,33 @@ fn n72_a_typed_consultation_releases_the_only_slot_without_advancing_the_graph()
         )
         .unwrap();
     assert_eq!(exports, 0);
+    // `Pulsations` tells the question apart: its own run, fired by the agent that asked and back
+    // before it went on, while the asker keeps one place in the pulse (`F28-Q74`).
+    let history = h
+        .service
+        .pulse_history(&h.project, "2000-01-01T00:00:00.000Z", 50)
+        .unwrap();
+    assert_eq!(history.runs.len(), 2);
+    let run = |id: &str| history.runs.iter().find(|run| run.id == id).unwrap();
+    let origin = run(child).origin.as_ref().unwrap();
+    assert_eq!(origin.kind, RunLinkKind::Consultation);
+    assert_eq!(origin.run_id, id);
+    assert_eq!(origin.agent_id.as_deref(), Some("asker"));
+    assert!(
+        origin
+            .returned_ms
+            .is_some_and(|back| back >= origin.fired_ms)
+    );
+    assert_eq!(run(&id).origin, None);
+    let asker: Vec<_> = run(&id)
+        .agents
+        .iter()
+        .filter(|agent| agent.agent_id == "asker")
+        .collect();
+    assert_eq!(asker.len(), 1, "asking is not another agent");
+    let waits: Vec<_> = asker[0].waits.iter().map(|wait| wait.wait).collect();
+    assert_eq!(waits, [WaitFor::Call]);
+    assert!(asker[0].waits[0].end_ms.is_some());
 }
 
 #[test]

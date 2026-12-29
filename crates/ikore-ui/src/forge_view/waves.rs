@@ -141,12 +141,12 @@ pub(super) fn waves(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
             .sum();
         let col_has_effort = members.iter().any(|f| f.evaluation.effort.is_some());
 
-        let mut header_left = div().flex().items_center().gap_2().min_w_0().child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        );
+        let mut header_left = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(div().text_sm().font_weight(theme::strong()).child(title));
         if wave == Wave::Current {
             let slot_cap = (limit as usize).clamp(1, 8);
             let mut meter = div().flex().items_center().gap(px(2.0));
@@ -165,7 +165,7 @@ pub(super) fn waves(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
         } else if col_has_effort {
             header_left = header_left.child(
                 div()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::code_font())
                     .text_xs()
                     .text_color(theme::text_subtle())
                     .child(format!("Est. E:{col_effort}")),
@@ -403,7 +403,7 @@ pub(super) fn waves(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
                             .gap_1()
                             .child(
                                 div()
-                                    .font_family(theme::FONT_MONO)
+                                    .font_family(theme::code_font())
                                     .text_xs()
                                     .text_color(theme::text_muted())
                                     .child(metrics_line),
@@ -542,7 +542,7 @@ pub(super) fn waves(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
                                         .when(has_any_effort, |meta| {
                                             meta.child(
                                                 div()
-                                                    .font_family(theme::FONT_MONO)
+                                                    .font_family(theme::code_font())
                                                     .child(format!(
                                                         "· Est. effort: {total_planned_effort} pts"
                                                     )),

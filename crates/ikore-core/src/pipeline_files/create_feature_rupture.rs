@@ -800,6 +800,16 @@ impl PersistenceService {
         request: &ApproveRuptureV1,
     ) -> Result<(), Error> {
         reason(&request.reason)?;
+        if let Some(text) = &request.decision_text
+            && (text.trim().is_empty()
+                || text.len() > 2000
+                || super::holds_secret(text)
+                || super::english("decisionText", text).is_some())
+        {
+            return Err(invalid(
+                "Write the decision in English, in up to 2000 characters and without secrets.",
+            ));
+        }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let c = current(&tx, id, request.assessment_version)?;

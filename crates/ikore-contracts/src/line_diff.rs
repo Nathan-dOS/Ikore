@@ -51,6 +51,14 @@ pub fn unified(base: &str, candidate: &str, max_chars: usize) -> LineDiff {
     LineDiff::Unified { text, truncated }
 }
 
+/// Lines `candidate` added to `base` and lines it removed, or `None` when the change is over the
+/// limits of [`unified`].
+pub fn line_counts(base: &str, candidate: &str) -> Option<(usize, usize)> {
+    let ops = whole_script(&split_lines(base), &split_lines(candidate))?;
+    let count = |wanted: Op| ops.iter().filter(|op| **op == wanted).count();
+    Some((count(Op::Insert), count(Op::Delete)))
+}
+
 /// Carry authorship across exact line matches. Refuse ambiguous oversized
 /// inputs under the same bounds as the displayed unified diff.
 pub fn line_authors<T: Clone>(
@@ -66,7 +74,7 @@ pub fn line_authors<T: Clone>(
     }
     let mut old = previous.iter();
     let mut out = Vec::with_capacity(b.len());
-    for op in edit_script(&a, &b)? {
+    for op in whole_script(&a, &b)? {
         match op {
             Op::Equal => out.push(old.next()?.clone()),
             Op::Delete => {
@@ -76,6 +84,30 @@ pub fn line_authors<T: Clone>(
         }
     }
     Some(out)
+}
+
+/// [`edit_script`], but lines that only came or only left take no search: a new file is counted
+/// and attributed whatever its length up to [`MAX_LINES`].
+fn whole_script(a: &[&str], b: &[&str]) -> Option<Vec<Op>> {
+    if a.len() > MAX_LINES || b.len() > MAX_LINES {
+        return None;
+    }
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (left, came) = (a.len() - prefix - suffix, b.len() - prefix - suffix);
+    if left > 0 && came > 0 {
+        return edit_script(a, b);
+    }
+    let mut ops = vec![Op::Equal; prefix];
+    ops.extend(std::iter::repeat_n(Op::Delete, left));
+    ops.extend(std::iter::repeat_n(Op::Insert, came));
+    ops.extend(std::iter::repeat_n(Op::Equal, suffix));
+    Some(ops)
 }
 
 fn edit_script(a: &[&str], b: &[&str]) -> Option<Vec<Op>> {
@@ -423,4 +455,20 @@ fn last_edit_wins() {
     let authors = line_authors("stable\nnew\n&\n", "stable\nthird\n", &authors, "third").unwrap();
     assert_eq!(authors, ["base", "third"]);
     assert!(line_authors::<u8>("line\n", "", &[], 0).is_none());
+}
+
+/// A long new file is still counted and still has its author; a long rewrite is not guessed.
+#[cfg(test)]
+#[test]
+fn a_long_new_file_is_counted_and_attributed() {
+    let long: String = (0..3_000).map(|n| format!("line {n}\n")).collect();
+    assert_eq!(line_counts("", &long), Some((3_000, 0)));
+    assert_eq!(line_counts(&long, ""), Some((0, 3_000)));
+    assert_eq!(
+        line_authors("", &long, &[], 'a').map(|authors| authors.len()),
+        Some(3_000)
+    );
+    let other: String = (0..3_000).map(|n| format!("other {n}\n")).collect();
+    assert_eq!(line_counts(&long, &other), None);
+    assert_eq!(line_counts("a\nb\n", "a\nc\nd\n"), Some((2, 1)));
 }

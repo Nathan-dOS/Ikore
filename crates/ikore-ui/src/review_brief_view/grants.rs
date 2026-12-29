@@ -89,8 +89,13 @@ fn budget_line(mandate: &ExecutionMandateV1) -> String {
         .collect::<Vec<_>>()
         .join(" · ");
     format!(
-        "Output tokens per stage: {limits}. Context {} characters, up to {} extra invocation(s) per stage. Changing these settings during the pulsation applies to the next one.",
-        mandate.budget.context_chars_limit, mandate.budget.extra_invocation_limit
+        "Output tokens per stage: {limits}. Context {} characters, up to {} per stage. Changing these settings during the pulsation applies to the next one.",
+        mandate.budget.context_chars_limit,
+        crate::widgets::plural(
+            mandate.budget.extra_invocation_limit as usize,
+            "extra invocation",
+            "extra invocations"
+        )
     )
 }
 
@@ -124,9 +129,9 @@ pub(crate) fn grants_panel(preview: &MandatePreview) -> Option<AnyElement> {
                     .child(stretch(
                         "review-grants-summary".into(),
                         detail(format!(
-                            "Approving issues mandate revision {}: stages after this one may write only these {} path(s).",
+                            "Approving issues mandate revision {}: stages after this one may write only {}.",
                             mandate.revision,
-                            grants.len()
+                            crate::widgets::plural(grants.len(), "path", "paths")
                         )),
                     ))
                     .when(sensitive > 0, |row| {
@@ -165,7 +170,7 @@ pub(crate) fn grants_panel(preview: &MandatePreview) -> Option<AnyElement> {
                 card.child(
                     div()
                         .debug_selector(|| "review-grants-more".into())
-                        .child(detail(format!("{hidden} more path(s) in the mandate."))),
+                        .child(detail(format!("{} in the mandate.", crate::widgets::plural(hidden, "more path", "more paths")))),
                 )
             })
             .child(heading("Agents"))

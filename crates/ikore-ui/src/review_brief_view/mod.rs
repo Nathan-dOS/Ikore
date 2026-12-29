@@ -20,6 +20,8 @@ pub(crate) use grants::grants_panel;
 pub(crate) use layers::layers_card;
 pub(crate) use review_inputs::review_inputs_panel;
 pub(crate) use risk::risk_panel;
+#[cfg(test)]
+pub(crate) use stages::failure_choices_border_color;
 pub(crate) use stages::{failure_choices_card, verification_findings_card};
 
 use std::collections::HashMap;
@@ -33,6 +35,8 @@ use ikore_core::orchestration::review_brief::{
 use ikore_core::persistence_service::PulsationStage;
 
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
+use crate::appearance::profiles;
 use crate::hitl::{ItemMark, judgement_kind_label};
 use crate::icons::Icon;
 use crate::text_input::NativeTextInput;
@@ -133,19 +137,19 @@ pub(crate) fn brief_error_panel(error: &str) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_color(theme::warning())
+                .text_color(theme::words(theme::warning()))
                 .child(icon(Icon::TriangleAlert, px(16.0), theme::warning()))
                 .child("The brief for this checkpoint could not be built."),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(13.0))
                 .text_color(theme::text_muted())
                 .child(SharedString::from(error.to_owned())),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(13.0))
                 .child("The complete documents in the next tabs are unaffected and remain the basis of your decision."),
         )
         .into_any_element()
@@ -167,19 +171,42 @@ fn row() -> gpui::Div {
         .gap_4()
 }
 
+fn top_divider(element: gpui::Div, ink: gpui::Rgba) -> gpui::Div {
+    let width = profiles::active().profile.shape.divider;
+    element
+        .border_t_1()
+        .border_color(ink)
+        .when(width > 1.0, |area| {
+            area.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(width - 1.0))
+                    .bg(ink),
+            )
+        })
+}
+
 fn card(selector: &'static str) -> gpui::Div {
-    div()
-        .debug_selector(move || selector.into())
-        .flex_1()
-        .min_w(px(CARD_MIN_WIDTH))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface())
+    card_tinted(selector, theme::border())
+}
+
+pub(super) fn card_tinted(selector: &'static str, ink: gpui::Rgba) -> gpui::Div {
+    // A hairline, as every sheet of the app: no box inside the tabs, and 2 px dividers paint
+    // inward without shifting card height.
+    top_divider(
+        div()
+            .debug_selector(move || selector.into())
+            .flex_1()
+            .min_w(px(CARD_MIN_WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .pt(px(12.0)),
+        ink,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -200,7 +227,7 @@ fn provenance(kind: Provenance) -> AnyElement {
         .px_2()
         .rounded_full()
         .bg(fill)
-        .text_color(ink)
+        .text_color(theme::words(ink))
         .text_xs()
         .child(label)
         .into_any_element()
@@ -218,8 +245,13 @@ fn card_header(
         .items_center()
         .gap_2()
         .min_w_0()
-        .child(icon(glyph, px(16.0), ink))
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .child(icon(glyph, px(14.0), ink))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(theme::strong())
+                .child(title),
+        )
         .when_some(count, |header, count| {
             header.child(
                 div()
@@ -239,6 +271,7 @@ fn pill(label: impl Into<SharedString>) -> AnyElement {
         .px_2()
         .py(px(1.0))
         .rounded_md()
+        .control_corners()
         .bg(theme::surface_raised())
         .text_xs()
         .text_color(theme::text_muted())
@@ -249,7 +282,7 @@ fn pill(label: impl Into<SharedString>) -> AnyElement {
 fn mono(text: impl Into<SharedString>) -> AnyElement {
     div()
         .min_w_0()
-        .font_family(theme::FONT_MONO)
+        .font_family(theme::code_font())
         .text_xs()
         .child(text.into())
         .into_any_element()
@@ -262,6 +295,7 @@ fn agent_text(text: &str) -> AnyElement {
         .px_3()
         .py_2()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -269,12 +303,12 @@ fn agent_text(text: &str) -> AnyElement {
         .child(
             div()
                 .text_xs()
-                .text_color(theme::purple())
+                .text_color(theme::words(theme::purple()))
                 .child("Agent-written"),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(13.0))
                 .text_color(theme::text_muted())
                 .child(SharedString::from(text.to_owned())),
         )
@@ -330,12 +364,7 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::accent_soft())
-        .bg(theme::surface())
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
@@ -356,8 +385,8 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
         )
         .child(
             div()
-                .text_xl()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(15.0))
+                .font_weight(theme::strong())
                 .child(headline),
         )
         .when_some(brief.objective.clone(), |card, objective| {
@@ -376,7 +405,11 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
                             .child(objective_label)
                             .child(provenance(Provenance::Agent)),
                     )
-                    .child(div().text_sm().child(SharedString::from(objective))),
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .child(SharedString::from(objective)),
+                    ),
             )
         })
         .child(
@@ -389,8 +422,10 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
                         .px_2()
                         .py_1()
                         .rounded_md()
+                        .control_corners()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .bg(theme::surface_raised())
                         .text_xs()
                         .child(chip)
@@ -433,9 +468,8 @@ fn revision_card(diff: &RevisionDiff) -> AnyElement {
         diff.changes.as_ref().map(Vec::len),
         Provenance::Host,
     );
-    let card = card("brief-revision")
+    let card = card_tinted("brief-revision", theme::accent_soft())
         .w_full()
-        .border_color(theme::accent_soft())
         .child(header)
         .when_some(diff.feedback.as_deref(), |card, feedback| {
             card.child(revision_feedback(feedback))
@@ -448,7 +482,7 @@ fn revision_card(diff: &RevisionDiff) -> AnyElement {
                     .flex()
                     .items_start()
                     .gap_2()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .child(icon(Icon::TriangleAlert, px(16.0), theme::warning()))
                     .child(div().flex_1().min_w_0().child(
                         "The previous revision is unavailable, so nothing is compared. \
@@ -461,7 +495,7 @@ fn revision_card(diff: &RevisionDiff) -> AnyElement {
         return card
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child("Nothing in this brief changed since the previous revision."),
             )
@@ -495,13 +529,13 @@ fn revision_feedback(feedback: &str) -> AnyElement {
         .child(
             div()
                 .text_xs()
-                .text_color(theme::warning())
+                .text_color(theme::words(theme::warning()))
                 .child("Revision feedback this run received"),
         )
         .children(feedback.trim().lines().map(|line| {
             div()
                 .min_w_0()
-                .text_sm()
+                .text_size(px(13.0))
                 .child(SharedString::from(line.to_owned()))
         }))
         .into_any_element()
@@ -525,7 +559,7 @@ fn change_row(index: usize, change: &BriefChange) -> AnyElement {
             .flex()
             .items_start()
             .gap_2()
-            .text_sm()
+            .text_size(px(13.0))
             .child(
                 div()
                     .flex_shrink_0()
@@ -567,7 +601,12 @@ fn change_row(index: usize, change: &BriefChange) -> AnyElement {
                         .items_start()
                         .gap_2()
                         .text_xs()
-                        .child(div().flex_shrink_0().text_color(ink).child(word))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme::words(ink))
+                                .child(word),
+                        )
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -671,7 +710,7 @@ fn judgement_card(
         return card
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child("Nothing here needs a decision the host cannot make."),
             )
@@ -701,6 +740,7 @@ fn mark_button(
     enabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let selector = id.to_string();
+    let v4 = profiles::active().is_v4();
     div()
         .id(id)
         .debug_selector(move || selector.clone())
@@ -710,8 +750,10 @@ fn mark_button(
         .px_2()
         .py_1()
         .rounded_md()
+        .control_corners()
         .border_1()
         .border_color(if active { ink } else { theme::border() })
+        .control_edge(None)
         .bg(if active {
             theme::surface_raised()
         } else {
@@ -721,11 +763,21 @@ fn mark_button(
         .child(icon(glyph, px(14.0), ink))
         .child(label)
         .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.opacity(theme::HOVER_OPACITY))
+            button.cursor_pointer().hover(move |style| {
+                if v4 {
+                    style.opacity(theme::HOVER_OPACITY)
+                } else {
+                    style.bg(theme::surface_hover())
+                }
+            })
         })
-        .when(!enabled, |button| button.opacity(0.45))
+        .when(!enabled, |button| {
+            if v4 {
+                button.opacity(0.45)
+            } else {
+                button.text_color(theme::text_subtle())
+            }
+        })
 }
 
 fn judgement_item(
@@ -786,8 +838,10 @@ fn judgement_item(
         .gap_3()
         .p_3()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(border)
+        .frame()
         .bg(if mark == ItemMark::Flagged {
             theme::warning_soft()
         } else {
@@ -827,7 +881,7 @@ fn judgement_item(
                                     .px_2()
                                     .rounded_full()
                                     .bg(theme::purple_soft())
-                                    .text_color(theme::purple())
+                                    .text_color(theme::words(theme::purple()))
                                     .child(icon(Icon::Sparkles, px(12.0), theme::purple()))
                                     .child("Visualizer: look here first"),
                             )
@@ -838,7 +892,7 @@ fn judgement_item(
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_color(ink)
+                                    .text_color(theme::words(ink))
                                     .child(icon(glyph, px(14.0), ink))
                                     .child(label),
                             )
@@ -846,7 +900,7 @@ fn judgement_item(
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(13.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(SharedString::from(item.text.clone())),
                 )
@@ -905,7 +959,7 @@ fn verified_card(lines: &[String]) -> AnyElement {
             div()
                 .flex()
                 .gap_2()
-                .text_sm()
+                .text_size(px(13.0))
                 .text_color(theme::text_muted())
                 .child(
                     div()
@@ -996,12 +1050,9 @@ fn criteria_card(brief: &SpecificationVisual) -> AnyElement {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface())
+        .gap(px(8.0))
+        .pt(px(12.0))
+        .divider(Side::Top)
         .child(card_header(
             Icon::Target,
             theme::text_muted(),
@@ -1034,7 +1085,7 @@ fn criteria_card(brief: &SpecificationVisual) -> AnyElement {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_sm()
+                                .text_size(px(13.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(SharedString::from(task.title.clone())),
                         ),
@@ -1044,8 +1095,10 @@ fn criteria_card(brief: &SpecificationVisual) -> AnyElement {
                         .flex()
                         .flex_col()
                         .rounded_md()
+                        .row_corners()
                         .border_1()
                         .border_color(theme::border())
+                        .frame()
                         .children(task.criteria.iter().map(criterion_row)),
                 )
         }))
@@ -1063,8 +1116,7 @@ fn criterion_row(criterion: &BriefCriterion) -> AnyElement {
         .gap_3()
         .px_3()
         .py_2()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .bg(if flagged {
             theme::warning_soft()
         } else {
@@ -1074,15 +1126,15 @@ fn criterion_row(criterion: &BriefCriterion) -> AnyElement {
             div()
                 .w(px(56.0))
                 .flex_shrink_0()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(13.0))
+                .font_weight(theme::strong())
                 .child(SharedString::from(criterion.criterion_id.clone())),
         )
         .child(
             div()
                 .flex_1()
                 .min_w(px(200.0))
-                .text_sm()
+                .text_size(px(13.0))
                 .child(SharedString::from(criterion.description.clone())),
         )
         .child(
@@ -1166,8 +1218,10 @@ fn file_row(file: &BriefFile) -> AnyElement {
         .px_3()
         .py_2()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::canvas())
         .child(
             div()
@@ -1180,7 +1234,7 @@ fn file_row(file: &BriefFile) -> AnyElement {
                         .px_2()
                         .rounded_full()
                         .bg(theme::success_soft())
-                        .text_color(theme::success())
+                        .text_color(theme::words(theme::success()))
                         .text_xs()
                         .child("New")
                         .into_any_element()
@@ -1216,7 +1270,7 @@ fn interface_line(intent: InterfaceIntent, description: &str) -> AnyElement {
                 .rounded_full()
                 .border_1()
                 .border_color(ink)
-                .text_color(ink)
+                .text_color(theme::words(ink))
                 .child(label),
         )
         .child(
@@ -1267,7 +1321,7 @@ fn units_card(units: &[BriefUnit]) -> AnyElement {
         return card
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child("No work units were proposed; Code runs as one unit."),
             )
@@ -1317,8 +1371,10 @@ fn unit_node(unit: &BriefUnit) -> AnyElement {
         .gap_1()
         .p_3()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(theme::border())
+        .frame()
         .bg(theme::canvas())
         .child(
             div()
@@ -1329,15 +1385,16 @@ fn unit_node(unit: &BriefUnit) -> AnyElement {
                     div()
                         .px_1()
                         .rounded_sm()
+                        .control_corners()
                         .bg(fill)
-                        .text_color(ink)
+                        .text_color(theme::words(ink))
                         .text_xs()
                         .child(kind),
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(13.0))
+                        .font_weight(theme::strong())
                         .child(SharedString::from(unit.key.clone())),
                 ),
         )

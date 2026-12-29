@@ -42,7 +42,7 @@ and Linux/macOS portability of the headless crates.
 | Platform | What works |
 |---|---|
 | **Windows 10/11 x64** | Everything: the desktop app (`ikore-app`), the UI (`ikore-ui`), the complete test suite, release builds and the smoke test. This is the CI reference platform. |
-| **Linux / macOS** | Only the headless crates (`ikore-contracts`, `ikore-terminal`, `ikore-voice`, `ikore-core`, `ikore-editor`, `ikore-test-support`), natively with `-p` or through Docker. Voice dictation reports itself unsupported there. GPUI is configured with the Windows backend only, so `ikore-ui` and `ikore-app` do not build on these platforms. |
+| **Linux / macOS** | Only the headless crates (`ikore-contracts`, `ikore-terminal`, `ikore-voice`, `ikore-media`, `ikore-core`, `ikore-editor`, `ikore-test-support`), natively with `-p` or through Docker. Voice dictation reports itself unsupported there. GPUI is configured with the Windows backend only, so `ikore-ui` and `ikore-app` do not build on these platforms. |
 
 Some tests still fail on Linux because of platform-specific code (CLI process
 and terminal handling). They are tracked in dedicated issues. If you work on

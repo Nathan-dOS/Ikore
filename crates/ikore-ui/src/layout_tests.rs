@@ -130,130 +130,11 @@ pub(crate) fn fixture(cx: &mut Context<AppModel>) -> AppModel {
     model
 }
 
-struct ModelHarness(Entity<AppModel>);
+pub(crate) struct ModelHarness(pub(crate) Entity<AppModel>);
 impl Render for ModelHarness {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.0.clone())
     }
-}
-
-#[gpui::test]
-fn a_long_status_group_renders_its_newest_cards_until_the_rest_is_requested(
-    cx: &mut TestAppContext,
-) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    model.update(visual, |model, cx| {
-        model.pulsations.update(cx, |state, _| {
-            state.pulsations = (0..40)
-                .map(|index| Pulsation {
-                    id: format!("failed-{index}"),
-                    project_id: "layout-project".into(),
-                    feature_name: format!("Attempt {index}"),
-                    stage: PulsationStage::Code,
-                    status: PulsationStatus::Failed,
-                    terminal_reason: None,
-                    created_at: "now".into(),
-                    updated_at: "now".into(),
-                })
-                .collect();
-            state.select("failed-35");
-            state.toggle_group(PulsationStatus::Failed);
-        });
-    });
-    select(&model, visual, AppView::Pulsations);
-    assert!(visual.debug_bounds("pulsation-title:failed-0").is_some());
-    assert!(visual.debug_bounds("pulsation-title:failed-24").is_some());
-    // The selected pulsation stays in the list even past the limit.
-    assert!(visual.debug_bounds("pulsation-title:failed-35").is_some());
-    assert!(visual.debug_bounds("pulsation-title:failed-30").is_none());
-    // The row sits below the fold of the scrolling list, so drive its effect directly.
-    assert!(visual.debug_bounds("pulsation-group-more-failed").is_some());
-    model.update(visual, |model, cx| {
-        model.pulsations.update(cx, |state, _| {
-            state.groups_showing_all.insert("failed");
-        });
-        cx.notify();
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("pulsation-title:failed-30").is_some());
-    // No absence check for the "more" row: `assert_absent` renders a second window, and the
-    // Pulsations split re-measures forever across two widths (harness note in the UI docs).
-}
-
-#[gpui::test]
-fn pulsation_groups_keep_user_choices_when_leaving_and_returning(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    select(&model, visual, AppView::Pulsations);
-    assert!(model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Running)
-    }));
-    assert!(!model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Planning)
-    }));
-    click(visual, "pulsation-group-running");
-    click(visual, "pulsation-group-planning");
-    let before_width = visual
-        .debug_bounds("pulsations-columns-left")
-        .unwrap()
-        .size
-        .width;
-    let sash = visual
-        .debug_bounds("pulsations-columns-sash")
-        .unwrap()
-        .center();
-    visual.simulate_mouse_down(sash, gpui::MouseButton::Left, Modifiers::default());
-    visual.simulate_mouse_move(
-        sash + gpui::point(px(60.0), px(0.0)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    visual.simulate_mouse_up(
-        sash + gpui::point(px(60.0), px(0.0)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    visual.run_until_parked();
-    let resized_width = visual
-        .debug_bounds("pulsations-columns-left")
-        .unwrap()
-        .size
-        .width;
-    assert!(resized_width > before_width);
-    select(&model, visual, AppView::Workspace);
-    select(&model, visual, AppView::Pulsations);
-    assert_eq!(
-        visual
-            .debug_bounds("pulsations-columns-left")
-            .unwrap()
-            .size
-            .width,
-        resized_width
-    );
-    assert!(!model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Running)
-    }));
-    assert!(model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Planning)
-    }));
-    assert!(
-        visual
-            .debug_bounds("pulsation-group-running")
-            .unwrap()
-            .top()
-            < visual
-                .debug_bounds("pulsation-group-planning")
-                .unwrap()
-                .top()
-    );
 }
 
 #[gpui::test]
@@ -380,22 +261,21 @@ fn complete_review_and_workspace_readers_fit_small_and_large_windows(cx: &mut Te
         assert_eq!(visual.debug_bounds("review-decision-bar").unwrap(), actions);
         click(visual, "review-source-toggle");
         select(&model, visual, AppView::Workspace);
-        // Edit and Preview share one surface; the toggle swaps them.
-        model.update(visual, |model, cx| model.set_workspace_preview(false, cx));
-        visual.run_until_parked();
-        let editor = visual.debug_bounds("workspace-editor-viewport").unwrap();
+        // Reading and editing share one surface (`N210`): the page first, the editor on request.
+        let reading = visual.debug_bounds("ws-page").unwrap();
+        assert!(reading.size.height > px(100.0));
+        assert!(
+            reading.right() <= px(width) && reading.bottom() <= px(height),
+            "window={width}x{height}; reading={reading:?}"
+        );
+        click(visual, "ws-edit");
+        let editor = visual.debug_bounds("ws-editor").unwrap();
         assert!(editor.size.height > px(100.0));
         assert!(editor.right() <= px(width) && editor.bottom() <= px(height));
-        click(visual, "workspace-mode-preview");
-        let preview = visual.debug_bounds("workspace-markdown-preview").unwrap();
-        assert!(preview.size.height > px(100.0));
-        assert!(
-            preview.right() <= px(width) && preview.bottom() <= px(height),
-            "window={width}x{height}; editor={editor:?}; preview={preview:?}"
-        );
-        // Same place, not side by side: the preview starts where the editor was, not after it.
-        assert!(preview.left() < editor.right());
-        model.update(visual, |model, cx| model.set_workspace_preview(false, cx));
+        // Same place, not side by side.
+        assert!(editor.left() < reading.right());
+        click(visual, "ws-discard");
+        assert!(visual.debug_bounds("ws-page").is_some());
     }
     select(&model, visual, AppView::Pulsations);
     model.update(visual, |model, cx| {
@@ -1419,6 +1299,7 @@ fn failed_with_leftovers_window(
             });
         });
         m.select_view(AppView::Pulsations, cx);
+        m.open_active_run_for_test(cx);
     });
     visual.simulate_resize(size(px(window.0), px(window.1)));
     visual.run_until_parked();
@@ -1428,7 +1309,7 @@ fn failed_with_leftovers_window(
 #[gpui::test]
 fn leftover_files_card_shows_only_for_failed_pulsations(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    model.update(visual, |m, cx| m.select_view(AppView::Pulsations, cx));
+    select(&model, visual, AppView::Pulsations);
     visual.run_until_parked();
     assert!(
         visual.debug_bounds("pulsation-cleanup").is_none(),
@@ -1463,6 +1344,7 @@ fn report_window(
             state.report.notice = notice;
         });
         m.select_view(AppView::Pulsations, cx);
+        m.open_active_run_for_test(cx);
     });
     visual.simulate_resize(size(px(window.0), px(window.1)));
     visual.run_until_parked();
@@ -1550,6 +1432,9 @@ fn the_report_card_waits_for_the_integrator(cx: &mut TestAppContext) {
 #[gpui::test]
 fn removing_leftover_files_takes_two_clicks_and_never_moves_the_button(cx: &mut TestAppContext) {
     let (model, visual) = failed_with_leftovers_window(cx, (1280.0, 820.0));
+    // The tabs share the stage with the drawing of the run; the reader makes them taller.
+    model.update(visual, |m, cx| m.toggle_sheet_size(cx));
+    visual.run_until_parked();
     let before = visual.debug_bounds("pulsation-cleanup-remove").unwrap();
     click(visual, "pulsation-cleanup-remove");
     model.update(visual, |m, cx| {
@@ -1821,7 +1706,14 @@ fn assert_readable(
 }
 
 fn select(model: &Entity<AppModel>, visual: &mut VisualTestContext, view: AppView) {
-    model.update(visual, |model, cx| model.select_view(view, cx));
+    model.update(visual, |model, cx| {
+        model.select_view(view, cx);
+        // The sections of a pulsation are inside its run (`N190`, `N204`): the tests about them
+        // start there. The lanes have their own tests in `pulsations_v4_tests.rs`.
+        if view == AppView::Pulsations {
+            model.open_active_run_for_test(cx);
+        }
+    });
     visual.run_until_parked();
 }
 
@@ -1977,6 +1869,7 @@ fn nav_rail_selects_every_view_and_pins_settings_at_the_bottom(cx: &mut TestAppC
                 AppView::Vault => "rail-nav-vault",
                 AppView::Agents => "rail-nav-agents",
                 AppView::Logs => "rail-nav-logs",
+                AppView::Learning => "rail-nav-learning",
                 AppView::Chat => "rail-nav-chat",
                 AppView::Notes => "rail-nav-notes",
                 AppView::Canvas => "rail-nav-canvas",
@@ -2031,23 +1924,23 @@ fn header_is_informational_and_fits_the_minimum_width(cx: &mut TestAppContext) {
             let header = visual.debug_bounds("header").unwrap();
             assert_eq!(header.top(), px(0.0));
             assert_eq!(header.size.height, crate::sizing::HEADER_HEIGHT);
-            let brand = visual.debug_bounds("header-brand").unwrap();
             let context = visual.debug_bounds("header-context").unwrap();
             let health = visual.debug_bounds("header-health").unwrap();
             let notifications = visual.debug_bounds("notifications").unwrap();
-            assert!(brand.left() < px(80.0));
             assert!(
                 context.left() < px(width / 2.0) && context.right() > px(width / 2.0),
                 "context readout off-centre in {view:?} at {width}: {context:?}"
             );
-            assert!(brand.right() <= context.left());
+            assert!(context.left() >= header.left());
             assert!(context.right() <= health.left());
             assert!(health.right() <= notifications.left());
             assert!(notifications.right() <= px(width));
-            for bounds in [brand, context, health, notifications] {
+            for bounds in [context, health, notifications] {
                 assert!(bounds.top() >= header.top() && bounds.bottom() <= header.bottom());
             }
         }
+        // The window title already says the name of the app; nothing here repeats it.
+        assert!(visual.debug_bounds("header-brand").is_none());
         // Old header controls must not linger under their previous ids.
         assert!(visual.debug_bounds("settings").is_none());
         assert!(visual.debug_bounds("pipeline-status").is_none());
@@ -2127,16 +2020,16 @@ fn keyboard_shortcuts_follow_rail_order(cx: &mut TestAppContext) {
             "{keys} did not select {view:?}"
         );
     }
-    // Existing shortcuts keep their keys; the Notes view took the next free one.
+    // Existing shortcuts keep their keys; Learning takes `ctrl-0` on the v4 rail (`F28-C4-D06`).
     assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Workspace, "ctrl-8")));
     assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Notes, "ctrl-9")));
-    assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Canvas, "ctrl-0")));
+    assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Learning, "ctrl-0")));
     visual.simulate_keystrokes("ctrl-,");
     visual.run_until_parked();
     assert!(model.read_with(visual, |model, _| model.settings_modal.open));
     assert_eq!(
         model.read_with(visual, |model, _| model.active_view()),
-        AppView::Canvas
+        AppView::Learning
     );
     visual.simulate_keystrokes("ctrl-shift-]");
     visual.run_until_parked();
@@ -2211,31 +2104,27 @@ fn home_is_the_default_view_and_its_primary_step_runs_the_flow(cx: &mut TestAppC
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Home);
         let center = visual.debug_bounds("shell-center").unwrap();
-        let hero = visual.debug_bounds("home-hero").unwrap();
-        assert!(hero.left() >= center.left() && hero.right() <= center.right());
-        assert!(hero.top() >= center.top());
-        assert!(visual.debug_bounds("home-hero-title").is_some());
-        let pipeline = visual.debug_bounds("home-pipeline").unwrap();
-        assert!(pipeline.left() >= hero.left() && pipeline.right() <= hero.right());
-        assert!(
-            visual
-                .debug_bounds("home-pipeline-stage-specification")
-                .is_some()
-        );
+        let queue = visual.debug_bounds("home-queue").unwrap();
+        assert!(queue.left() >= center.left() && queue.right() <= center.right());
+        assert!(queue.top() >= center.top());
         let step = visual.debug_bounds("home-next-step").unwrap();
-        assert!(step.top() >= hero.bottom());
-        assert!(step.right() <= center.right());
-        // Home is the unfolded context; the rail's collapse toggle has nothing to fold here.
-        assert!(visual.debug_bounds("context-rail").is_none());
+        assert!(step.top() >= queue.top() && step.right() <= queue.right());
+        // The panel of the Home is there whenever the window has room for it (`R77`).
+        if width > 960.0 {
+            assert!(visual.debug_bounds("context-rail").is_some());
+        }
     }
     // The fixture's pulsation is Planning, so the primary step is "Follow pipeline".
     click(visual, "home-next-step");
+    // The step grows into the screen it leads to (`N238`).
+    visual.executor().advance_clock(crate::motion::HOME_ZOOM_IN);
+    visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |model, _| model.active_view()),
         AppView::Pulsations
     );
 
-    // Without a project the hero gives way to a single call to action.
+    // Without a project there is a single thing to do.
     let (_, fresh) = cx.add_window_view(|_, cx| {
         let model = fixture(cx);
         model
@@ -2244,7 +2133,7 @@ fn home_is_the_default_view_and_its_primary_step_runs_the_flow(cx: &mut TestAppC
         model
     });
     assert!(fresh.debug_bounds("home-open-project").is_some());
-    assert!(fresh.debug_bounds("home-hero").is_none());
+    assert!(fresh.debug_bounds("home-queue").is_none());
 }
 
 fn leak(selector: String) -> &'static str {
@@ -2507,6 +2396,7 @@ fn quota_overview_fixture() -> ikore_core::quota::QuotaOverview {
                 ],
                 sources: sources(CliBackend::Codex, QuotaSource::CodexAppServer),
                 disclosure: None,
+                model_limits: Vec::new(),
                 endpoint_switch: Some(true),
             },
             BackendQuota {
@@ -2526,6 +2416,7 @@ fn quota_overview_fixture() -> ikore_core::quota::QuotaOverview {
                     file: "D:/fixture/.claude/.credentials.json".into(),
                     host: "api.anthropic.com",
                 }),
+                model_limits: Vec::new(),
                 endpoint_switch: Some(true),
             },
             BackendQuota {
@@ -2535,6 +2426,7 @@ fn quota_overview_fixture() -> ikore_core::quota::QuotaOverview {
                 projections: vec![],
                 sources: sources(CliBackend::Antigravity, QuotaSource::AntigravityUsage),
                 disclosure: None,
+                model_limits: Vec::new(),
                 endpoint_switch: None,
             },
         ],
@@ -2633,8 +2525,10 @@ fn connections_show_cli_plan_windows_without_an_open_project_and_keep_bars_insid
     }
 }
 
+/// The page of a Codex agent shows the bars of its CLI, under Configuration (ADR-040 M7). The
+/// rings and their card, which took the place of the header pill, are tested in `quota_ring`.
 #[gpui::test]
-fn the_quota_pill_shows_the_worst_window_and_opens_every_window(cx: &mut TestAppContext) {
+fn the_page_of_an_agent_shows_the_quota_of_its_cli(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     model.update(visual, |model, cx| {
         model.quota.overview = Some(quota_overview_fixture());
@@ -2642,53 +2536,6 @@ fn the_quota_pill_shows_the_worst_window_and_opens_every_window(cx: &mut TestApp
     });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
-        select(&model, visual, AppView::Home);
-        let header = visual.debug_bounds("header").unwrap();
-        let context = visual.debug_bounds("header-context").unwrap();
-        let pill = visual.debug_bounds("header-quota").unwrap();
-        let health = visual.debug_bounds("header-health").unwrap();
-        assert!(
-            context.right() <= pill.left(),
-            "pill overlaps the readout at {width}"
-        );
-        assert!(pill.right() <= health.left());
-        assert!(pill.top() >= header.top() && pill.bottom() <= header.bottom());
-        assert!(pill.size.width > px(60.0));
-
-        click(visual, "header-quota");
-        let popover = visual
-            .debug_bounds("quota-popover")
-            .expect("the pill opens the popover");
-        assert!(popover.top() >= header.bottom());
-        assert!(popover.right() <= px(width) && popover.left() >= px(0.0));
-        for backend in ["codex", "claude", "antigravity"] {
-            let section = visual
-                .debug_bounds(leak(format!("quota:popover:{backend}")))
-                .unwrap();
-            assert!(section.left() >= popover.left() && section.right() <= popover.right());
-        }
-        for index in 0..2 {
-            let bar = visual
-                .debug_bounds(leak(format!("quota-window:popover:codex:{index}:bar")))
-                .unwrap();
-            assert!(bar.size.width > px(150.0));
-        }
-        // Signed out: a state line, no bar.
-        assert!(
-            visual
-                .debug_bounds("quota-window:popover:antigravity:0")
-                .is_none()
-        );
-        assert!(visual.debug_bounds("quota-disclosure:claude").is_some());
-        model.update(visual, |model, cx| {
-            assert!(model.quota.popover_open);
-            model.quota.popover_open = false;
-            cx.notify();
-        });
-        visual.run_until_parked();
-
-        // The Agents card of a Codex agent shows the same bars, tightest first,
-        // under Configuration (ADR-040 M7).
         select(&model, visual, AppView::Agents);
         open_agent_drawer(&model, visual, crate::agents::AgentDetailTab::Configuration);
         let column = visual.debug_bounds("agents-cli-scroll").unwrap();
@@ -2699,27 +2546,6 @@ fn the_quota_pill_shows_the_worst_window_and_opens_every_window(cx: &mut TestApp
             .unwrap();
         assert!(tightest.size.width > px(150.0));
     }
-}
-
-#[gpui::test]
-fn the_quota_pill_is_hidden_when_no_metered_cli_is_installed(cx: &mut TestAppContext) {
-    // A separate window: debug bounds are never cleared between frames.
-    let (_, visual) = cx.add_window_view(|_, cx| {
-        let mut model = fixture(cx);
-        let mut overview = quota_overview_fixture();
-        for quota in &mut overview.backends {
-            quota.state = ikore_core::quota::QuotaState::Unavailable(
-                ikore_core::quota::UnavailableReason::CliMissing,
-            );
-            quota.snapshot = None;
-        }
-        model.quota.overview = Some(overview);
-        model
-    });
-    visual.simulate_resize(size(px(960.0), px(640.0)));
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("header-health").is_some());
-    assert!(visual.debug_bounds("header-quota").is_none());
 }
 #[gpui::test]
 fn permanent_deletion_keeps_settings_open_and_prevents_page_navigation(cx: &mut TestAppContext) {
@@ -2945,6 +2771,8 @@ fn every_settings_search_entry_is_rendered_on_its_page(cx: &mut TestAppContext) 
     let (model, visual) = cx.add_window_view(|_, cx| {
         let mut model = fixture(cx);
         with_settings_items(&mut model, cx);
+        // The pages of the machine's own settings show their rows once those are read.
+        crate::companion_demo::seed_settings(&mut model, cx);
         model
     });
     visual.simulate_resize(size(px(1440.0), px(900.0)));
@@ -3104,6 +2932,8 @@ fn hovering_a_vault_dot_names_its_file_above_it(cx: &mut TestAppContext) {
                 indexed_at: "now".into(),
             });
         });
+        // The graph of the files is behind the Sky (`4D1`), until the Workspace has it.
+        m.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
     });
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Vault);
@@ -3152,6 +2982,7 @@ fn forge_headings_carry_their_explanation_in_an_info_tip(cx: &mut TestAppContext
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1280.0), px(800.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     let tip = visual
         .debug_bounds("info:forge-section")
         .expect("the section description is an i beside the section tabs");
@@ -3166,22 +2997,24 @@ fn forge_headings_carry_their_explanation_in_an_info_tip(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn context_rail_is_absent_on_home_and_present_on_workbench_views(cx: &mut TestAppContext) {
+fn context_rail_is_a_card_beside_every_screen(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    for view in [AppView::Pulsations, AppView::Agents, AppView::Chat] {
+    // `Pulsations` has a panel of its own (`N204`), measured in `pulsations_v4_tests.rs`.
+    for view in [AppView::Canvas, AppView::Agents, AppView::Chat] {
         select(&model, visual, view);
         let rail = visual.debug_bounds("context-rail").unwrap();
         let center = visual.debug_bounds("shell-center").unwrap();
         let status_bar = visual.debug_bounds("status-bar").unwrap();
-        assert_eq!(rail.right(), px(1440.0), "{view:?}");
+        // The panel is a card: 8 px from the window and the status bar, 4 px from the centre.
+        assert_eq!(rail.right(), px(1432.0), "{view:?}");
         assert_eq!(
             rail.size.width,
             crate::sizing::CONTEXT_RAIL_WIDTH,
             "{view:?}"
         );
-        assert_eq!(center.right(), rail.left(), "{view:?}");
-        assert_eq!(rail.bottom(), status_bar.top(), "{view:?}");
+        assert_eq!(center.right() + px(4.0), rail.left(), "{view:?}");
+        assert_eq!(rail.bottom() + px(8.0), status_bar.top(), "{view:?}");
         for selector in [
             "context-rail-toggle",
             "rail-card-pipeline",
@@ -3202,10 +3035,24 @@ fn context_rail_is_absent_on_home_and_present_on_workbench_views(cx: &mut TestAp
         let code = visual.debug_bounds("rail-pipeline-stage-code").unwrap();
         assert!(code.top() > spec.bottom(), "{view:?}");
     }
-    // Last, because `assert_absent` opens a second window: a split-pane view rendered in two
-    // windows of different widths re-measures itself forever (see `split_pane`'s canvas).
+    // The Workspace has its own panel, the file and what surrounds it (`N210`).
+    select(&model, visual, AppView::Workspace);
+    let rail = visual.debug_bounds("context-rail").unwrap();
+    assert_eq!(rail.right(), px(1432.0));
+    let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
+    assert!(
+        toggle.left() >= rail.left() && toggle.right() <= rail.right(),
+        "{toggle:?} escaped {rail:?}"
+    );
+    for tab in ["ws-panel:file", "ws-panel:star"] {
+        let bounds = visual.debug_bounds(tab).unwrap();
+        assert!(bounds.right() <= toggle.left(), "{tab} {bounds:?}");
+    }
+    // The Home has a panel of its own in the same place (`N181`, `R77`).
     select(&model, visual, AppView::Home);
-    assert_absent(&model, visual, "context-rail");
+    let rail = visual.debug_bounds("context-rail").unwrap();
+    assert_eq!(rail.right(), px(1432.0));
+    assert!(visual.debug_bounds("home-panel").is_some());
 }
 
 #[gpui::test]
@@ -3213,27 +3060,17 @@ fn context_rail_auto_collapses_at_the_minimum_width(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     select(&model, visual, AppView::Pulsations);
 
+    // `N211`: At minimum width the right panel hides completely (no 48px collapsed strip)
+    // and the top breadcrumb line shows a disabled `"Show panel"` button.
     visual.simulate_resize(size(px(960.0), px(640.0)));
     visual.run_until_parked();
-    let rail = visual.debug_bounds("context-rail").unwrap();
-    assert_eq!(rail.size.width, crate::sizing::CONTEXT_RAIL_COLLAPSED_WIDTH);
-    for selector in [
-        "rail-strip-pipeline",
-        "rail-strip-waiting",
-        "rail-strip-health",
-    ] {
-        let item = visual.debug_bounds(selector).unwrap();
-        assert!(
-            item.left() >= rail.left() && item.right() <= rail.right(),
-            "{selector}"
-        );
-    }
-    // Forced by the window width: the toggle is inert.
-    click(visual, "context-rail-toggle");
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
+    // Forced by the window width: clicking `"Show panel"` is inert.
+    click(visual, "topline-show-panel");
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
     // The centre column keeps every split above its minimum width.
-    let columns = visual.debug_bounds("pulsations-columns").unwrap();
-    assert!(columns.size.width >= px(640.0), "{columns:?}");
+    let stage = visual.debug_bounds("pulsations-stage").unwrap();
+    assert!(stage.size.width >= px(640.0), "{stage:?}");
 
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     visual.run_until_parked();
@@ -3243,39 +3080,39 @@ fn context_rail_auto_collapses_at_the_minimum_width(cx: &mut TestAppContext) {
     );
     click(visual, "context-rail-toggle");
     assert!(model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
-    assert_eq!(
-        visual.debug_bounds("context-rail").unwrap().size.width,
-        crate::sizing::CONTEXT_RAIL_COLLAPSED_WIDTH
-    );
-    // (The fold is persisted through the session's `sidebar_collapsed` column; see
-    // `persists_layout_and_domain_selections_with_debounce`.)
-    click(visual, "context-rail-toggle");
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
+    // Reopening from the top breadcrumb line restores the panel cleanly (`N211`).
+    click(visual, "topline-show-panel");
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
     assert_eq!(
         visual.debug_bounds("context-rail").unwrap().size.width,
         crate::sizing::CONTEXT_RAIL_WIDTH
     );
-    // Folded again on a view without split panes, the cards are gone (second window: see the
-    // note in `context_rail_is_absent_on_home_and_present_on_workbench_views`).
+    // Collapsed on a view without split panes, both the panel and its cards are genuinely absent
+    // from the render tree (`assert_absent` opens a fresh window so cached debug bounds cannot
+    // mask presence).
     select(&model, visual, AppView::Vault);
     model.update(visual, |m, cx| m.set_context_rail_collapsed(true, cx));
     visual.run_until_parked();
+    assert_absent(&model, visual, "context-rail");
     assert_absent(&model, visual, "rail-card-pipeline");
 }
 
 #[gpui::test]
 fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Vault);
-    // Planning pulsation: primary = Follow pipeline.
+    select(&model, visual, AppView::Canvas);
+    // The Observatory has a panel of its own since `4D1`; the drawings keep the shared one.
+    // Planning pulsation: primary = Follow pipeline (`UF9` Next Step strip + NEXT card).
     click(visual, "rail-step-flow-follow-pipeline");
     assert_eq!(
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Pulsations
     );
     // The waiting card lists a pending review and jumps to it.
-    select(&model, visual, AppView::Vault);
+    select(&model, visual, AppView::Canvas);
     assert!(visual.debug_bounds("rail-waiting-hitl").is_none());
     model.update(visual, |m, cx| {
         m.pulsations.update(cx, |pulsations, _| {
@@ -3293,177 +3130,15 @@ fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
         model.read_with(visual, |m, cx| m.pulsations.read(cx).detail_section),
         PulsationDetailSection::Review
     );
-    // Folded, the strip's action icon runs the same primary step.
-    select(&model, visual, AppView::Vault);
+    // Collapsed (`N211`), the `UF9` / `N180` header `"Needs you"` pill & `Ctrl+J` run the jump.
+    select(&model, visual, AppView::Canvas);
     model.update(visual, |m, cx| m.set_context_rail_collapsed(true, cx));
     visual.run_until_parked();
-    click(visual, "rail-strip-actions");
+    click(visual, "header-needs-you");
     assert_eq!(
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Pulsations
     );
-}
-
-#[gpui::test]
-fn home_waiting_list_jumps_to_review_for_a_checkpoint(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Home);
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    assert!(waiting.size.width > px(0.0));
-    assert!(visual.debug_bounds("home-waiting-hitl").is_none());
-    model.update(visual, |m, cx| {
-        m.pulsations.update(cx, |pulsations, _| {
-            pulsations.awaiting_hitl = 1;
-            pulsations.awaiting_failure = 2;
-        });
-        cx.notify();
-    });
-    visual.run_until_parked();
-    let hitl = visual.debug_bounds("home-waiting-hitl").unwrap();
-    let failures = visual.debug_bounds("home-waiting-failures").unwrap();
-    assert!(hitl.top() >= waiting.top());
-    assert!(failures.top() >= hitl.bottom());
-    click(visual, "home-waiting-hitl");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Pulsations
-    );
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.pulsations.read(cx).detail_section),
-        PulsationDetailSection::Review
-    );
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.pulsations.read(cx).active_id()),
-        Some("pulse-a".to_string())
-    );
-}
-
-#[gpui::test]
-fn home_activity_lists_recent_events_newest_first(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Home);
-    let activity = visual.debug_bounds("home-activity").unwrap();
-    assert!(activity.size.width > px(0.0));
-    assert!(visual.debug_bounds("home-activity-0").is_none());
-    model.update(visual, |m, cx| {
-        m.record_activity(
-            crate::activity::ActivityKind::Workspace,
-            "src/a.rs changed",
-            Some(crate::flow::FlowTarget::View(AppView::Workspace)),
-            false,
-        );
-        m.record_activity(
-            crate::activity::ActivityKind::Agent,
-            "BackendAgent · Failed",
-            Some(crate::flow::FlowTarget::View(AppView::Agents)),
-            true,
-        );
-        m.record_activity(
-            crate::activity::ActivityKind::Notice,
-            "Provider cooldown",
-            None,
-            true,
-        );
-        cx.notify();
-    });
-    visual.run_until_parked();
-    let first = visual.debug_bounds("home-activity-0").unwrap();
-    let second = visual.debug_bounds("home-activity-1").unwrap();
-    let third = visual.debug_bounds("home-activity-2").unwrap();
-    assert!(first.top() >= activity.top());
-    assert!(second.top() >= first.bottom());
-    assert!(third.top() >= second.bottom());
-    // Entry 1 is the agent failure (newest first): clicking it opens Agents.
-    click(visual, "home-activity-1");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Agents
-    );
-    select(&model, visual, AppView::Home);
-    click(visual, "home-open-logs");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Logs
-    );
-}
-
-#[gpui::test]
-fn home_stacks_its_cards_at_the_minimum_width(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(960.0), px(640.0)));
-    select(&model, visual, AppView::Home);
-    let hero = visual.debug_bounds("home-hero").unwrap();
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    let health = visual.debug_bounds("home-health").unwrap();
-    let activity = visual.debug_bounds("home-activity").unwrap();
-    assert!(waiting.top() >= hero.bottom());
-    assert!(
-        health.top() >= waiting.bottom(),
-        "{health:?} vs {waiting:?}"
-    );
-    assert!(
-        activity.top() >= health.bottom(),
-        "{activity:?} vs {health:?}"
-    );
-    assert!(activity.right() <= px(960.0));
-
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    visual.run_until_parked();
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    let health = visual.debug_bounds("home-health").unwrap();
-    let activity = visual.debug_bounds("home-activity").unwrap();
-    assert_eq!(waiting.top(), health.top());
-    assert_eq!(health.top(), activity.top());
-    assert!(health.left() >= waiting.right());
-    assert!(activity.left() >= health.right());
-}
-
-#[gpui::test]
-fn pulsation_status_transitions_feed_the_activity_list(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Home);
-    assert!(model.read_with(visual, |m, _| m.activity.is_empty()));
-    // pulse-a moves from Planning to Checkpoint: one attention line, jumping to its Review.
-    model.update(visual, |m, cx| {
-        let mut pulsations = m.pulsations.read(cx).pulsations.clone();
-        pulsations[0].status = PulsationStatus::Checkpoint;
-        pulsations[0].stage = PulsationStage::Code;
-        m.apply_pulsation_snapshot(
-            "layout-project".into(),
-            ikore_core::persistence_service::PulsationRuntimeSnapshot {
-                details: Vec::new(),
-                coordination: None,
-                main_agents_count: 0,
-                hitl_checkpoints: Vec::new(),
-                pulsations,
-                hitl_waiting_count: 0,
-                failure_checkpoints: Vec::new(),
-                verification_error_checkpoints: Vec::new(),
-                failure_waiting_count: 0,
-                background_agents_count: 0,
-                active_jobs: Vec::new(),
-                brownfield_coverage: None,
-                quota_waits: Vec::new(),
-                cli_alerts: Vec::new(),
-            },
-            None,
-            cx,
-        );
-    });
-    visual.run_until_parked();
-    let lines: Vec<String> = model.read_with(visual, |m, _| {
-        m.activity
-            .recent(5)
-            .map(|entry| entry.summary.to_string())
-            .collect()
-    });
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("Layout regression"), "{lines:?}");
-    assert!(lines[0].contains("Code"), "{lines:?}");
-    assert!(visual.debug_bounds("home-activity-0").is_some());
 }
 
 #[gpui::test]
@@ -3473,6 +3148,8 @@ fn vault_columns_resize_and_expanding_the_graph_drops_them(cx: &mut TestAppConte
         m.vault.update(cx, |vault, _| {
             vault.workspace_root = Some("C:\\vault".into());
         });
+        // The columns of the files are behind the Sky (`4D1`), until the Workspace has them.
+        m.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
     });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
@@ -3575,14 +3252,16 @@ fn an_unvalidated_cli_fallback_offers_validate_switch_or_abort_and_a_flow_step(
     });
     visual.run_until_parked();
 
-    // Home and the context rail surface the decision as the primary step and a waiting row.
+    // Home and the context rail surface the decision as the primary step.
     select(&model, visual, AppView::Home);
     assert!(visual.debug_bounds("home-next-step").is_some());
     let steps = model.read_with(visual, crate::flow::next_steps);
     assert_eq!(steps[0].id, "flow-cli-fallback");
     assert_eq!(steps[0].label.as_ref(), "Validate updated CLI");
-    assert!(visual.debug_bounds("home-waiting-fallbacks").is_some());
     click(visual, "home-next-step");
+    // The step grows into the screen it leads to (`N238`).
+    visual.executor().advance_clock(crate::motion::HOME_ZOOM_IN);
+    visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Agents
@@ -3622,7 +3301,7 @@ fn an_unvalidated_cli_fallback_offers_validate_switch_or_abort_and_a_flow_step(
     assert!(visual.debug_bounds("fallback-api:cp-gemini").is_some());
     assert!(visual.debug_bounds("fallback-cancel:cp-gemini").is_some());
     // (No `assert_absent` here: Agents renders split panes, and a second window of another
-    // width would re-measure them forever — see `context_rail_is_absent_on_home_...`.)
+    // width would re-measure them forever — see `split_pane`'s canvas.)
 }
 
 /// Feature 25, M1 (criterion 1): the Agents page is a canvas. The default box
@@ -4066,7 +3745,8 @@ fn agent_dock_starts_by_window_height_and_shows_on_agents(cx: &mut TestAppContex
     let dock = visual.debug_bounds("agent-dock").unwrap();
     assert_eq!(dock.size.height, px(crate::agent_dock::DEFAULT_HEIGHT));
     assert!(visual.debug_bounds("agent-dock-console").is_some());
-    assert!(visual.debug_bounds("agent-dock-now").is_some());
+    // The console says on its own first line how the run goes.
+    assert!(visual.debug_bounds("agent-console:dock").is_some());
     assert!(
         visual
             .debug_bounds("agent-dock-tab:role:task_specifier")
@@ -4086,16 +3766,18 @@ fn agent_dock_starts_by_window_height_and_shows_on_agents(cx: &mut TestAppContex
     assert!(model.read_with(visual, |m, _| m.agent_dock_inset()) > px(0.0));
 }
 
-/// ADR-040 M3: `Ctrl+J` hides and brings the dock back while an input keeps
-/// the focus; the strip's own controls and the status bar item do the same.
+/// `N180` + ADR-040 M3: `` Ctrl+` `` hides and brings the dock back while an input keeps
+/// the focus (`Ctrl+J` now jumps to Next that needs you); the strip and status bar item toggle too.
 #[gpui::test]
-fn ctrl_j_and_the_status_item_toggle_the_dock_without_moving_the_focus(cx: &mut TestAppContext) {
+fn ctrl_backtick_and_the_status_item_toggle_the_dock_without_moving_the_focus(
+    cx: &mut TestAppContext,
+) {
     use crate::agent_dock::DockMode;
 
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Workspace);
+    select(&model, visual, AppView::Canvas);
     click(visual, "work-tab:search");
     let input = model.read_with(visual, |m, _| m.work_panel.search_input().unwrap());
     let focused = |visual: &mut VisualTestContext| {
@@ -4104,14 +3786,14 @@ fn ctrl_j_and_the_status_item_toggle_the_dock_without_moving_the_focus(cx: &mut 
         })
     };
     assert!(focused(visual));
-    visual.simulate_keystrokes("ctrl-j");
+    visual.simulate_keystrokes("ctrl-`");
     visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.agent_dock.mode),
         Some(DockMode::Hidden)
     );
     assert!(focused(visual), "hiding keeps the focus");
-    visual.simulate_keystrokes("ctrl-j");
+    visual.simulate_keystrokes("ctrl-`");
     visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.agent_dock.mode),
@@ -4163,9 +3845,10 @@ fn the_companion_stays_above_the_agent_dock(cx: &mut TestAppContext) {
             visual.run_until_parked();
             let dock = visual.debug_bounds("agent-dock").unwrap();
             let companion = visual.debug_bounds("companion-dock").unwrap();
-            // The sash, or the strip's gap, sits 6 px above the dock's box.
+            // Above the dock (the sash, or the strip's gap, sits 6 px above its box), or beside
+            // it, over the right panel.
             assert!(
-                companion.bottom() <= dock.top() - px(6.0),
+                companion.bottom() <= dock.top() - px(6.0) || companion.left() >= dock.right(),
                 "{width}x{height} {mode:?}: companion {companion:?} over dock {dock:?}"
             );
             let frame = visual.debug_bounds("shell-frame").unwrap();
@@ -5047,6 +4730,7 @@ fn a_stage_run_lists_its_changes_and_opens_them_in_the_diff_tab(cx: &mut TestApp
     model.update(visual, |m, cx| {
         m.work_panel.diff.as_mut().unwrap().view = DiffView::Loaded(Arc::new(FileChangeDiff {
             relative_path: "src/file_1.rs".into(),
+            authors: Vec::new(),
             lines: vec![
                 DiffLine::Skipped(4),
                 DiffLine::Context("fn kept() {}".into()),
@@ -5066,10 +4750,10 @@ fn a_stage_run_lists_its_changes_and_opens_them_in_the_diff_tab(cx: &mut TestApp
     let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
     assert!(toggle.right() <= panel.right(), "{toggle:?} {panel:?}");
     for tab in [
-        "work-tab:general",
+        "work-tab:execution",
+        "work-tab:history",
         "work-tab:files",
         "work-tab:search",
-        "work-tab:run",
         "work-tab:diff",
     ] {
         let bounds = visual.debug_bounds(tab).unwrap();
@@ -5101,220 +4785,55 @@ fn a_stage_run_lists_its_changes_and_opens_them_in_the_diff_tab(cx: &mut TestApp
     });
 }
 
-/// ADR-042, item 6: the work panel's Run tab shows the run the dock follows,
-/// in the panel's column. It shows the dock's agent and resumes following
-/// with it, keeps its own place in the console, holds a switch back while
-/// the developer reads it with the dock hidden, and opens from the folded
-/// strip; a run that starts never opens it (item 7).
+/// Feature 28 4A (`N174`, `N181`, `N211`): the right panel removes the legacy Run tab,
+/// provides Execution and History, accumulates closeable Agent inspector tabs without closing
+/// earlier ones, and hides completely when collapsed (exposing `topline-show-panel`).
 #[gpui::test]
-fn the_run_tab_shows_the_run_the_dock_follows(cx: &mut TestAppContext) {
-    use crate::agent_console::follow::FollowInput;
-    use crate::agent_dock::{DOCK_SURFACE, DockMode};
-    use crate::run_tab::RUN_TAB_SURFACE;
+fn work_panel_v4_accumulates_agent_tabs_and_removes_run_tab(cx: &mut TestAppContext) {
     use crate::work_panel::WorkPanelTab;
-    use ikore_core::terminals::{
-        EventDetailV1, ExecutionOrigin, TerminalEvent, TerminalEventEnvelope, TerminalEventKind,
-        TerminalRun, TerminalRunStatus, ToolKind,
-    };
-    use std::time::{Duration, Instant};
 
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Workspace);
-    // Actions of `run`, as `handle_event` delivers them: rows enough to scroll.
-    let deliver = |visual: &mut VisualTestContext,
-                   run: &TerminalRun,
-                   sequences: std::ops::RangeInclusive<u64>| {
-        model.update(visual, |model, cx| {
-            for sequence in sequences {
-                let envelope = TerminalEventEnvelope {
-                    protocol_version: 2,
-                    project_id: "layout-project".into(),
-                    agent_role: run.agent_role,
-                    run_id: run.id.clone(),
-                    sequence,
-                    run: run.clone(),
-                    event: TerminalEvent {
-                        id: format!("{}-{sequence}", run.id),
-                        run_id: run.id.clone(),
-                        sequence,
-                        kind: TerminalEventKind::ToolUse,
-                        stream: None,
-                        content: format!("Read · src/file_{sequence}.rs"),
-                        redaction_count: 0,
-                        redaction_categories: vec![],
-                        created_at: "2026-11-15T10:00:00Z".into(),
-                        detail: Some(EventDetailV1::ActionCall {
-                            v: 1,
-                            ordinal: u32::try_from(sequence).unwrap(),
-                            kind: ToolKind::Read,
-                            name: "Read".into(),
-                        }),
-                        observed_at: None,
-                    },
-                };
-                model.note_agent_dock_run(&envelope, cx);
-                model
-                    .agents
-                    .update(cx, |agents, _| agents.record_event(envelope));
-            }
-            cx.notify();
-        });
-        visual.run_until_parked();
-    };
-    let spec = AgentIdentifier::Canonical(AgentRole::TaskSpecifier);
-    let backend = AgentIdentifier::Canonical(AgentRole::BackendAgent);
+    select(&model, visual, AppView::Canvas);
 
-    // Before any run, the tab says what it will show; a run that starts leaves the
-    // panel on the tab the developer chose.
-    click(visual, "work-tab:run");
-    assert!(visual.debug_bounds("work-run").is_some());
-    assert!(visual.debug_bounds("run-tab-agent").is_none());
-    click(visual, "work-tab:general");
-    let spec_run = dock_run(
-        AgentRole::TaskSpecifier,
-        "spec-run",
-        ExecutionOrigin::Manual,
-        TerminalRunStatus::Running,
-    );
-    deliver(visual, &spec_run, 1..=60);
+    // `N181`: Run tab no longer exists; Execution and History do.
+    assert!(visual.debug_bounds("work-tab:run").is_none());
+    assert!(visual.debug_bounds("work-tab:execution").is_some());
+    assert!(visual.debug_bounds("work-tab:history").is_some());
+
+    click(visual, "work-tab:history");
     assert_eq!(
         model.read_with(visual, |m, _| m.work_panel.tab),
-        WorkPanelTab::General
+        WorkPanelTab::History
     );
+    assert!(visual.debug_bounds("work-history").is_some());
 
-    // The dock's agent and its console, inside the panel: the console's controls go
-    // under its summary, and the tabs keep clear of the fold button.
-    click(visual, "work-tab:run");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.shown()),
-        Some(spec.clone())
-    );
-    let panel = visual.debug_bounds("context-rail").unwrap();
-    let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
-    // Four tabs keep one row, clear of the fold button.
-    let row = visual.debug_bounds("work-tab:general").unwrap().top();
-    for tab in [
-        "work-tab:general",
-        "work-tab:files",
-        "work-tab:search",
-        "work-tab:run",
-    ] {
-        let bounds = visual.debug_bounds(tab).unwrap();
-        assert!(
-            bounds.left() >= panel.left() && bounds.right() <= toggle.left() && bounds.top() == row,
-            "{tab} {bounds:?} leaves the row or overlaps the toggle {toggle:?}"
-        );
-    }
-    for element in [
-        "work-run",
-        "run-tab-agent",
-        "run-tab-follow",
-        "run-tab-now",
-        "agent-console:run-tab",
-        "agent-console-filter:run-tab",
-        "agent-console-follow:run-tab",
-    ] {
-        let bounds = visual
-            .debug_bounds(element)
-            .unwrap_or_else(|| panic!("missing {element}"));
-        assert!(
-            bounds.left() >= panel.left() && bounds.right() <= panel.right(),
-            "{element} {bounds:?} leaves {panel:?}"
-        );
-    }
-    assert_readable(visual, "run-tab-agent", 60.0, 24.0);
-
-    // Its own place: reading earlier rows here leaves the dock's console at the end.
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.mode),
-        None,
-        "the dock is expanded by the window's height"
-    );
-    let console = visual.debug_bounds("agent-console:run-tab").unwrap();
-    let scroll_up = |visual: &mut VisualTestContext| {
-        visual.simulate_event(ScrollWheelEvent {
-            position: console.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(2000.0))),
-            ..Default::default()
+    // `N174`: Opening two agents accumulates both tabs in the right panel.
+    visual.update(|window, cx| {
+        model.update(cx, |m, cx| {
+            m.open_work_panel_agent_tab("architect".into(), "Architect".into(), window, cx);
+            m.open_work_panel_agent_tab("reviewer".into(), "Reviewer".into(), window, cx);
         });
-        visual.run_until_parked();
-    };
-    scroll_up(visual);
-    let following = |visual: &mut VisualTestContext, key: &'static str| {
-        model.read_with(visual, |m, cx| m.agents.read(cx).consoles.following(key))
-    };
-    assert!(!following(visual, RUN_TAB_SURFACE));
-    assert!(following(visual, DOCK_SURFACE));
-    click(visual, "agent-console-follow:run-tab");
-    assert!(following(visual, RUN_TAB_SURFACE));
-
-    // Reading the tab holds a switch back with the dock hidden: the tab's chip offers it.
-    model.update(visual, |m, cx| m.set_agent_dock_mode(DockMode::Hidden, cx));
-    visual.run_until_parked();
-    assert!(!model.read_with(visual, |m, _| m.agent_dock.follow.scrolled_up));
-    scroll_up(visual);
-    assert!(model.read_with(visual, |m, _| m.agent_dock.follow.scrolled_up));
-    // Only the reading holds it: the clicks above set the touch guard.
-    model.update(visual, |m, _| m.agent_dock.follow.guard_until = None);
-    let code_run = dock_run(
-        AgentRole::BackendAgent,
-        "code-run",
-        ExecutionOrigin::Pipeline,
-        TerminalRunStatus::Running,
-    );
-    deliver(visual, &code_run, 1..=1);
-    // A pipeline stage outranks the manual run once its wait is over.
-    let switched = model.update(visual, |m, cx| {
-        let follow = &mut m.agent_dock.follow;
-        let (candidate, _) = follow.pending.clone().expect("Code waits to take the dock");
-        follow.pending = Some((candidate, Instant::now() - Duration::from_secs(3)));
-        let switched = follow.apply(FollowInput::Tick(Instant::now()));
-        cx.notify();
-        switched
     });
     visual.run_until_parked();
-    assert!(!switched, "no switch while the developer reads the tab");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.shown()),
-        Some(spec.clone())
-    );
-    click(visual, "run-tab-switch-chip");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.shown()),
-        Some(backend.clone())
-    );
+    assert!(visual.debug_bounds("work-tab:agent:architect").is_some());
+    assert!(visual.debug_bounds("work-tab:agent:reviewer").is_some());
+    assert!(visual.debug_bounds("work-agent-inspector").is_some());
 
-    // Pinned with the dock, and back to following from the tab.
-    model.update(visual, |m, cx| m.pin_agent_dock(spec.clone(), cx));
-    visual.run_until_parked();
-    click(visual, "run-tab-follow");
+    // Closing one agent tab keeps the other open and active.
+    click(visual, "work-tab:agent-close:reviewer");
+    assert!(!model.read_with(visual, |m, _| {
+        m.work_panel.agent_tabs.iter().any(|t| t.key == "reviewer")
+    }));
+    assert!(visual.debug_bounds("work-tab:agent:architect").is_some());
     assert_eq!(
-        model.read_with(visual, |m, _| (
-            m.agent_dock.follow.pinned(),
-            m.agent_dock.shown()
-        )),
-        (false, Some(backend.clone()))
+        model.read_with(visual, |m, _| m.work_panel.tab),
+        WorkPanelTab::Agent
     );
-    // Touching the tab holds a switch back for a moment, as touching the dock does.
-    model.update(visual, |m, _| m.agent_dock.follow.guard_until = None);
-    click(visual, "run-tab-now");
-    assert!(model.read_with(visual, |m, _| m.agent_dock.follow.guard_until.is_some()));
-
-    // Folded, the strip opens the panel on the tab.
-    model.update(visual, |m, cx| {
-        m.work_panel.tab = WorkPanelTab::General;
-        m.set_context_rail_collapsed(true, cx);
-    });
-    visual.run_until_parked();
-    click(visual, "rail-strip-run");
-    assert_eq!(
-        model.read_with(visual, |m, cx| (
-            m.context_rail_collapsed(cx),
-            m.work_panel.tab
-        )),
-        (false, WorkPanelTab::Run)
-    );
+    // Switch to a non-split view before checking fresh-window absence (split-pane views
+    // cannot render concurrently in two windows of different widths).
+    select(&model, visual, AppView::Learning);
+    assert_absent(&model, visual, "work-tab:agent:reviewer");
 }
 
 /// ADR-043: Settings › MCP servers lists each server with its tools; only a
@@ -5498,13 +5017,30 @@ fn agents_api_detail_accepts_vertical_wheel_scrolling(cx: &mut TestAppContext) {
     );
 }
 
+/// Since `N206`–`N208` the routing and the runtime events of the old detail live in the panel
+/// (`F28-C4-4D3-1`); the blocks of a run scroll in `logs_v4_tests.rs`.
 #[gpui::test]
 fn agent_logs_detail_accepts_vertical_wheel_scrolling(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(960.0), px(640.0)));
+    visual.simulate_resize(size(px(1100.0), px(640.0)));
     select(&model, visual, AppView::Logs);
+    model.update(visual, |model, cx| {
+        model.logs.update(cx, |logs, _| {
+            logs.events = (0..40)
+                .map(|sequence| crate::logs::RuntimeEventRecord {
+                    category: "Watcher".into(),
+                    name: "changed".into(),
+                    summary: "crates/ikore-ui/src/theme.rs".into(),
+                    sequence: Some(sequence),
+                    timestamp: "10:02:11".into(),
+                })
+                .collect();
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
 
-    let scroll = visual.debug_bounds("logs-detail-scroll").unwrap();
+    let scroll = visual.debug_bounds("logs-panel-scroll").unwrap();
     let before = visual
         .debug_bounds("logs-toggle-events")
         .expect("events control should be present near the end of the Logs detail");
@@ -5673,6 +5209,7 @@ fn pulsations_detail_scrolls_unified_header_on_compact_height(cx: &mut TestAppCo
 fn forge_capture_separates_multiple_tasks_from_feature_discovery(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         visual.run_until_parked();
@@ -5698,9 +5235,15 @@ fn forge_capture_separates_multiple_tasks_from_feature_discovery(cx: &mut TestAp
             body.bottom() <= px(height),
             "multiple tasks must scroll inside the overlay"
         );
+        // A feature begins in the journey of the Forge, not in this form (`N232`).
         click(visual, "capture-feature-option");
-        assert!(model.read_with(visual, |m, _| m.forge.capture_feature));
-        assert!(visual.debug_bounds("create-feature").is_some());
+        model.read_with(visual, |m, _| {
+            assert!(!m.forge.new_open);
+            assert_eq!(m.forge_v4.place, crate::forge_v4::Place::Journey);
+        });
+        model.update(visual, |model, cx| model.open_first_forge(cx));
+        visual.run_until_parked();
+        click(visual, "new-work");
         click(visual, "close-capture");
         assert!(!model.read_with(visual, |m, _| m.forge.new_open));
         click(visual, "new-work");
@@ -5732,6 +5275,7 @@ fn forge_busy_state_never_moves_the_task_controls(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(960.0), px(640.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     let control = visual.debug_bounds("retry-forge-publications").unwrap();
     for busy in [true, false, true, false] {
         model.update(visual, |m, cx| {
@@ -5788,6 +5332,7 @@ fn forge_failed_reply_is_explained_once_with_its_actions(cx: &mut TestAppContext
             turn("newest", TurnFailureKind::ReplyUnreadable),
         ];
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
         m.forge_action(ForgeAction::Section(ForgeSection::Incubation), cx);
     });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
@@ -5889,6 +5434,7 @@ fn forge_graph_waves_and_delivery_fit_supported_window_sizes(cx: &mut TestAppCon
         }];
         m.forge.selected_feature = Some("feature-1".into());
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
     use crate::forge::ForgeSection;
     let sections = [
@@ -6013,6 +5559,7 @@ fn forge_analysis_button_keeps_its_geometry_when_gated(cx: &mut TestAppContext) 
         m.forge.selected_feature = Some("feature-1".into());
         m.forge.section = crate::forge::ForgeSection::Triage;
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
     visual.run_until_parked();
     let control = visual.debug_bounds("analyze-triage").unwrap();
@@ -6071,6 +5618,7 @@ fn forge_feature_fixture(
         m.forge.selected_feature = Some("feature-0".into());
         m.forge.section = crate::forge::ForgeSection::Incubation;
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
     visual.run_until_parked();
 }
@@ -6082,8 +5630,6 @@ fn all_three_navigation_lists_keep_long_titles_on_one_line(cx: &mut TestAppConte
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     forge_feature_fixture(&model, visual, &[FeatureState::Incubating]);
     model.update(visual, |m, cx| {
-        m.pulsations
-            .update(cx, |p, _| p.toggle_group(PulsationStatus::Planning));
         m.chat.update(cx, |chat, _| {
             chat.project_id = Some("layout-project".into());
             chat.conversations = vec![ChatConversation {
@@ -6108,9 +5654,11 @@ fn all_three_navigation_lists_keep_long_titles_on_one_line(cx: &mut TestAppConte
     for (view, selector) in [
         (AppView::Chat, "chat-title:title-chat"),
         (AppView::Forge, "feature-title:feature-0"),
-        (AppView::Pulsations, "pulsation-title:pulse-a"),
     ] {
         select(&model, visual, view);
+        if view == AppView::Forge {
+            model.update(visual, |model, cx| model.open_first_forge(cx));
+        }
         // Chat navigation starts hydration; this geometry fixture has no backend.
         model.update(visual, |m, cx| {
             m.chat.update(cx, |chat, _| {
@@ -6167,6 +5715,7 @@ fn forge_multiline_composer_keeps_its_hint_below_the_input(cx: &mut TestAppConte
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     forge_feature_fixture(&model, visual, &[FeatureState::Incubating]);
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     model.update(visual, |m, cx| {
         m.forge.section = crate::forge::ForgeSection::Incubation;
         cx.notify();
@@ -6245,6 +5794,7 @@ fn forge_incubation_and_triage_render_three_resizable_columns(cx: &mut TestAppCo
     // The analysis column costs width, so it stays out of the way until asked for.
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     model.update(visual, |m, cx| {
         m.forge.section = crate::forge::ForgeSection::Triage;
         cx.notify();
@@ -6259,6 +5809,7 @@ fn forge_incubation_and_triage_render_three_resizable_columns(cx: &mut TestAppCo
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Forge);
+        model.update(visual, |model, cx| model.open_first_forge(cx));
 
         model.update(visual, |m, cx| {
             m.forge.section = crate::forge::ForgeSection::Incubation;
@@ -6506,14 +6057,22 @@ fn controls_size_to_content_instead_of_the_panel(cx: &mut TestAppContext) {
 
         // Pulsations: a Forge button placed in a column keeps its label width.
         select(&model, visual, AppView::Pulsations);
-        let list = visual.debug_bounds("pulsations-columns-left").unwrap();
-        let compose = visual.debug_bounds("compose-task-batch").unwrap();
-        assert!(
-            compose.size.width < list.size.width * 0.95,
-            "compose button stretched to {:?} of {:?}",
-            compose.size.width,
-            list.size.width
-        );
+        model.update(visual, |m, cx| {
+            m.pulsations_v4.panel_tab = crate::pulsations_v4::PanelTab::All;
+            cx.notify();
+        });
+        visual.run_until_parked();
+        // The panel leaves a narrow window (`N211`), and the Forge has the button too.
+        if width > 1080.0 {
+            let panel = visual.debug_bounds("pulse-panel").unwrap();
+            let compose = visual.debug_bounds("compose-task-batch").unwrap();
+            assert!(
+                compose.size.width < panel.size.width * 0.95,
+                "compose button stretched to {:?} of {:?}",
+                compose.size.width,
+                panel.size.width
+            );
+        }
     }
 }
 
@@ -6949,9 +6508,16 @@ fn settings_rows_keep_to_their_section_and_align_their_controls(cx: &mut TestApp
             section.right(),
             "{row} overflows its section"
         );
-        assert!(control_bounds.right() <= row_bounds.right());
+        // The row ends where the control does; half a pixel is the rounding of a frame.
+        assert!(
+            control_bounds.right() <= row_bounds.right() + px(0.5),
+            "{control} at {control_bounds:?} leaves {row_bounds:?}"
+        );
         let right = control_right.get_or_insert(control_bounds.right());
-        assert_eq!(*right, control_bounds.right(), "{control} is out of line");
+        assert!(
+            (*right - control_bounds.right()).abs() <= px(0.5),
+            "{control} is out of line"
+        );
     }
 }
 
@@ -6988,183 +6554,6 @@ fn sky_embeddings_settings_hides_legacy_retrieval_and_shows_read_only_pinned_mod
             "legacy control {removed} must be absent from Sky embeddings settings"
         );
     }
-}
-
-/// An RFC 3339 timestamp `minutes` before now (the dashboard reads the last seven days).
-fn minutes_ago(minutes: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339()
-}
-
-fn layout_run(
-    role: AgentRole,
-    id: &str,
-    started_minutes_ago: i64,
-    took_minutes: i64,
-    pulsation: Option<&str>,
-) -> ikore_core::terminals::TerminalRun {
-    use ikore_core::terminals::{ExecutionOrigin, SessionSlot, TerminalRun, TerminalRunStatus};
-    TerminalRun {
-        id: id.into(),
-        project_id: "layout-project".into(),
-        slot: SessionSlot::Canonical { agent_role: role },
-        slot_id: format!("canonical:layout-project:{}", role.as_str()),
-        agent_role: Some(role),
-        origin: ExecutionOrigin::Pipeline,
-        execution_mode: AgentExecutionMode::CliProcess,
-        backend: Some(CliBackend::Codex),
-        model: None,
-        requested_model_profile: None,
-        model_source: CliModelSelectionSource::Default,
-        observed_model: None,
-        native_session_id: None,
-        pulsation_id: pulsation.map(Into::into),
-        job_id: None,
-        agent_run_id: None,
-        llm_execution_id: None,
-        status: TerminalRunStatus::Completed,
-        exit_code: Some(0),
-        error_code: None,
-        error_message: None,
-        created_at: minutes_ago(started_minutes_ago),
-        started_at: Some(minutes_ago(started_minutes_ago)),
-        finished_at: Some(minutes_ago(started_minutes_ago - took_minutes)),
-        updated_at: minutes_ago(started_minutes_ago - took_minutes),
-        deadline_at: None,
-        termination_reason: None,
-        output_bytes: 0,
-        event_count: 0,
-        workspace_snapshot_hash: None,
-        launch_identity_sha256: None,
-        detected_cli_version: None,
-        adapter_contract_version: 1,
-        parent_run_id: None,
-        continuation_reason: None,
-        session_fingerprint: None,
-        observation_trial_id: None,
-    }
-}
-
-#[gpui::test]
-fn home_dashboard_shows_the_week_in_numbers_and_charts(cx: &mut TestAppContext) {
-    use ikore_core::usage::{ModelUsage, UsageBucket, UsageSummary, UsageTotals, UsageTransport};
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    let today = chrono::Utc::now().date_naive();
-    model.update(visual, |m, cx| {
-        let totals = |input: i64, output: i64| UsageTotals {
-            input_tokens: Some(input),
-            output_tokens: Some(output),
-            total_tokens: Some(input + output),
-            records: 1,
-            ..Default::default()
-        };
-        m.home_stats.usage = Some(UsageSummary {
-            series: vec![
-                UsageBucket {
-                    period: (today - chrono::Duration::days(2)).to_string(),
-                    totals: totals(4_000, 1_000),
-                },
-                UsageBucket {
-                    period: today.to_string(),
-                    totals: totals(12_000, 3_000),
-                },
-            ],
-            models: vec![ModelUsage {
-                provider_id: "openai".into(),
-                model_id: "gpt-5".into(),
-                model_source: "configured".into(),
-                transport: UsageTransport::Api,
-                totals: totals(16_000, 4_000),
-            }],
-            ..Default::default()
-        });
-        m.agents.update(cx, |agents, _| {
-            let snapshot = agents.snapshot.as_mut().expect("fixture snapshot");
-            for agent in &mut snapshot.agents {
-                let role = agent.config.agent_role;
-                agent.recent_runs = vec![
-                    layout_run(
-                        role,
-                        &format!("{}-1", role.as_str()),
-                        50,
-                        4,
-                        Some("pulse-live"),
-                    ),
-                    layout_run(role, &format!("{}-2", role.as_str()), 300, 9, None),
-                ];
-            }
-        });
-        m.pulsations.update(cx, |state, _| {
-            for (id, status, created, updated) in [
-                ("pulse-done", PulsationStatus::Done, 200, 150),
-                ("pulse-live", PulsationStatus::Running, 60, 1),
-            ] {
-                state.pulsations.push(Pulsation {
-                    id: id.into(),
-                    project_id: "layout-project".into(),
-                    feature_name: format!("Dashboard {id}"),
-                    stage: PulsationStage::Code,
-                    status,
-                    terminal_reason: None,
-                    created_at: minutes_ago(created),
-                    updated_at: minutes_ago(updated),
-                });
-            }
-            state.select("pulse-live");
-        });
-        cx.notify();
-    });
-    visual.simulate_resize(size(px(1440.0), px(1600.0)));
-    select(&model, visual, AppView::Home);
-    for id in [
-        "home-kpi-tokens",
-        "home-kpi-runs",
-        "home-kpi-pulsation",
-        "home-kpi-active",
-        "home-chart-tokens",
-        "home-chart-models",
-        "home-chart-agents",
-        "home-chart-pulsations",
-        "home-active-timeline",
-        "home-agent-0",
-        "home-agent-1",
-        "home-pulsation-0",
-        "home-pulsation-1",
-    ] {
-        assert!(visual.debug_bounds(id).is_some(), "missing {id}");
-    }
-    // Headline numbers first, then what is waiting on you, then the charts two by two.
-    let kpis = visual.debug_bounds("home-kpis").unwrap();
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    let tokens = visual.debug_bounds("home-chart-tokens").unwrap();
-    let models = visual.debug_bounds("home-chart-models").unwrap();
-    let agents = visual.debug_bounds("home-chart-agents").unwrap();
-    assert!(kpis.bottom() <= waiting.top(), "{kpis:?} {waiting:?}");
-    assert!(waiting.bottom() <= tokens.top(), "{waiting:?} {tokens:?}");
-    assert!(models.left() >= tokens.right(), "{tokens:?} {models:?}");
-    assert_eq!(models.top(), tokens.top());
-    assert!(agents.top() >= tokens.bottom());
-    // Seven day columns, oldest on the left; every card stays inside the window.
-    let first = visual.debug_bounds("home-day-0").unwrap();
-    let last = visual.debug_bounds("home-day-6").unwrap();
-    assert!(last.left() > first.right());
-    assert!(models.right() <= px(1440.0));
-    // A pulsation bar opens that pulsation (oldest first: the finished one).
-    click(visual, "home-pulsation-0");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Pulsations
-    );
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.pulsations.read(cx).active_id()),
-        Some("pulse-done".to_string())
-    );
-    // Narrow windows stack the charts one per row.
-    visual.simulate_resize(size(px(960.0), px(1800.0)));
-    select(&model, visual, AppView::Home);
-    let tokens = visual.debug_bounds("home-chart-tokens").unwrap();
-    let models = visual.debug_bounds("home-chart-models").unwrap();
-    assert!(models.top() >= tokens.bottom(), "{tokens:?} {models:?}");
-    assert!(models.right() <= px(960.0));
 }
 
 #[gpui::test]
@@ -7235,6 +6624,7 @@ fn backlog_task_actions_sit_at_the_card_top_right(cx: &mut TestAppContext) {
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Forge);
+        model.update(visual, |model, cx| model.open_first_forge(cx));
         let card = visual.debug_bounds("task-card-task-layout").unwrap();
         let actions = visual.debug_bounds("task-actions-task-layout").unwrap();
         let select_button = visual.debug_bounds("select-task-task-layout").unwrap();
@@ -7250,7 +6640,7 @@ fn backlog_task_actions_sit_at_the_card_top_right(cx: &mut TestAppContext) {
 #[gpui::test]
 fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppContext) {
     use ikore_core::chat_service::{
-        ChatConversation, ChatConversationMatch, ChatMessage, ChatTransportKind, ConversationMarks,
+        ChatConversation, ChatMessage, ChatTransportKind, ConversationMarks,
     };
     let conversation = |id: &str, title: &str| ChatConversation {
         id: id.into(),
@@ -7318,11 +6708,11 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
     let fold = visual.debug_bounds("chat-archived-toggle").unwrap();
     assert!(pinned.bottom() <= recent.top(), "{pinned:?} {recent:?}");
     assert!(recent.bottom() <= fold.top());
-    // Pin, archive and delete fit in the row, after the title.
+    // Pin, take with me and archive fit in the row; deleting is in the panel.
     for action in [
         "chat-pin:recent",
+        "companion-take:recent",
         "chat-archive:recent",
-        "chat-delete:recent",
     ] {
         let bounds = visual.debug_bounds(action).unwrap();
         assert!(
@@ -7331,7 +6721,7 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
         );
     }
     click(visual, "chat-archived-toggle");
-    assert!(model.read_with(visual, |m, cx| m.chat.read(cx).show_archived));
+    assert!(model.read_with(visual, |m, _| m.companion.show_archived));
     let archived = visual.debug_bounds("chat-conversation:old").unwrap();
     assert!(archived.top() >= fold.bottom());
     // A finished message can be branched; the queue sits above the composer's field.
@@ -7344,27 +6734,25 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
     assert!(queue.top() >= composer.top() && queued.bottom() <= composer.bottom());
     // Free again with a message waiting, the conversation offers to send it now.
     assert!(visual.debug_bounds("chat-queued-send:0").is_some());
-    // Search results replace the list while they are shown.
+    // Search results of every project replace the list while they are shown (`QC2`).
     model.update(visual, |m, cx| {
-        m.chat.update(cx, |chat, _| {
-            chat.conversation_search = Some(crate::chat::ConversationSearch {
-                query: "work".into(),
-                matches: vec![ChatConversationMatch {
-                    conversation_id: "older".into(),
-                    title: "Older work".into(),
-                    excerpt: Some("…the work on the login…".into()),
-                    updated_at: "now".into(),
-                }],
-                searching: false,
-            });
-        });
+        m.companion.query = "work".into();
+        m.companion.matches = Some(vec![ikore_core::companion_reach::MessageMatch {
+            conversation_id: "older".into(),
+            message_id: None,
+            title: "Older work".into(),
+            excerpt: Some("\u{2026}the work on the login\u{2026}".into()),
+            project_name: "ikore".into(),
+            updated_at: "now".into(),
+        }]);
+        m.companion.lay_out();
         cx.notify();
     });
     visual.run_until_parked();
-    let field = visual.debug_bounds("chat-search-field").unwrap();
+    assert!(visual.debug_bounds("chat-search-field").is_some());
     let found = visual.debug_bounds("chat-search-result:older").unwrap();
-    assert!(found.top() > field.bottom());
-    assert!(found.left() >= field.left() - px(1.0) && found.right() <= field.right() + px(1.0));
+    let column = visual.debug_bounds("companion-list").unwrap();
+    assert!(found.left() >= column.left() && found.right() <= column.right() + px(1.0));
     click(visual, "chat-search-result:older");
     assert_eq!(
         model.read_with(visual, |m, cx| m
@@ -7376,9 +6764,7 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
         Some("older".to_string())
     );
     click(visual, "chat-search-clear");
-    assert!(model.read_with(visual, |m, cx| {
-        m.chat.read(cx).conversation_search.is_none()
-    }));
+    assert!(model.read_with(visual, |m, _| m.companion.matches.is_none()));
 }
 
 #[gpui::test]
@@ -7449,14 +6835,20 @@ fn companion_conversation_is_a_centred_reading_column(cx: &mut TestAppContext) {
         cx.notify();
     });
     visual.run_until_parked();
-    // The model line closes the answer, under its header and inside the message. A user
-    // message has none.
+    // The model line closes the answer, inside the message, with copy and branch at its end: they
+    // never cover what is being read. A user message has none.
     let answer = visual.debug_bounds("chat-message:message-1").unwrap();
     let answer_copy = visual.debug_bounds("chat-copy-message:message-1").unwrap();
     let model_line = visual.debug_bounds("chat-message-model:message-1").unwrap();
     assert!(
-        model_line.top() >= answer_copy.bottom() && model_line.bottom() <= answer.bottom(),
-        "model line {model_line:?} is not under the answer {answer:?}"
+        model_line.bottom() <= answer.bottom() + px(0.5)
+            && answer.bottom() - model_line.bottom() < px(2.0),
+        "model line {model_line:?} does not close the answer {answer:?}"
+    );
+    assert!(
+        (answer_copy.center().y - model_line.center().y).abs() < px(6.0)
+            && answer_copy.left() > model_line.right(),
+        "copy {answer_copy:?} is not at the end of the model line {model_line:?}"
     );
     assert!(model_line.left() >= answer.left() && model_line.right() <= answer.right());
     assert!(
@@ -7464,32 +6856,18 @@ fn companion_conversation_is_a_centred_reading_column(cx: &mut TestAppContext) {
             .debug_bounds("chat-message-model:message-0")
             .is_none()
     );
-    let conversation = visual
-        .debug_bounds("chat-conversation:conversation-1")
-        .unwrap();
+    // Deleting is in the panel, and asks once more before anything goes.
+    let panel = visual.debug_bounds("companion-panel").unwrap();
     let delete = visual.debug_bounds("chat-delete:conversation-1").unwrap();
-    assert!(delete.right() <= conversation.right() && delete.top() >= conversation.top());
-    assert!(delete.size.width <= px(36.0) && delete.size.height <= px(36.0));
+    assert!(delete.left() >= panel.left() && delete.right() <= panel.right());
     click(visual, "chat-delete:conversation-1");
     model.read_with(visual, |model, cx| {
         assert_eq!(
-            model
-                .chat
-                .read(cx)
-                .pending_delete_conversation_id
-                .as_ref()
-                .map(ToString::to_string)
-                .as_deref(),
+            model.companion.confirm_delete.as_deref(),
             Some("conversation-1")
         );
+        assert_eq!(model.chat.read(cx).conversations.len(), 1);
     });
-    assert_eq!(
-        visual
-            .debug_bounds("chat-delete:conversation-1")
-            .unwrap()
-            .size,
-        delete.size
-    );
     click(visual, "chat-copy-message:message-0");
     visual.update(|_, cx| {
         assert_eq!(
@@ -7588,17 +6966,36 @@ fn companion_conversation_is_a_centred_reading_column(cx: &mut TestAppContext) {
                 .messages_by_conversation
                 .get_mut("conversation-1")
                 .unwrap();
+            messages[0].content = sentence.repeat(12);
             messages[1].content = sentence.repeat(60);
         });
         cx.notify();
     });
     visual.run_until_parked();
     let column = visual.debug_bounds("chat-messages-column").unwrap();
+    let question = visual.debug_bounds("chat-message:message-0").unwrap();
     let answer = visual.debug_bounds("chat-message:message-1").unwrap();
     assert!(
         answer.bottom() <= column.bottom(),
         "answer {answer:?} overflows its column {column:?}"
     );
+    // A long question wraps inside its bubble, and the answer stays below it.
+    assert!(
+        question.bottom() <= answer.top(),
+        "question {question:?} runs into the answer {answer:?}"
+    );
+    // In a narrow window, where the column is as wide as its pane, the same holds.
+    visual.simulate_resize(size(px(1100.0), px(800.0)));
+    visual.run_until_parked();
+    let column = visual.debug_bounds("chat-messages-column").unwrap();
+    let answer = visual.debug_bounds("chat-message:message-1").unwrap();
+    assert!(column.size.width < px(700.0), "{column:?}");
+    assert!(
+        answer.bottom() <= column.bottom(),
+        "answer {answer:?} overflows its narrow column {column:?}"
+    );
+    visual.simulate_resize(size(px(1920.0), px(1080.0)));
+    visual.run_until_parked();
     let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
     visual.simulate_event(gpui::ScrollWheelEvent {
         position: scroll.center(),
@@ -7748,6 +7145,15 @@ fn open_conversation_of(
     visual.run_until_parked();
 }
 
+/// Back to the first message of what is open: a conversation opens at its newest one.
+fn read_from_the_top(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
+    model.update(visual, |m, cx| {
+        m.chat_scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
+    });
+    visual.run_until_parked();
+}
+
 /// How far below the top of the conversation's viewport a message is drawn.
 fn message_offset(visual: &mut VisualTestContext, message: &'static str) -> gpui::Pixels {
     let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
@@ -7774,7 +7180,7 @@ fn companion_question_rail_goes_from_one_question_to_another(cx: &mut TestAppCon
     let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
     let composer = visual.debug_bounds("chat-composer").unwrap();
     assert_eq!(rail.size.width, px(26.0));
-    assert!(rail.right() <= scroll.left(), "{rail:?} covers {scroll:?}");
+    assert!(rail.left() >= scroll.right(), "{rail:?} covers {scroll:?}");
     assert!(rail.top() >= scroll.top() && rail.bottom() <= scroll.bottom());
     // A gutter of the same width on the other side keeps the conversation over the composer.
     let offset = (composer.center().x - scroll.center().x).abs();
@@ -7809,6 +7215,8 @@ fn companion_question_rail_goes_from_one_question_to_another(cx: &mut TestAppCon
                 .active(-m.chat_scroll.offset().y)
         })
     };
+    assert_eq!(active(&model, visual), Some(5), "it opens at its newest");
+    read_from_the_top(&model, visual);
     assert_eq!(active(&model, visual), Some(0));
 
     // A click brings the question under the top of the conversation and makes it the active one.
@@ -7895,6 +7303,7 @@ fn companion_question_rail_reaches_the_history_that_is_not_rendered(cx: &mut Tes
     assert!(first.top() >= rail.top() && last.bottom() <= rail.bottom());
     assert!(first.size.height >= px(3.0), "{first:?}");
     // Markers count the whole conversation: the rendered window opens on the eleventh question.
+    read_from_the_top(&model, visual);
     model.read_with(visual, |m, _| {
         assert_eq!(
             m.chat_question_layout
@@ -7920,7 +7329,7 @@ fn companion_question_rail_reaches_the_history_that_is_not_rendered(cx: &mut Tes
 }
 
 #[gpui::test]
-fn companion_composer_offers_the_effort_of_the_model_as_chips(cx: &mut TestAppContext) {
+fn companion_composer_offers_the_effort_of_the_model_in_a_menu(cx: &mut TestAppContext) {
     use ikore_core::chat_service::{ChatConversation, ChatTransportKind};
     use ikore_core::terminals::{
         CliModelCatalogEntry, CliModelCatalogSnapshot, CliModelCatalogSource, CliModelCatalogState,
@@ -7978,53 +7387,36 @@ fn companion_composer_offers_the_effort_of_the_model_as_chips(cx: &mut TestAppCo
         cx.notify();
     });
     visual.run_until_parked();
-    // The levels sit side by side in the composer's target row, `Default` first.
+    // Model, effort and route read as one quiet line of the composer.
     let target = visual.debug_bounds("chat-composer-target").unwrap();
-    let track = visual.debug_bounds("chat-composer-profile").unwrap();
-    assert!(
-        track.left() >= target.left()
-            && track.right() <= target.right()
-            && track.top() >= target.top()
-            && track.bottom() <= target.bottom(),
-        "{track:?} leaves {target:?}"
-    );
-    let mut previous = track.left();
-    for chip in [
-        "chat-composer-profile:",
-        "chat-composer-profile:low",
-        "chat-composer-profile:medium",
-        "chat-composer-profile:high",
-    ] {
-        let bounds = visual
-            .debug_bounds(chip)
-            .unwrap_or_else(|| panic!("missing {chip}"));
-        assert!(
-            bounds.left() >= previous
-                && bounds.right() <= track.right()
-                && bounds.top() >= track.top()
-                && bounds.bottom() <= track.bottom(),
-            "{chip} {bounds:?} leaves {track:?}"
-        );
-        previous = bounds.right();
-    }
-    // The chips are no taller than the buttons beside them, and the row stays on one line.
     let model_control = visual.debug_bounds("chat-composer-model").unwrap();
+    let effort = visual.debug_bounds("chat-composer-profile").unwrap();
     let route = visual.debug_bounds("chat-composer-route").unwrap();
-    assert!(track.size.height <= model_control.size.height, "{track:?}");
+    for bounds in [model_control, effort, route] {
+        assert!(
+            bounds.left() >= target.left()
+                && bounds.right() <= target.right()
+                && bounds.top() >= target.top()
+                && bounds.bottom() <= target.bottom(),
+            "{bounds:?} leaves {target:?}"
+        );
+    }
     assert!(
-        model_control.right() <= track.left() && track.right() <= route.left(),
-        "{model_control:?} {track:?} {route:?}"
+        model_control.right() <= effort.left() && effort.right() <= route.left(),
+        "{model_control:?} {effort:?} {route:?}"
     );
     assert!(route.top() < model_control.bottom(), "the route wrapped");
-    // One click changes the effort of the next message.
-    click(visual, "chat-composer-profile:high");
+    // Two clicks change the effort of the next message.
+    click(visual, "chat-composer-profile");
+    click(visual, "choice:high");
     model.read_with(visual, |m, cx| {
         assert_eq!(
             m.chat.read(cx).selected_cli_model_profile.as_deref(),
             Some("high")
         );
     });
-    click(visual, "chat-composer-profile:");
+    click(visual, "chat-composer-profile");
+    click(visual, "choice:");
     model.read_with(visual, |m, cx| {
         assert_eq!(m.chat.read(cx).selected_cli_model_profile, None);
     });
@@ -8033,7 +7425,8 @@ fn companion_composer_offers_the_effort_of_the_model_as_chips(cx: &mut TestAppCo
 #[gpui::test]
 fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext) {
     use ikore_core::persistence_service::{
-        Project, ProjectSessions, SessionEntry, SessionKind, SessionState,
+        Project, ProjectSessions, SessionEntry, SessionKind, SessionRun, SessionState,
+        SessionStatus,
     };
     let project = |id: &str, name: &str| Project {
         id: id.into(),
@@ -8044,14 +7437,25 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
         updated_at: "now".into(),
         last_opened_at: None,
     };
-    let session = |kind, id: &str, detail: &str, state| SessionEntry {
+    let session = |kind, id: &str, detail: &str, status: SessionStatus| SessionEntry {
         kind,
         id: id.into(),
         title: format!("Session {id}"),
         detail: detail.into(),
-        state,
+        state: status.state(),
+        status,
         pinned: id == "chat-a",
         updated_at: "now".into(),
+        run: (kind == SessionKind::Pulsation).then(|| SessionRun {
+            number: 1,
+            pipeline_id: None,
+            branch: None,
+            agents: Vec::new(),
+            started_at: "now".into(),
+            finished_at: None,
+            waiting_until: None,
+            background: false,
+        }),
     };
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
@@ -8065,7 +7469,7 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
     );
     assert_eq!(
         visual.debug_bounds("context-rail").unwrap().size.width,
-        px(256.0)
+        crate::sizing::CONTEXT_RAIL_WIDTH
     );
 
     model.update(visual, |m, cx| {
@@ -8077,19 +7481,19 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
                         SessionKind::Pulsation,
                         "pulse-a",
                         "code",
-                        SessionState::Running,
+                        SessionStatus::Running,
                     ),
                     session(
                         SessionKind::Feature,
                         "feature-a",
                         "incubating",
-                        SessionState::Idle,
+                        SessionStatus::Idle,
                     ),
                     session(
                         SessionKind::Conversation,
                         "chat-a",
                         "gpt-5",
-                        SessionState::Idle,
+                        SessionStatus::Idle,
                     ),
                 ],
                 state: SessionState::Running,
@@ -8100,9 +7504,9 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
                     SessionKind::Pulsation,
                     "pulse-z",
                     "test",
-                    SessionState::Waiting,
+                    SessionStatus::Completed,
                 )],
-                state: SessionState::Waiting,
+                state: SessionState::Idle,
             },
         ];
         cx.notify();
@@ -8111,14 +7515,17 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
     // The sidebar opens between the rail and the centre, which keeps its minimum width.
     let sidebar = visual.debug_bounds("projects-sidebar").unwrap();
     let center = visual.debug_bounds("shell-center").unwrap();
-    assert_eq!(sidebar.size.width, px(240.0));
+    assert_eq!(
+        sidebar.size.width,
+        crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
+    );
     assert_eq!(sidebar.left(), rail.right());
     assert_eq!(center.left(), sidebar.right());
     assert!(center.size.width >= px(660.0), "{center:?}");
     // This window has room for both side panels.
     assert_eq!(
         visual.debug_bounds("context-rail").unwrap().size.width,
-        px(256.0)
+        crate::sizing::CONTEXT_RAIL_WIDTH
     );
     // The open project shows its work; the other one is folded, marked and can be opened.
     assert!(visual.debug_bounds("sidebar-session:pulse-a").is_some());
@@ -8170,13 +7577,11 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Pulsations
     );
-    // In a narrower window the context rail folds first, and the sidebar stays.
+    // In a narrower window the context rail hides first (`N211`: no 48px strip, `"Show panel"`
+    // appears on the top breadcrumb line), and the sidebar stays.
     visual.simulate_resize(size(px(1280.0), px(800.0)));
     visual.run_until_parked();
-    assert_eq!(
-        visual.debug_bounds("context-rail").unwrap().size.width,
-        px(48.0)
-    );
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
     let sidebar = visual.debug_bounds("projects-sidebar").unwrap();
     let center = visual.debug_bounds("shell-center").unwrap();
     assert_eq!(center.left(), sidebar.right());
@@ -8205,13 +7610,19 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
         visual.debug_bounds("shell-center").unwrap().left()
             - visual.debug_bounds("rail").unwrap().right()
     };
-    assert_eq!(center_left(visual), px(240.0));
+    assert_eq!(
+        center_left(visual),
+        crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
+    );
     visual.simulate_keystrokes("ctrl-shift-e");
     visual.run_until_parked();
     assert_eq!(center_left(visual), px(0.0));
     visual.simulate_keystrokes("ctrl-shift-e");
     visual.run_until_parked();
-    assert_eq!(center_left(visual), px(240.0));
+    assert_eq!(
+        center_left(visual),
+        crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
+    );
 }
 
 #[gpui::test]
@@ -8248,11 +7659,16 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         cx.notify();
     });
     visual.run_until_parked();
-    // General is the panel as it was: the context cards, under the tabs.
+    // Execution is the default panel tab: Next Step + context cards, under the tabs.
     let panel = visual.debug_bounds("context-rail").unwrap();
     assert_eq!(panel.size.width, crate::sizing::CONTEXT_RAIL_WIDTH);
     let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
-    for tab in ["work-tab:general", "work-tab:files", "work-tab:search"] {
+    for tab in [
+        "work-tab:execution",
+        "work-tab:history",
+        "work-tab:files",
+        "work-tab:search",
+    ] {
         let bounds = visual.debug_bounds(tab).unwrap();
         assert!(
             bounds.left() >= panel.left() && bounds.right() <= toggle.left(),
@@ -8331,12 +7747,15 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         (AppView::Workspace, Some("src/beta.rs".to_string()))
     );
 
-    // Folded, the strip opens the panel on a tab, and the focus stays in the shell: the
-    // shortcut that folded the panel unfolds it again.
+    // The panel checks go on beside the pipelines: the Workspace has its own panel (`N210`).
+    select(&model, visual, AppView::Agents);
+    // Hidden (`N211`), the top breadcrumb line exposes `"Show panel"`, and focus stays in the shell.
     visual.simulate_keystrokes("ctrl-b");
     visual.run_until_parked();
     assert!(model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
-    click(visual, "rail-strip-files");
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
+    click(visual, "topline-show-panel");
+    click(visual, "work-tab:files");
     assert_eq!(
         model.read_with(visual, |m, cx| (
             m.context_rail_collapsed(cx),
@@ -8350,7 +7769,8 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
     visual.simulate_keystrokes("ctrl-b");
     visual.run_until_parked();
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
-    // The search shortcut opens the Search tab, from Home too, with the field focused.
+    // The search shortcut finds in every file from Home too: the Workspace's `#` on its top
+    // line, focused (`N210`, `R57`).
     click(visual, "rail-nav-home");
     visual.simulate_keystrokes("ctrl-shift-f");
     visual.run_until_parked();
@@ -8358,19 +7778,42 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         model.read_with(visual, |m, _| (m.active_view(), m.work_panel.tab)),
         (AppView::Workspace, crate::work_panel::WorkPanelTab::Search)
     );
-    assert!(visual.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window)));
+    let top = model.read_with(visual, |m, _| m.workspace_v4.search.clone().unwrap());
+    assert_eq!(
+        top.read_with(visual, |input, _| input.value().to_owned()),
+        "#"
+    );
+    assert!(visual.update(|window, cx| top.read(cx).focus_handle(cx).is_focused(window)));
+    // The projects and the panel do not fit a small window together: the one asked for stays.
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    model.update(visual, |m, cx| {
+        m.projects_sidebar.open = true;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let hidden = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            crate::context_rail::effective_collapsed(model.read(cx), window, cx).0
+        })
+    };
+    assert!(hidden(visual));
+    click(visual, "topline-show-panel");
+    assert!(!hidden(visual));
+    assert!(!model.read_with(visual, |m, _| m.projects_sidebar.open));
     // A window too narrow for the panel says so instead of opening it.
     visual.simulate_resize(size(px(960.0), px(640.0)));
     visual.run_until_parked();
+    // Where the panel still holds the search: beside the pipelines.
+    select(&model, visual, AppView::Agents);
     model.update(visual, |m, cx| {
-        m.work_panel.tab = crate::work_panel::WorkPanelTab::General;
+        m.work_panel.tab = crate::work_panel::WorkPanelTab::Execution;
         cx.notify();
     });
     visual.simulate_keystrokes("ctrl-shift-f");
     visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.work_panel.tab),
-        crate::work_panel::WorkPanelTab::General
+        crate::work_panel::WorkPanelTab::Execution
     );
     assert!(
         model
@@ -8498,6 +7941,7 @@ fn a_keyboard_focus_ring_never_resizes_its_control(cx: &mut TestAppContext) {
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     // A click focuses the tab without a ring; Shift-Tab then Tab bring the focus back to it
     // from the keyboard, ring on.
     click(visual, "forge-section-triage");
@@ -8623,297 +8067,6 @@ fn a_pending_or_omitted_visualizer_note_is_one_quiet_line(cx: &mut TestAppContex
     assert!(line.left() >= reader.left() && line.right() <= reader.right() + px(1.0));
     assert!(visual.debug_bounds("brief-visualizer").is_none());
     assert!(visual.debug_bounds("brief-visualizer-pending").is_none());
-}
-
-// ---------------------------------------------------------------------------
-// ADR-029: the Notes view
-// ---------------------------------------------------------------------------
-
-fn layout_note(
-    id: &str,
-    status: ikore_core::companion_notes::NoteStatus,
-) -> ikore_core::companion_notes::CompanionNote {
-    use ikore_core::companion_notes::{CompanionNote, NoteSource, NoteStatus, NoteTag};
-    let ready = status == NoteStatus::Ready;
-    CompanionNote {
-        id: id.into(),
-        project_id: "layout-project".into(),
-        revision: if ready { 2 } else { 1 },
-        status,
-        source_type: NoteSource::Text,
-        raw_input: format!("Loose thought {id}: the save button disappears in dark mode"),
-        raw_redactions: 1,
-        title: ready.then(|| format!("Save button contrast {id}")),
-        summary: ready.then(|| "The save button is invisible on the dark theme.".into()),
-        content_markdown: ready
-            .then(|| "### Problem\n- Low contrast\n- Users miss the action".into()),
-        tags: if ready {
-            vec![NoteTag::UiUx, NoteTag::Bug]
-        } else {
-            vec![]
-        },
-        output_language: ready.then(|| "en".into()),
-        created_at: "2026-10-22T12:00:00Z".into(),
-        updated_at: "2026-10-22T12:00:00Z".into(),
-    }
-}
-
-fn notes_fixture(
-    model: &Entity<AppModel>,
-    visual: &mut VisualTestContext,
-    notes: Vec<ikore_core::companion_notes::CompanionNote>,
-    selected: Option<&str>,
-) {
-    select(model, visual, AppView::Notes);
-    model.update(visual, |m, cx| {
-        m.notes.project_id = Some("layout-project".into());
-        m.notes.snapshot.notes = notes;
-        m.notes.selected = selected.map(Into::into);
-        cx.notify();
-    });
-    visual.run_until_parked();
-}
-
-#[gpui::test]
-fn notes_master_and_detail_fit_both_supported_window_sizes(cx: &mut TestAppContext) {
-    use ikore_core::companion_notes::NoteStatus;
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
-        visual.simulate_resize(size(px(width), px(height)));
-        notes_fixture(
-            &model,
-            visual,
-            vec![
-                layout_note("n1", NoteStatus::Ready),
-                layout_note("n2", NoteStatus::Structuring),
-            ],
-            Some("n1"),
-        );
-        let left = visual.debug_bounds("notes-columns-left").unwrap();
-        let right = visual.debug_bounds("notes-columns-right").unwrap();
-        let rail = visual.debug_bounds("rail").unwrap();
-        let status_bar = visual.debug_bounds("status-bar").unwrap();
-        assert!(left.left() >= rail.right() && left.right() <= right.left());
-        assert!(
-            right.right() <= px(width),
-            "detail overflows at {width}: {right:?}"
-        );
-        assert!(
-            right.size.width >= px(359.0),
-            "the detail column is squeezed at {width}: {right:?}"
-        );
-        for selector in [
-            "notes-capture",
-            "notes-capture-save",
-            "notes-search",
-            "notes-tag-filter",
-            "notes-list",
-            "note-n1",
-            "note-n2",
-        ] {
-            let bounds = visual
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("missing {selector} at {width}"));
-            assert!(
-                bounds.left() >= left.left() && bounds.right() <= left.right() + px(1.0),
-                "{selector} escaped the list column at {width}: {bounds:?}"
-            );
-        }
-        for selector in [
-            "notes-detail",
-            "note-title",
-            "note-summary",
-            "note-content",
-            "note-agent-label",
-            "note-raw-toggle",
-            "note-delete",
-            "notes-refine",
-            "notes-refine-send",
-        ] {
-            let bounds = visual
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("missing {selector} at {width}"));
-            assert!(
-                bounds.left() >= right.left() && bounds.right() <= right.right() + px(1.0),
-                "{selector} escaped the detail column at {width}: {bounds:?}"
-            );
-        }
-        let composer = visual.debug_bounds("notes-refine").unwrap();
-        assert!(
-            composer.bottom() <= status_bar.top(),
-            "the refinement composer is pushed off screen at {width}: {composer:?}, detail {:?}, pane {right:?}, list column {left:?}",
-            visual.debug_bounds("notes-detail")
-        );
-    }
-}
-
-#[gpui::test]
-fn notes_empty_states_guide_the_first_capture_and_clear_filters(cx: &mut TestAppContext) {
-    use ikore_core::companion_notes::{NoteStatus, NoteTag};
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    notes_fixture(&model, visual, vec![], None);
-    assert!(visual.debug_bounds("notes-empty").is_some());
-    assert!(visual.debug_bounds("notes-detail").is_some());
-
-    notes_fixture(
-        &model,
-        visual,
-        vec![layout_note("n1", NoteStatus::Ready)],
-        None,
-    );
-    model.update(visual, |m, cx| {
-        m.notes.tag_filter.insert(NoteTag::Performance);
-        cx.notify();
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("notes-no-matches").is_some());
-    click(visual, "notes-clear-filters");
-    assert!(model.read_with(visual, |m, _| m.notes.tag_filter.is_empty()));
-    assert!(visual.debug_bounds("note-n1").is_some());
-
-    click(visual, "notes-tag-ui_ux");
-    assert!(model.read_with(visual, |m, _| m.notes.tag_filter.contains(&NoteTag::UiUx)));
-    assert!(
-        visual.debug_bounds("note-n1").is_some(),
-        "the note carries the tag"
-    );
-    // Voice capture is a later phase: no source filter until a spoken note exists. It never
-    // rendered in this window, so its selector cannot be a stale one.
-    assert!(!model.read_with(visual, |m, _| m.notes.has_voice_notes()));
-    assert!(visual.debug_bounds("notes-source-all").is_none());
-}
-
-#[gpui::test]
-fn a_note_card_selects_the_note_and_the_drawer_shows_the_raw_text(cx: &mut TestAppContext) {
-    use ikore_core::companion_notes::NoteStatus;
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    notes_fixture(
-        &model,
-        visual,
-        vec![
-            layout_note("n1", NoteStatus::Ready),
-            layout_note("n2", NoteStatus::Structuring),
-        ],
-        None,
-    );
-    assert!(
-        visual.debug_bounds("Structuring").is_some(),
-        "the pending note says so"
-    );
-    click(visual, "note-n1");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.notes.selected.clone()),
-        Some("n1".into())
-    );
-    assert!(visual.debug_bounds("note-summary").is_some());
-    click(visual, "note-raw-toggle");
-    assert!(model.read_with(visual, |m, _| m.notes.raw_open));
-    assert!(visual.debug_bounds("note-raw").is_some());
-}
-
-#[gpui::test]
-fn a_running_note_offers_cancel_and_holds_the_composer(cx: &mut TestAppContext) {
-    use ikore_core::companion_notes::NoteStatus;
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(960.0), px(640.0)));
-    notes_fixture(
-        &model,
-        visual,
-        vec![layout_note("n1", NoteStatus::Ready)],
-        Some("n1"),
-    );
-    model.update(visual, |m, cx| {
-        m.notes
-            .snapshot
-            .running
-            .insert("n1".into(), "turn-1".into());
-        m.notes
-            .refine
-            .update(cx, |input, cx| input.set_value("Shorter", cx));
-        cx.notify();
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("note-working").is_some());
-    assert!(visual.debug_bounds("note-cancel").is_some());
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.sidebar_badges(cx).notes_running),
-        1
-    );
-    // Send is disabled while the Scribe works; a click changes nothing.
-    click(visual, "notes-refine-send");
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.notes.refine.read(cx).value().to_string()),
-        "Shorter"
-    );
-}
-
-#[gpui::test]
-fn a_failed_note_explains_itself_and_offers_to_structure_again(cx: &mut TestAppContext) {
-    use ikore_core::companion_notes::{NoteStatus, NoteTurn, NoteTurnKind};
-    use ikore_core::feature_forge::{TurnFailure, TurnFailureKind};
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    notes_fixture(
-        &model,
-        visual,
-        vec![layout_note("n1", NoteStatus::Failed)],
-        Some("n1"),
-    );
-    model.update(visual, |m, cx| {
-        m.notes.history = vec![NoteTurn {
-            id: "t1".into(),
-            note_id: "n1".into(),
-            note_revision: 1,
-            ordinal: 1,
-            kind: NoteTurnKind::Structure,
-            status: "failed".into(),
-            user_message: None,
-            user_redactions: 0,
-            assistant_message: None,
-            failure: Some(TurnFailure::new(
-                TurnFailureKind::ProviderSetup,
-                "the provider refused the request",
-            )),
-            notices: vec![],
-            calls: 1,
-            created_at: "2026-10-22T12:00:00Z".into(),
-        }];
-        cx.notify();
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("note-failed").is_some());
-    assert!(visual.debug_bounds("note-retry-structure").is_some());
-    click(visual, "note-failure-detail");
-    assert!(model.read_with(visual, |m, _| m.notes.expanded_failures.contains("t1")));
-    // Refinement waits for a structured note.
-    assert!(visual.debug_bounds("notes-refine").is_some());
-    assert!(visual.debug_bounds("note-summary").is_none());
-}
-
-#[gpui::test]
-fn deleting_a_note_takes_two_clicks_and_navigation_disarms_it(cx: &mut TestAppContext) {
-    use ikore_core::companion_notes::NoteStatus;
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    notes_fixture(
-        &model,
-        visual,
-        vec![layout_note("n1", NoteStatus::Ready)],
-        Some("n1"),
-    );
-    let before = visual.debug_bounds("note-delete").unwrap();
-    click(visual, "note-delete");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.notes.confirm_delete.clone()),
-        Some("n1".into())
-    );
-    let armed = visual.debug_bounds("note-delete").unwrap();
-    assert_eq!(armed.top(), before.top(), "arming does not move the button");
-    select(&model, visual, AppView::Chat);
-    select(&model, visual, AppView::Notes);
-    assert!(model.read_with(visual, |m, _| m.notes.confirm_delete.is_none()));
 }
 
 // ---------------------------------------------------------------------------
@@ -9770,6 +8923,7 @@ fn forge_triage_shows_the_conformance_card_and_holds_approval_on_a_blocking_conf
             m.forge.snapshot.preflight = vec![finding];
             m.forge.section = crate::forge::ForgeSection::Triage;
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             cx.notify();
         });
         visual.run_until_parked();
@@ -9809,6 +8963,7 @@ fn forge_triage_shows_the_conformance_card_and_holds_approval_on_a_blocking_conf
         m.forge.snapshot.preflight = vec![finding];
         m.forge.section = crate::forge::ForgeSection::Triage;
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
         cx.notify();
     });
     visual.run_until_parked();
@@ -9888,14 +9043,6 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
             .collect(),
     });
     with_attestation(&model, visual, status);
-    model.update(visual, |m, cx| {
-        m.pulsations.update(cx, |state, _| {
-            if !state.group_expanded(PulsationStatus::Done) {
-                state.toggle_group(PulsationStatus::Done);
-            }
-        });
-        cx.notify();
-    });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Pulsations);
@@ -9931,8 +9078,8 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
             "the record comes before the report"
         );
         assert!(
-            visual.debug_bounds("pulsation-attested").is_some(),
-            "the list marks the attested pulsation"
+            width < 1080.0 || visual.debug_bounds("pulsation-attested").is_some(),
+            "the panel marks the attested pulsation"
         );
     }
     let pulse = model.read_with(visual, |m, cx| {
@@ -9941,8 +9088,10 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
     // The agent dock's strip takes the bottom of the window (ADR-040 M3); hidden, the trailer
     // is in view without scrolling, as this test expects.
     model.update(visual, |m, cx| {
-        m.set_agent_dock_mode(crate::agent_dock::DockMode::Hidden, cx)
+        m.set_agent_dock_mode(crate::agent_dock::DockMode::Hidden, cx);
+        m.toggle_sheet_size(cx);
     });
+    visual.simulate_resize(size(px(1440.0), px(1000.0)));
     visual.run_until_parked();
     click(visual, "attestation-trailer");
     visual.update(|_, cx| {
@@ -10936,6 +10085,7 @@ fn forge_redesigned_tabs_fit_supported_window_sizes_and_wire_direct_controls(
         }];
         m.forge.selected_feature = Some("feature-1".into());
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
 
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
@@ -11528,4 +10678,31 @@ fn settings_git_page_renders_status_rules_errors_and_fixed_guardrails(cx: &mut T
             .debug_bounds("settings-row:git-commit-rules")
             .is_none()
     );
+}
+
+/// Settings opened on a page far down the list shows that page in the list.
+#[gpui::test]
+fn the_open_settings_page_is_in_view_in_the_list(cx: &mut TestAppContext) {
+    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
+        visual.simulate_resize(size(px(width), px(height)));
+        for page in [
+            SettingsPage::About,
+            SettingsPage::General,
+            SettingsPage::Machine,
+        ] {
+            select(&model, visual, AppView::Agents);
+            open_settings(&model, visual, Some(page));
+            visual.run_until_parked();
+            let list = visual.debug_bounds("settings-nav-list").unwrap();
+            let item = visual
+                .debug_bounds(leak(format!("settings-nav:{}", page.id())))
+                .unwrap();
+            assert!(
+                item.top() >= list.top() && item.bottom() <= list.bottom(),
+                "{page:?} at {item:?} is out of {list:?} ({width}x{height})"
+            );
+            click(visual, "settings-close");
+        }
+    }
 }

@@ -28,6 +28,8 @@ pub(crate) const MIN_HEIGHT: f32 = 160.0;
 pub(crate) const FRAME_MIN_HEIGHT: f32 = 240.0;
 /// The sash (or the strip's top gap), 6 px, and the gap to the status bar, 8 px.
 const DOCK_GAPS: f32 = 14.0;
+/// Under this `shell-body` height the canvas and the terminals crowd each other.
+const SHORT_BODY: f32 = 760.0;
 /// From this `shell-body` height a project starts with the dock expanded.
 const EXPANDED_FROM_BODY: f32 = 700.0;
 /// Tabs shown before `+{n}`.
@@ -586,6 +588,27 @@ impl AppModel {
     }
 
     /// A double click on the sash: the default height, or the tallest.
+    /// The tallest dock the window takes, for a run the developer wants to follow closely.
+    pub(crate) fn enlarge_agent_dock(&mut self, body: Pixels, cx: &mut Context<Self>) {
+        self.agent_dock.height = Some(AgentDock::max_height(body));
+        self.set_agent_dock_mode(DockMode::Expanded, cx);
+        self.schedule_session_persistence(cx);
+    }
+
+    /// The dock as it shows now. Another branch is only read and nothing of it runs: in a short
+    /// window the terminals leave their place to its pipelines, and come back with the branch.
+    pub(crate) fn shown_dock_mode(&self, body: Pixels) -> DockMode {
+        let mode = self.agent_dock.effective_mode(body);
+        let reading = self.inspected_branch.is_some()
+            && self.active_view() == AppView::Agents
+            && self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas;
+        if mode == DockMode::Expanded && reading && f32::from(body) < SHORT_BODY {
+            DockMode::Strip
+        } else {
+            mode
+        }
+    }
+
     pub(crate) fn toggle_agent_dock_height(&mut self, body: Pixels, cx: &mut Context<Self>) {
         let max = AgentDock::max_height(body);
         let current = self.agent_dock.expanded_height(body);

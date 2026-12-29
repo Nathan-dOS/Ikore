@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, KeyDownEvent, Rgba, SharedString, deferred, div,
-    prelude::*, px, uniform_list,
+    AnyElement, Context, IntoElement, KeyDownEvent, Rgba, SharedString, deferred, div, prelude::*,
+    px, uniform_list,
 };
 use ikore_core::persistence_service::{
     CLI_VALIDATION_FAILED, CLI_VERSION_UNVALIDATED, CliFallbackCheckpoint, CliFallbackDecision,
@@ -21,6 +21,7 @@ use ikore_core::terminals::{
 use crate::agents::{AgentIdentifier, CliModelPickerState, CliModelPickerTarget};
 use crate::agents_canvas::{CanvasAgents, CanvasNode, FREE_FORM_LIMIT, NodeState};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::{Side, Surface};
 use crate::icons::Icon;
 use crate::pipeline_status::PipelineStatus;
 use crate::theme;
@@ -285,7 +286,7 @@ fn archived_panel(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("Archived · {count}")),
                 )
                 .child(icon_action(
@@ -304,7 +305,14 @@ fn archived_panel(
         .into_any_element()
 }
 
-pub(crate) fn agents_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+pub(crate) fn agents_panel(
+    model: &mut AppModel,
+    window: &mut gpui::Window,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    if model.pipelines_core().is_some() || model.pipelines_v4.has_v4_workspace() {
+        return crate::pipelines_v4::canvas_view::pipelines_screen(model, window, cx);
+    }
     let agents = model.agents.read(cx);
     let loading = agents.loading;
     let busy = agents.busy;
@@ -605,12 +613,14 @@ pub(crate) fn cli_model_picker_panel(
         .max_w_full()
         .max_h_full()
         .overflow_y_scroll()
-        .shadow_lg()
+        .shadow(theme::floating_shadow())
         .occlude()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::border_strong())
+        .frame()
         .bg(theme::surface_raised())
         .flex()
         .flex_col()
@@ -626,7 +636,7 @@ pub(crate) fn cli_model_picker_panel(
                     div()
                         .w_full()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().font_weight(theme::strong()).child(title))
                         .child(
                             div()
                                 .text_xs()
@@ -662,7 +672,12 @@ pub(crate) fn cli_model_picker_panel(
             crate::sizing::INPUT_LONG,
         ))
         .when_some(diagnostic, |panel, message| {
-            panel.child(div().text_xs().text_color(theme::warning()).child(message))
+            panel.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::words(theme::warning()))
+                    .child(message),
+            )
         })
         .child(
             div()
@@ -671,6 +686,8 @@ pub(crate) fn cli_model_picker_panel(
                 .border_1()
                 .border_color(theme::border())
                 .rounded_md()
+                .control_corners()
+                .frame()
                 .when(entries.is_empty(), |list| {
                     list.child(div().p_3().text_sm().text_color(theme::text_muted()).child(
                         if loading {
@@ -743,8 +760,7 @@ pub(crate) fn cli_model_picker_panel(
                                                     .h(px(64.0))
                                                     .px_3()
                                                     .py_2()
-                                                    .border_b_1()
-                                                    .border_color(theme::border())
+                                                    .divider(Side::Bottom)
                                                     .cursor_pointer()
                                                     .hover(|style| {
                                                         style.bg(theme::surface_raised())
@@ -779,7 +795,7 @@ pub(crate) fn cli_model_picker_panel(
                                                                     .min_w_0()
                                                                     .flex_1()
                                                                     .font_weight(
-                                                                        FontWeight::SEMIBOLD,
+                                                                        theme::strong(),
                                                                     )
                                                                     .child(entry.display_name),
                                                             )
@@ -864,7 +880,7 @@ pub(crate) fn cli_model_picker_panel(
             .justify_end()
             .items_start()
             .occlude()
-            .bg(gpui::rgba(0x00000066))
+            .bg(theme::backdrop(0x0000_0066))
             .on_key_down(cx.listener(|model, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     model.close_cli_model_picker(cx);
@@ -1132,8 +1148,10 @@ pub(crate) fn fallback_panel(
         .mt_3()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(tone)
+        .frame()
         .bg(if is_error {
             theme::danger_soft()
         } else {
@@ -1148,8 +1166,8 @@ pub(crate) fn fallback_panel(
                 .flex_1()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tone)
+                        .font_weight(theme::strong())
+                        .text_color(theme::pill_ink(tone))
                         .child(title),
                 )
                 .child(
@@ -1491,6 +1509,170 @@ mod tests {
             ("canvas", include_str!("../agents_canvas/mod.rs")),
             ("canvas paint", include_str!("../agents_canvas/paint.rs")),
             ("canvas layout", include_str!("../agents_canvas/layout.rs")),
+            ("pipelines_v4 mod", include_str!("../pipelines_v4/mod.rs")),
+            (
+                "pipelines_v4 agent_panel",
+                include_str!("../pipelines_v4/agent_panel.rs"),
+            ),
+            (
+                "pipelines_v4 blocks",
+                include_str!("../pipelines_v4/blocks.rs"),
+            ),
+            ("pipelines_v4 demo", include_str!("../pipelines_v4/demo.rs")),
+            ("pipelines_v4 load", include_str!("../pipelines_v4/load.rs")),
+            ("pipelines_v4 nav", include_str!("../pipelines_v4/nav.rs")),
+            (
+                "pipelines_v4 notices",
+                include_str!("../pipelines_v4/notices.rs"),
+            ),
+            (
+                "pipelines_v4 run_form",
+                include_str!("../pipelines_v4/run_form.rs"),
+            ),
+            (
+                "pipelines_v4 run_panel",
+                include_str!("../pipelines_v4/run_panel.rs"),
+            ),
+            (
+                "pipelines_v4 stage",
+                include_str!("../pipelines_v4/stage.rs"),
+            ),
+            (
+                "pipelines_v4 world",
+                include_str!("../pipelines_v4/world.rs"),
+            ),
+            (
+                "pipelines_v4 actions",
+                include_str!("../pipelines_v4/actions.rs"),
+            ),
+            (
+                "pipelines_v4 canvas",
+                include_str!("../pipelines_v4/canvas_view.rs"),
+            ),
+            (
+                "pipelines_v4 thumb",
+                include_str!("../pipelines_v4/thumb.rs"),
+            ),
+            (
+                "pipelines_v4 terminals",
+                include_str!("../pipelines_v4/terminals_tab.rs"),
+            ),
+            (
+                "pipelines_v4 resources",
+                include_str!("../pipelines_v4/resources_tab.rs"),
+            ),
+            ("logs_v4 mod", include_str!("../logs_v4/mod.rs")),
+            ("logs_v4 data", include_str!("../logs_v4/data.rs")),
+            ("logs_v4 demo", include_str!("../logs_v4/demo.rs")),
+            ("logs_v4 explore", include_str!("../logs_v4/explore.rs")),
+            ("logs_v4 nav", include_str!("../logs_v4/nav.rs")),
+            ("logs_v4 panel", include_str!("../logs_v4/panel.rs")),
+            ("logs_v4 run", include_str!("../logs_v4/run.rs")),
+            ("logs_v4 shots", include_str!("../logs_v4/shots.rs")),
+            ("logs_v4 tape", include_str!("../logs_v4/tape.rs")),
+            ("logs_v4 term", include_str!("../logs_v4/term.rs")),
+            ("logs_v4 view", include_str!("../logs_v4/view.rs")),
+            (
+                "observatory_v4 backend",
+                include_str!("../observatory_v4/backend.rs"),
+            ),
+            (
+                "observatory_v4 charge",
+                include_str!("../observatory_v4/charge.rs"),
+            ),
+            (
+                "observatory_v4 chart",
+                include_str!("../observatory_v4/chart.rs"),
+            ),
+            (
+                "observatory_v4 demo",
+                include_str!("../observatory_v4/demo.rs"),
+            ),
+            (
+                "observatory_v4 flight",
+                include_str!("../observatory_v4/flight.rs"),
+            ),
+            (
+                "observatory_v4 land",
+                include_str!("../observatory_v4/land.rs"),
+            ),
+            (
+                "observatory_v4 mod",
+                include_str!("../observatory_v4/mod.rs"),
+            ),
+            (
+                "observatory_v4 nav",
+                include_str!("../observatory_v4/nav.rs"),
+            ),
+            (
+                "observatory_v4 paint",
+                include_str!("../observatory_v4/paint.rs"),
+            ),
+            (
+                "observatory_v4 panel",
+                include_str!("../observatory_v4/panel.rs"),
+            ),
+            (
+                "observatory_v4 shots",
+                include_str!("../observatory_v4/shots.rs"),
+            ),
+            (
+                "observatory_v4 view",
+                include_str!("../observatory_v4/view.rs"),
+            ),
+            (
+                "performance_workspace",
+                include_str!("../performance_workspace.rs"),
+            ),
+            ("notes_v4 mod", include_str!("../notes_v4/mod.rs")),
+            ("notes_v4 view", include_str!("../notes_v4/view.rs")),
+            ("notes_v4 wall", include_str!("../notes_v4/wall.rs")),
+            ("notes_v4 card", include_str!("../notes_v4/card.rs")),
+            ("notes_v4 page", include_str!("../notes_v4/page.rs")),
+            ("notes_v4 review", include_str!("../notes_v4/review.rs")),
+            ("notes_v4 panel", include_str!("../notes_v4/panel.rs")),
+            ("workspace_v4 mod", include_str!("../workspace_v4/mod.rs")),
+            (
+                "workspace_v4 backend",
+                include_str!("../workspace_v4/backend.rs"),
+            ),
+            ("workspace_v4 demo", include_str!("../workspace_v4/demo.rs")),
+            ("workspace_v4 edit", include_str!("../workspace_v4/edit.rs")),
+            (
+                "workspace_v4 files",
+                include_str!("../workspace_v4/files.rs"),
+            ),
+            ("workspace_v4 nav", include_str!("../workspace_v4/nav.rs")),
+            (
+                "workspace_v4 panel",
+                include_str!("../workspace_v4/panel.rs"),
+            ),
+            (
+                "workspace_v4 read_code",
+                include_str!("../workspace_v4/read_code.rs"),
+            ),
+            (
+                "workspace_v4 read_other",
+                include_str!("../workspace_v4/read_other.rs"),
+            ),
+            (
+                "workspace_v4 read_page",
+                include_str!("../workspace_v4/read_page.rs"),
+            ),
+            (
+                "workspace_v4 search",
+                include_str!("../workspace_v4/search.rs"),
+            ),
+            (
+                "workspace_v4 shots",
+                include_str!("../workspace_v4/shots.rs"),
+            ),
+            ("workspace_v4 tree", include_str!("../workspace_v4/tree.rs")),
+            ("workspace_v4 view", include_str!("../workspace_v4/view.rs")),
+            (
+                "workspace_v4 view_bars",
+                include_str!("../workspace_v4/view_bars.rs"),
+            ),
         ];
         // Spelled apart, so this test does not find itself.
         let words = [

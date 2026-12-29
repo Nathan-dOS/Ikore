@@ -8,6 +8,7 @@ use gpui::{AnyElement, SharedString, div, prelude::*, px};
 use ikore_core::orchestration::composition::Risk;
 use ikore_core::persistence_service::{PulsationStage, ScopeRequestView};
 
+use crate::appearance::geometry::Surface;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::icon;
@@ -35,9 +36,9 @@ fn stage_word(stage: PulsationStage) -> &'static str {
 /// The notice that opens the Review tab.
 pub(crate) fn scope_request_notice(request: &ScopeRequestView) -> String {
     format!(
-        "{} needs write access to {} file(s)",
+        "{} needs write access to {}",
         stage_word(request.stage),
-        request.accepted.len()
+        crate::widgets::plural(request.accepted.len(), "file", "files")
     )
 }
 
@@ -64,8 +65,10 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
         .gap_2()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .border_1()
         .border_color(theme::accent())
+        .frame()
         .bg(theme::surface())
         .child(
             div()
@@ -76,7 +79,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Scope request"),
                 )
                 .child(
@@ -115,7 +118,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                         .debug_selector(move || format!("scope-request-path-text-{index}"))
                         .flex_1()
                         .min_w_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_sm()
                         .child(SharedString::from(path.path.clone())),
                 )
@@ -124,14 +127,14 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(theme::warning())
+                            .text_color(theme::words(theme::warning()))
                             .child("sensitive"),
                     )
                 })
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(theme::FONT_MONO)
+                        .font_family(theme::code_font())
                         .text_xs()
                         .text_color(theme::text_muted())
                         .child(format!(
@@ -191,7 +194,7 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                 .gap_3()
                 .text_xs()
                 .text_color(if risk_changes {
-                    theme::warning()
+                    theme::words(theme::warning())
                 } else {
                     theme::text_muted()
                 })
@@ -205,8 +208,12 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                     format!("Risk stays {}", risk_word(request.risk_before))
                 })
                 .child(div().text_color(theme::text_muted()).child(format!(
-                    "{} extra invocation(s) left in the stage budget",
-                    request.remaining_extra_invocations
+                    "{} left in the stage budget",
+                    crate::widgets::plural(
+                        request.remaining_extra_invocations as usize,
+                        "extra invocation",
+                        "extra invocations"
+                    )
                 ))),
         )
         .into_any_element()

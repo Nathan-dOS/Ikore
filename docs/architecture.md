@@ -10,6 +10,7 @@ The terminal and shared-contract boundaries were separated in ADR-031 (2026-10-2
 | [ikore-contracts](../crates/ikore-contracts/src/lib.rs) | Shared execution, stage, timeout, usage and redaction values |
 | [ikore-terminal](../crates/ikore-terminal/src/lib.rs) | CLI services, repository, adapters, process isolation, discovery and subscription quota |
 | [ikore-voice](../crates/ikore-voice/src/lib.rs) | Pinned speech runtime install, microphone capture, global push-to-talk and earcons |
+| [ikore-media](../crates/ikore-media/src/lib.rs) | Audio, video and PDF by the player, decoders and renderer of Windows; other systems answer with an error the reader shows as a card |
 | [ikore-core](../crates/ikore-core/src/lib.rs) | Domain, migrations, workspace, provider routing, orchestration and terminal host integration |
 | [ikore-ui](../crates/ikore-ui/src/lib.rs) | Native views, review controls and design system |
 | [ikore-editor](../crates/ikore-editor/src/lib.rs) | Text model, selection, undo, diff and Markdown support |
@@ -57,15 +58,19 @@ or foreground glyphs proven outside the existing vertical visibility guard.
 Full text layout, selection and copy remain available; decorated foreground
 runs retain the original painting path.
 
-A conversation's native composer is mounted in one surface at a time. When its
-full Chat is visible, the dock offers a link back to that surface instead of
-drawing the same input twice. Expand minimizes the corresponding dock topic;
-other conversations, drafts and running turns remain available.
+A conversation is either in the Companion tab or in the floating chat, never in
+both, so its composer is mounted once. While it floats, the tab says where it
+went; "Open in tab" takes it back and closes its bubble. The floating chat is one
+window with up to four bubbles, plus a second window when the screen has room,
+drawn inside the app window. A fifth bubble sends the oldest one that is not
+waiting for a reply back to the tab. It never opens by itself.
 
-Core stores dock layout and versioned unsent drafts separately from sent chat
-messages. Monotonic revisions prevent delayed saves from restoring an older
-draft after Send. Decision drafts retain their decision identity and state
-version: restoring text never submits it or renews the authority of an old card.
+Core stores one floating layout for the whole app (`companion.float.v1`) and
+versioned unsent drafts per project, separately from sent chat messages. The
+layout saved per project before `4E` is read once. Monotonic revisions prevent
+delayed saves from restoring an older draft after Send. Decision drafts retain
+their decision identity and state version: restoring text never submits it or
+renews the authority of an old card.
 
 `PendingDecision` is a read-only projection over existing checkpoints, failures,
 clarifications, Forge questions and delivery/reconciliation state. Its identifiers
@@ -350,6 +355,251 @@ each opens in the work panel's Diff tab against the text the publication
 replaced, which the host keeps for every publication. See
 [ADR-040](adr/040-agent-console.md).
 
+## What waits for the developer
+
+`NeedsYou` in the top bar counts what waits for an answer, in every open
+project. [needs_you](../crates/ikore-core/src/orchestration/needs_you.rs)
+derives the list from the rows that already hold each wait: questions, reviews,
+loops out of rounds, runs without quota, decisions, plans, cards of the
+architecture and feature creations that stopped. It stores nothing. The order
+is what holds more files and runs first, then what is older; a run marked
+silent never enters it, and a project that cannot be read is named instead of
+dropped.
+
+The quick card answers an entry where the developer is, with the command that
+wait already had, so the first answer wins wherever it is given. What cannot be
+taken back asks first, and `Enter` rests on the button that changes nothing. A
+review of more than 5 files or 200 lines, or one the host cannot count, opens on
+a page over the current screen; closing it puts the screen back as it was, in
+the project it was. The line-by-line author comes from `write_history`: the last
+writer of a line owns it, and a line nobody touched has no author. An entry
+never opens the Companion or the card by itself.
+
+[activity_events](../crates/ikore-core/src/orchestration/activity_events.rs)
+reads what happened after a stored cursor, so a restart announces nothing twice.
+A completed run is heard; a silent one is not.
+[app_sounds](../crates/ikore-core/src/app_sounds.rs) decides which of the three
+sounds an event has, and `ikore-voice` plays it, never while a note is being
+dictated. One moment makes one sound.
+
+`ComponentTreeV1` is drawn by one renderer,
+[component_tree](../crates/ikore-ui/src/component_tree.rs), in the review, the
+card and wherever a run publishes one. It has eight components, no action, no
+address and no markup: an unknown component is refused by the contract before
+the interface sees it, and a tree an agent wrote always says so.
+
+## What ran, as pulses
+
+`Pulsations` shows everything one trigger caused as one pulse. The core reads it
+in [pulse_history](../crates/ikore-core/src/orchestration/pulse_history.rs): the
+runs of the pipelines and the pulsations of a project in a window of time, with
+the turns, the waits, the summaries and the tokens of each agent, and which run
+started which. It is a handful of read-only queries, whatever the number of runs,
+over records that already exist; nothing is written for the screen.
+
+The interface keeps one model of that history
+([history](../crates/ikore-ui/src/pulsations_v4/history.rs)) and asks it about a
+moment: who worked, what waited, how high the pulse was. The lanes, the map, the
+trace, the inside of a run, its history and the right panel are drawings of the
+same answer at the same clock, so they cannot disagree. The replay only moves
+that clock: it starts no agent and calls no model. A question of one agent to
+another is a run of its own, drawn in purple, and takes no place in the height of
+the pulse that asked.
+
+The map keeps the cells of `Pipelines`. The branch filter dims the other branches
+and never touches the checkout. What repeats in the last runs of a pipeline is
+counted, not asked of a model. The review, the preparation, the artifacts and the
+report of a pulsation are the panels the app already had, under the drawing of
+its run.
+
+## What the agents did, as logs
+
+`Logs` reads three things, all read-only, in
+[logs_reading](../crates/ikore-core/src/orchestration/logs_reading.rs): the runs
+of a project in seven days with what the host kept of each, one run whole with
+the request the app sent, and its recorded output while it is kept. A run is a
+session of a CLI, linked to the step of a pipeline by the node or by its slot,
+or a call to a provider that no session ran. What the app itself wrote lands on
+the run going at that time. Nothing is written for the screen.
+
+The interface builds blocks and patterns from that reading away from the thread
+that draws ([data](../crates/ikore-ui/src/logs_v4/data.rs)). Patterns put like
+events together by their words; no model reads them. A long output keeps its
+start, its failures and its end, and the panel draws the whole of it as a
+virtual list. A replay only moves a cursor: it starts no agent.
+
+## The Sky of a repository
+
+`Observatory` draws the notes of a project as stars in the region of the code
+they are about. The core answers in one read-only call
+([sky_survey](../crates/ikore-core/src/sky_survey.rs)): every note, Star and
+Line, and how much of each folder is charted. The current branch comes from its
+index. Another one comes from its own generation while that is about its tip, and
+otherwise straight from Git into a folder that goes away, never touching the
+checkout; what nobody checked against the code is `unverified`. What each agent
+read ([sky_reading](../crates/ikore-core/src/orchestration/sky_reading.rs)) comes
+from the answers the host already keeps, so there is no new table.
+
+The project list asks for less: how charted each project is and how many notes
+its other branches changed (`sky_standing`, in the same file). The coverage comes
+from the generation the index already has, never twice from the same one, and the
+notes from a `git diff` over `observatory/`. The screen asks only while the list
+is open, when it changes and once a minute.
+
+The regions ([land](../crates/ikore-ui/src/observatory_v4/land.rs)) are a power
+diagram over a treemap of the folders, made away from the thread that draws and
+kept per developer as a preference, so a new folder never moves the others. The
+light and the borders are two pictures; the notes, the Lines and the names are
+painted each frame, only the ones that show at that distance. A picture that no
+Sky uses any more is given back to the renderer, which never frees one by itself.
+
+"Load the rest" ([charge](../crates/ikore-ui/src/observatory_v4/charge.rs)) shows
+what the core decides: the count, the sample, the measure and the layers. It
+starts nothing without a click.
+
+The Sky has no outline: its dust, its light and the borders of its regions thin
+out from inside the edge to a little past it, so the picture of the light is
+larger than the Sky (`AROUND`). What is about the edge has dice of its own, and
+never changes the middle.
+
+## The Workspace reading room
+
+`Workspace` reads the files of a project; it writes only when the developer saves
+an edit or ticks a task of a page. The core reads in
+[workspace_reading](../crates/ikore-core/src/workspace_reading.rs): the list of
+files from Git, with the ignored ones marked, or from a walk that leaves the heavy
+folders closed; the standing of Git; a file of another branch straight from Git,
+without touching the checkout; the history of a file and who wrote each line. A
+save compares the revision the developer read, asks the lock of running
+executions and checks an Observatory note before writing; otherwise nothing is
+written. A tick is the same save, of one letter.
+
+Readers are pure functions of
+[ikore-editor](../crates/ikore-editor/src/lib.rs) (pages, Mermaid, code colors and
+symbols, data, tables, diffs, archives, Office documents, fonts), and the screen
+([workspace_v4](../crates/ikore-ui/src/workspace_v4/mod.rs)) paints them: the tree
+is a virtual list, a long source draws only its lines in view, and nothing is
+fetched from the network. A Nebula or a Wiki beside the project is read only.
+Environment files are masked, never searched and never shown in a diff.
+
+Audio, video and PDF go through [ikore-media](../crates/ikore-media/src/lib.rs),
+which calls what Windows already has: the app ships no codec and no renderer, and
+a file Windows cannot open becomes a card that says why. Only one sound plays at a
+time, and frames are asked for only while a video is in view. Files of up to 64 MiB
+are read whole, so an agent or Git can write a file that is open here. A database is
+opened as one that cannot change, and its views and virtual tables, which run code
+of the file, are left out. Whatever comes from a file has a limit: rows, blocks,
+letters of a cell, and parts inside one another
+(`office::shallow`), since a parser that recurses would end the app. The screen
+looks again every 1.5 s while it is in view, and the rows under the pointer stay
+where they are (see below). No model is called from this screen.
+
+## Columns that hold still
+
+A panel shows work that goes on, and a line that comes in above what the
+developer looks at would push it away. [steady](../crates/ikore-ui/src/steady.rs)
+wraps a scrolled column: `mark` says where a section or a row is, and before the
+column is drawn it scrolls by as much as the content moved under the pointer, or
+under where the pointer was last. `page` says what the column shows, so another
+subject still begins at its top. A new panel or list that changes by itself uses
+it; a virtual list tells what changed with `splice`, never `reset`.
+
+## The front page of every project
+
+The app opens on the Home. The core reads it at once for every project that is
+not archived, in
+[home_reading](../crates/ikore-core/src/orchestration/home_reading.rs): the same
+history of runs as `Pulsations`, the files each run left different, the tokens
+of each day of the developer and the branch, which is read from the `HEAD` file
+so no Git process starts. A project that cannot be read keeps what it had on
+screen and never hides the others.
+
+The queue is not a copy: it is the one of "What waits for the developer", with
+the same answers and commands as the card, so an answer counts once wherever it
+is given. Over the Home, the counter of the header leads to that queue instead
+of opening the card.
+
+Everything else is worked out by the interface
+([story](../crates/ikore-ui/src/home_v4/story.rs)) from the times the host
+recorded: what happened since the developer left, the numbers of the week, the
+next run that should stop for them. No model writes any of it. The app keeps one
+small preference with when the Home was last seen, what was opened since and
+what was answered today. An absence of 30 minutes or more begins a new "since
+you left".
+
+Going somewhere is a trip ([trip](../crates/ikore-ui/src/home_v4/trip.rs)): what
+was clicked grows into the screen, and `Esc` folds the screen into it again. If
+the thing is of another project, that project opens on the way; if it does not
+open, the trip is given up and the Home stays.
+
+## The deliveries and the journey of a feature
+
+The Forge opens on the board of the waves. The core reads the project in
+[create_feature_reading](../crates/ikore-core/src/pipeline_files/create_feature_reading.rs):
+the features and tasks, the runs that worked on them, what was delivered and
+every open creation with its conversation, its cards, what each agent did and
+what may be chosen for each break. The interface works out the cards
+([desk](../crates/ikore-ui/src/forge_v4/desk.rs)) and where a creation stands
+([steps](../crates/ikore-ui/src/forge_v4/steps.rs)); it never decides that
+something may happen. Each act is a command of the core, which judges it again
+([acts](../crates/ikore-ui/src/forge_v4/acts.rs)), and one runs at a time. The
+screen goes on from an act only if the developer is still where it began.
+
+[board](../crates/ikore-core/src/feature_forge/board.rs) holds what the
+developer does by hand. A full Now lets a feature in and only holds the start of
+its work (ADR-016): what already runs has its place, then the order of the board
+counts. The proof of a criterion is worked out there too: it is proven once
+every task that delivers it is done with evidence, or once a task asked only for
+its evidence is. A delivery is closed when every criterion is proven, or with a
+reason and the criteria that were missing, counted by the core.
+
+A creation goes through six steps with four agents. The answers to the cards of
+a plan are notes: with something to change, Compass writes another version and
+the old one can still be read, or used again. Breaking an architecture rule on
+purpose has a page of its own: the reach the app counts, a plan that does not
+break it, the comparison and the decision. "Break now" skips the two agents and
+is always a temporary exception with a date. Nothing reaches Sky before Ready.
+
+Features begun before this journey still open on the pages of the first Forge.
+
+## The Companion across projects
+
+The Companion tab lists the conversations of every project and reads them all,
+except the ones the developer leaves out in Settings.
+[companion_reach](../crates/ikore-core/src/companion_reach/mod.rs) holds what a
+conversation is about (a run, an agent, a checkpoint, a question or an alert),
+where each reply was read from and which replies are unread (`V115`).
+
+A question is scoped without a model, in five layers
+([scope](../crates/ikore-core/src/companion_reach/scope.rs)): what is attached,
+the names it mentions, the open project, a summary of every project, and, when a
+name fits two projects, a question back. The turn gets that scope as a sanitized
+host notice.
+
+Six tools read runs, their steps, terminal output, changed files, agent setup and
+the app's queues and quota. None of them writes. An excluded project is refused,
+and a step nobody recorded is answered as not recorded. Every answer keeps links
+to what it read. Actions stay with the developer: a shortcut card runs the same
+command as the quick card, with the same confirmation.
+
+The Companion has its own model and a reserve, used while the model's account is
+over its quota limit; the stored choice of the conversation does not change.
+
 Start with the [design summaries](adr/README.md), [test guide](testing.md) and
 [dated validation reports](../quality/README.md). The reports distinguish
 implemented behavior, executed checks and remaining work.
+
+## The Notes notebook
+
+`Notes` keeps the developer's loose ideas. The core
+([companion_notes](../crates/ikore-core/src/companion_notes/mod.rs)) stores a capture,
+with secrets redacted, before the Notes Scribe is asked anything; the Scribe has no tools and
+changes only the note it was given. What the screen adds lives beside the notes, in
+`companion_note_marks` (new, pinned, archived) and `companion_note_versions` (the version an
+adjustment replaced, for Undo), so no existing table changed. Marks do not move a note's
+revision, and each command publishes `AppEvent::Notes`.
+
+The screen ([notes_v4](../crates/ikore-ui/src/notes_v4/mod.rs)) reads the newest notes of every
+project; the wall is a virtual list of rows of cards, as many columns as the width takes. Commands
+asked while another is on its way wait in a queue. "Start a feature" opens the note's project and
+the Forge's creation journey with the note's text unsent: the Scribe never creates features.

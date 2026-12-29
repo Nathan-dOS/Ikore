@@ -66,8 +66,8 @@ fn canvas_tool_buttons_show_glyph_and_key_and_select_each_tool(cx: &mut TestAppC
         ("canvas-tool-8", "canvas-tool-8:icon", "canvas-tool-8:key"),
     ]) {
         let bounds = visual.debug_bounds(button).unwrap();
-        assert_eq!(bounds.size.width, px(56.));
-        assert!(visual.debug_bounds(icon).unwrap().size.width >= px(18.));
+        assert_eq!(bounds.size.width, px(46.));
+        assert!(visual.debug_bounds(icon).unwrap().size.width >= px(15.));
         assert!(visual.debug_bounds(key).unwrap().size.width > px(0.));
         visual.simulate_click(bounds.center(), Modifiers::default());
         visual.run_until_parked();

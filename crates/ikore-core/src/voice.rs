@@ -190,6 +190,11 @@ impl VoiceService {
         self.events.publish(AppEvent::Voice(VoiceEvent));
     }
 
+    /// The microphone is open: whatever the app played would end up in the note.
+    pub(crate) fn is_listening_to_the_developer(&self) -> bool {
+        matches!(self.state().dictation, Dictation::Recording)
+    }
+
     pub fn status(&self) -> VoiceStatus {
         let settings = self.settings().unwrap_or_default();
         let runtime = self.runtime.with_backend(settings.backend);

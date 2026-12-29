@@ -86,6 +86,12 @@ mod cleanup;
 mod composition_cargo_validation;
 #[path = "orchestration/composition/host_coordinator.rs"]
 mod composition_coordinator;
+#[path = "orchestration/composition/human_edit_approve.rs"]
+mod composition_human_edit_approve;
+pub use composition_human_edit_approve::{
+    EditAndApproveStagedCandidateRequest, EditAndApproveStagedCandidateResponse, EditableCandidate,
+    StagedCandidateFile, StagedFileEdit,
+};
 #[path = "orchestration/composition/host_persistence.rs"]
 mod composition_persistence;
 #[path = "orchestration/composition/host_recovery_context.rs"]
@@ -126,7 +132,37 @@ mod scope_persistence;
 pub use scope_persistence::ScopeRequestView;
 #[path = "orchestration/project_sessions.rs"]
 mod project_sessions;
-pub use project_sessions::{ProjectSessions, SessionEntry, SessionKind, SessionState};
+pub use project_sessions::{
+    PipelineRunSummary, ProjectSessions, SessionAgent, SessionEntry, SessionKind, SessionRun,
+    SessionState, SessionStatus,
+};
+#[path = "orchestration/pulse_history.rs"]
+mod pulse_history;
+pub use pulse_history::{
+    AgentHistory, AgentTurn, AgentWait, IMPLEMENTATION_PIPELINE, PulseHistory, RunHistory,
+    RunLinkKind, RunOrigin, TurnEnd, WaitFor,
+};
+#[path = "orchestration/needs_you.rs"]
+mod needs_you;
+pub use needs_you::{
+    ChangedFile, FeatureAsk, Held, LoopFailure, Need, NeedsYou, NeedsYouItem, QuotaWait,
+    ReviewSize, WaitingRun,
+};
+#[path = "orchestration/home_reading.rs"]
+mod home_reading;
+pub use home_reading::{DayUsage, HomeProject, HomeQuery, HomeReading, RunFiles};
+#[path = "orchestration/logs_reading.rs"]
+mod logs_reading;
+pub use logs_reading::{
+    LogEvent, LogFrame, LogRun, LogRunDetail, LogRunStatus, LogStep, LogTokens, LogWait, LogsQuery,
+    LogsReading,
+};
+#[path = "orchestration/sky_reading.rs"]
+mod sky_reading;
+pub use sky_reading::{SkyMark, SkyReader};
+#[path = "orchestration/activity_events.rs"]
+mod activity_events;
+pub use activity_events::{ActivityEvent, ActivityKind, EventCursor};
 #[path = "orchestration/serial.rs"]
 mod serial;
 // Reticle P1 with PI-Desktop PD6: what each publication replaced.
@@ -168,8 +204,10 @@ pub(crate) mod architecture_rules;
 #[path = "pipeline_files/create_feature.rs"]
 pub(crate) mod forge_creation;
 pub use forge_creation::{
-    ArchitectureOffer, CardDecision, CreationSeed, CreationStep, CreationView, FrozenContext,
-    KnownTask, MigrationSuggestion, PrinciplesFile, ReadyAction, StoryBatchSuggestion,
+    ArchitectureOffer, CardDecision, CreationAgent, CreationCard, CreationPause, CreationQuestion,
+    CreationReading, CreationSeed, CreationSkySearch, CreationStep, CreationTurn, CreationView,
+    Delivery, ForgeReading, FrozenContext, KnownTask, MigrationSuggestion, PlanChoice,
+    PrinciplesFile, ReachArrow, ReadyAction, RuptureAnswer, RuptureChoices, StoryBatchSuggestion,
 };
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
@@ -197,11 +235,15 @@ pub(crate) mod project_portrait;
 pub(crate) mod sky_chart;
 #[path = "pipeline_files/star_repair.rs"]
 pub(crate) mod star_repair;
+pub use architecture_rules::{ArchitectureCardView, CardAnswer, CardKind};
 pub use pipeline_checkpoints::{
     CheckpointDecision, CheckpointKind, CheckpointNoteView, CheckpointOutcome, CheckpointQuestion,
     PipelineCheckpointView, PipelineNotification, QuestionChoice,
 };
-pub use pipeline_defaults::{DefaultEventOutcome, DefaultPipelineEvent, DefaultPipelineView};
+pub use pipeline_defaults::{
+    CreationModels, DefaultAgentChoice, DefaultEventOutcome, DefaultPipelineEvent,
+    DefaultPipelineView,
+};
 pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
 pub use pipeline_generics::{
     AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,
@@ -2083,6 +2125,26 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// Reads a namespaced desktop UI preference (`ui.*`) from `runtime_settings`.
+    pub fn get_ui_preference(&self, key: &str) -> Result<Option<String>, PersistenceServiceError> {
+        if !key.starts_with("ui.") {
+            return Err(PersistenceServiceError::Validation(format!(
+                "UI preference key must start with `ui.`: {key}"
+            )));
+        }
+        Self::read_runtime_setting(&*self.connection()?, key)
+    }
+
+    /// Writes a namespaced desktop UI preference (`ui.*`) into `runtime_settings`.
+    pub fn set_ui_preference(&self, key: &str, value: &str) -> Result<(), PersistenceServiceError> {
+        if !key.starts_with("ui.") {
+            return Err(PersistenceServiceError::Validation(format!(
+                "UI preference key must start with `ui.`: {key}"
+            )));
+        }
+        Self::upsert_runtime_setting(&*self.connection()?, key, value)
+    }
+
     fn load_runtime_config(&self) -> Result<AgentRuntimeConfig, PersistenceServiceError> {
         Self::runtime_config_from(&*self.connection()?)
     }
@@ -2599,6 +2661,7 @@ impl PersistenceService {
                 | "notes"
                 | "canvas"
                 | "agents"
+                | "learning"
                 | "settings"
                 | "logs"
                 | "forge"
@@ -2606,7 +2669,7 @@ impl PersistenceService {
                 | "feature-forge"
         ) {
             return Err(PersistenceServiceError::Validation(
-                "activeView must be `home`, `workspace`, `pulsations`, `vault`, `chat`, `notes`, `canvas`, `agents`, `settings`, `logs` or `forge`."
+                "activeView must be `home`, `workspace`, `pulsations`, `vault`, `chat`, `notes`, `canvas`, `agents`, `learning`, `settings`, `logs` or `forge`."
                     .to_string(),
             ));
         }
@@ -3499,7 +3562,7 @@ impl PersistenceService {
         let work_panel_tab = match request.work_panel_tab.as_deref().map(str::trim) {
             Some(tab) if !WORK_PANEL_TABS.contains(&tab) => {
                 return Err(PersistenceServiceError::Validation(
-                    "workPanelTab must be `general`, `files`, `search` or `run`.".to_string(),
+                    "workPanelTab must be `execution`, `history`, `files` or `search`.".to_string(),
                 ));
             }
             tab => tab.map(str::to_owned),
@@ -4445,7 +4508,14 @@ impl PersistenceService {
                 } else if class == crate::orchestration::FailureClass::VerificationRejected {
                     Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {
-                    Self::resume_failed_stage(transaction, &current, stage, &producer_job_id, &now)?
+                    Self::resume_failed_stage(
+                        transaction,
+                        &current,
+                        stage,
+                        &producer_job_id,
+                        "Stage retry requested by the user.",
+                        &now,
+                    )?
                 }
             }
             StageFailureDecision::ContinueAnyway => Self::apply_verification_continue_anyway_in_tx(
@@ -4650,6 +4720,7 @@ impl PersistenceService {
         current: &Pulsation,
         stage: PulsationStage,
         producer_job_id: &str,
+        reason: &str,
         now: &str,
     ) -> Result<Pulsation, PersistenceServiceError> {
         // Transition first: the claim requires j.state_version=p.state_version,
@@ -4660,7 +4731,7 @@ impl PersistenceService {
             PulsationStatus::Planning,
             stage,
             "stage_failure_retry",
-            Some("Stage retry requested by the user."),
+            Some(reason),
         )?;
         // `attempts` is intentionally NOT reset: the automatic budget stays
         // spent, so one click buys exactly one agent call and a fresh failure
@@ -5390,7 +5461,7 @@ impl PersistenceService {
         tx.execute("UPDATE stage_failure_requests SET decision='abort',resolved_at=?2,updated_at=?2 WHERE pulsation_id=?1 AND decision IS NULL",params![pulse,now])?;
         tx.execute("UPDATE cli_fallback_requests SET decision='cancel',resolved_at=?2,updated_at=?2 WHERE pulsation_id=?1 AND decision IS NULL",params![pulse,now])?;
         tx.execute(
-            "UPDATE quota_wait_states SET status='cancelled',updated_at=?2 WHERE execution_id=?1 AND status IN ('waiting','needs_human')",
+            "UPDATE quota_wait_states SET status='cancelled',updated_at=?2 WHERE execution_id=?1 AND status IN ('waiting','needs_human','poisoned')",
             params![pulse, now],
         )?;
         tx.execute(
@@ -7395,7 +7466,9 @@ fn brownfield_consent_key(project_id: &str) -> String {
 /// The ids of the UI's work panel tabs the session keeps (PI-Desktop analysis,
 /// PD7; Run from ADR-042, item 6). Diff is never kept: what it compares lives
 /// in the UI's memory.
-const WORK_PANEL_TABS: [&str; 4] = ["general", "files", "search", "run"];
+/// `general` and `run` are the names of before the unified panel (`N181`): sessions still hold
+/// them, and the UI reads both as Execution.
+const WORK_PANEL_TABS: [&str; 6] = ["execution", "history", "files", "search", "general", "run"];
 
 fn work_panel_tab_key(project_id: &str) -> String {
     format!("ui.work_panel_tab.{project_id}")

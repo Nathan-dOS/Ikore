@@ -166,10 +166,17 @@ pub(crate) struct DraftInputs {
 impl DraftInputs {
     fn new(cx: &mut Context<AppModel>) -> Self {
         Self {
-            title: cx.new(|cx| NativeTextInput::new("Task title", cx)),
-            description: cx
-                .new(|cx| NativeTextInput::new("Current behavior and expected outcome", cx)),
-            criteria: cx.new(|cx| NativeTextInput::new("Acceptance criteria separated by ;", cx)),
+            title: cx.new(|cx| NativeTextInput::new("What has to be done", cx).compact()),
+            description: cx.new(|cx| {
+                NativeTextInput::new("How it is now, and how it should be", cx)
+                    .multiline()
+                    .enter_inserts_newline()
+                    .compact()
+                    .max_rows(6)
+            }),
+            criteria: cx.new(|cx| {
+                NativeTextInput::new("How to know that it is done, separated by ;", cx).compact()
+            }),
             kind: TaskKind::Bug,
             dependencies: Vec::new(),
         }
@@ -891,6 +898,14 @@ enum Operation {
 }
 impl AppModel {
     pub(crate) fn refresh_forge(&mut self, cx: &mut Context<Self>) {
+        if self.active_view() == AppView::Forge {
+            self.refresh_forge_v4(cx);
+        }
+        self.refresh_forge_facts(cx);
+    }
+
+    /// Only what the rest of the app reads of the Forge: the next steps, the badges, the Companion.
+    pub(crate) fn refresh_forge_facts(&mut self, cx: &mut Context<Self>) {
         self.run_forge(Operation::Refresh, cx);
     }
     /// Loads the stored triage verdict into the on-screen controls.
@@ -1037,7 +1052,14 @@ impl AppModel {
             }
             ForgeAction::OpenBacklog => {
                 self.forge.section = ForgeSection::Backlog;
+                self.show_forge_look(crate::forge_v4::Look::Tasks, cx);
+                return;
+            }
+            // A feature begins in the journey, with the first words (`N232`).
+            ForgeAction::New(true) => {
+                self.forge.new_open = false;
                 self.select_view(AppView::Forge, cx);
+                self.begin_feature(None, None, cx);
                 return;
             }
             ForgeAction::New(feature) => {
@@ -1822,8 +1844,12 @@ impl AppModel {
                                 for prerequisite in prerequisites {
                                     forge.set_dependency(&project, &id, &prerequisite, None)?;
                                 }
-                                notice =
-                                    Some(format!("Removed {removed} agent-proposed relation(s)."));
+                                let relations = crate::widgets::plural(
+                                    removed,
+                                    "agent-proposed relation",
+                                    "agent-proposed relations",
+                                );
+                                notice = Some(format!("Removed {relations}."));
                             }
                         }
                         Ok(())
@@ -2192,6 +2218,7 @@ mod tests {
             m.workspace
                 .update(cx, |w, _| w.project_id = Some(project.clone().into()));
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             m.core = Some(core.clone());
             m.forge.project_id = Some(project.clone());
             m.forge.selected_feature = Some(feature.id.clone());
@@ -2288,6 +2315,7 @@ mod tests {
             m.workspace
                 .update(cx, |w, _| w.project_id = Some(project.clone().into()));
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             m.core = Some(core.clone());
             m.chat_draft_input
                 .update(cx, |i, cx| i.set_value("Companion draft", cx));
@@ -2557,6 +2585,7 @@ mod tests {
                     workspace.project_id = Some("project".into())
                 });
                 model.select_view(AppView::Forge, cx);
+                model.open_first_forge(cx);
                 model.forge.section = ForgeSection::Backlog;
                 model.forge.clear_batch_composer(cx);
                 let mut task = test_task("automatic-path", "ready", None);
@@ -2645,6 +2674,7 @@ mod tests {
                 workspace.project_id = Some(project.clone().into())
             });
             model.select_view(AppView::Forge, cx);
+            model.open_first_forge(cx);
             model.core = Some(core.clone());
             model.forge.project_id = Some(project.clone());
             model.forge.selected_feature = Some(feature.id.clone());
@@ -2693,6 +2723,7 @@ mod tests {
                 .update(cx, |w, _| w.project_id = Some("test-project".into()));
             m.forge.project_id = Some("test-project".into());
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             m.forge.section = ForgeSection::Backlog;
             m.forge.snapshot.composition_enabled = false;
             cx.notify();
@@ -2730,6 +2761,7 @@ mod tests {
                 .update(cx, |w, _| w.project_id = Some("test-project".into()));
             m.forge.project_id = Some("test-project".into());
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             m.forge.section = ForgeSection::Backlog;
             m.forge.snapshot.tasks = vec![test_task("task-done-1", "done", None)];
             m.forge.selected_tasks.insert("task-done-1".into());
@@ -2767,6 +2799,7 @@ mod tests {
                 .update(cx, |w, _| w.project_id = Some("test-project".into()));
             m.forge.project_id = Some("test-project".into());
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             m.forge.section = ForgeSection::Backlog;
             m.forge.snapshot.tasks = vec![test_task("task-done-2", "done", None)];
             cx.notify();

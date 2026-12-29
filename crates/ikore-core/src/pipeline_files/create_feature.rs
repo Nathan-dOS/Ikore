@@ -42,14 +42,25 @@ use crate::pipeline_files::registry::{DefinitionStorage, RunnableDefinition};
 
 #[path = "create_feature_architecture.rs"]
 mod architecture;
+#[path = "create_feature_choices.rs"]
+mod choices;
 #[path = "create_feature_fit.rs"]
 mod fit;
+#[path = "create_feature_reading.rs"]
+mod reading;
 #[path = "create_feature_rupture.rs"]
 pub(crate) mod rupture;
 #[path = "create_feature_sky.rs"]
 pub(crate) mod sky;
 #[path = "create_feature_stories.rs"]
 mod stories;
+pub use choices::PlanChoice;
+use choices::creation_time_in;
+pub use reading::{
+    CreationAgent, CreationCard, CreationPause, CreationQuestion, CreationReading,
+    CreationSkySearch, CreationTurn, Delivery, ForgeReading, ReachArrow, RuptureAnswer,
+    RuptureChoices,
+};
 pub use sky::{ArchitectureOffer, MigrationSuggestion};
 pub use stories::StoryBatchSuggestion;
 
@@ -283,6 +294,14 @@ fn wave_of(value: &str) -> Option<Wave> {
         _ => None,
     }
 }
+
+/// What a review against the architecture of today reads outside the transaction: the plan version
+/// it is about, the workspace and its generation.
+type FreshBase = (
+    u32,
+    std::path::PathBuf,
+    Option<ikore_sky::index::GenerationRows>,
+);
 
 /// Outcome of the host's check on one delivery of "Create feature".
 enum SettleOutcome {
@@ -2797,13 +2816,29 @@ impl PersistenceService {
         } else {
             None
         };
-        if note.is_empty() {
-            return Err(Error::Validation("Say what to change.".into()));
-        }
         let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(creation) = creation_row(&tx, "id", creation_id)? else {
+        self.change_creation_in(&tx, creation_id, step, note, fresh, &now)?;
+        tx.commit()?;
+        self.runtime_control.wakeup.notify_waiters();
+        Ok(())
+    }
+
+    /// The change itself, inside a transaction a caller may go on with.
+    fn change_creation_in(
+        &self,
+        tx: &Connection,
+        creation_id: &str,
+        step: CreationStep,
+        note: &str,
+        fresh: Option<FreshBase>,
+        now: &str,
+    ) -> Result<(), Error> {
+        if note.is_empty() {
+            return Err(Error::Validation("Say what to change.".into()));
+        }
+        let Some(creation) = creation_row(tx, "id", creation_id)? else {
             return Err(Error::NotFound("No such creation.".into()));
         };
         if matches!(
@@ -2819,14 +2854,14 @@ impl PersistenceService {
                 "Start at Plan to preserve the approved brief.".into(),
             ));
         }
-        if rupture::active(&tx, &creation.id)? {
+        if rupture::active(tx, &creation.id)? {
             return Err(Error::Validation(
                 "Finish the pending architecture comparison first.".into(),
             ));
         }
         // Once Pronto Phase 1 has committed the approved feature revision, no further step edits
         // are allowed: finish/reconcile the committed publication instead (`C2`, `N249`).
-        if pronto_phase1_committed(&tx, &creation)? {
+        if pronto_phase1_committed(tx, &creation)? {
             return Err(Error::Validation(
                 "This feature's approval has already committed; resolve publication and finish it."
                     .into(),
@@ -2853,7 +2888,7 @@ impl PersistenceService {
                     "The dependencies are not open yet.".into(),
                 ));
             }
-            let after = latest_version(&tx, &creation.id, "assessment")?;
+            let after = latest_version(tx, &creation.id, "assessment")?;
             tx.execute(
                 "INSERT INTO forge_creation_changes(creation_id, step, after_version, note, created_at)
                  VALUES(?1, ?2, ?3, ?4, ?5)",
@@ -2864,10 +2899,9 @@ impl PersistenceService {
                   WHERE id=?1",
                 params![creation.id, step.as_db(), now],
             )?;
-            tx.commit()?;
             return Ok(());
         }
-        let nodes = super::pipeline_engine::latest_nodes(&tx, &creation.execution_id)?;
+        let nodes = super::pipeline_engine::latest_nodes(tx, &creation.execution_id)?;
         // H3: in-flight creations started under V110 have a pinned 3-agent definition without
         // `prumo`; only include `PRUMO` when it exists in `pipeline_node_runs`.
         let mut agents: Vec<&str> = match step {
@@ -2916,7 +2950,7 @@ impl PersistenceService {
         }
         if let Some((expected, root, rows)) = fresh {
             if expected == 0
-                || latest_version(&tx, &creation.id, "plan")? != expected
+                || latest_version(tx, &creation.id, "plan")? != expected
                 || checkout_branch(&root) != creation.frozen.branch
             {
                 return Err(Error::Validation(
@@ -2933,7 +2967,7 @@ impl PersistenceService {
                 [&creation.id],
             )?;
             architecture::prepare(
-                &tx,
+                tx,
                 &creation.id,
                 &creation.project_id,
                 &root,
@@ -2944,7 +2978,7 @@ impl PersistenceService {
             tx.execute("UPDATE forge_architecture_cards SET state='answered' WHERE project_id=?1 AND feature_id=?2 AND kind='review_plan'",params![creation.project_id,creation.feature_id])?;
         }
         let (_, kind) = step_of_agent(agents[0]).unwrap_or((step, "brief"));
-        let after = latest_version(&tx, &creation.id, kind)?;
+        let after = latest_version(tx, &creation.id, kind)?;
         if after == 0 {
             return Err(Error::Validation("This step has not delivered yet.".into()));
         }
@@ -2964,9 +2998,9 @@ impl PersistenceService {
         // The step waiting for the developer gives way, stale `'adjusting'` guidance on redone
         // agents is retired, loop budgets are reset (`H6`), and waiting runs are cancelled.
         crate::persistence_service::pipeline_checkpoints::stop_checkpoints_in(
-            &tx,
+            tx,
             &creation.execution_id,
-            &now,
+            now,
         )?;
         for agent in &agents {
             tx.execute(
@@ -3017,10 +3051,7 @@ impl PersistenceService {
               WHERE id=?1",
             params![creation.id, now],
         )?;
-        set_step(&tx, &creation.id, step, &now)?;
-        tx.commit()?;
-        self.runtime_control.wakeup.notify_waiters();
-        Ok(())
+        set_step(tx, &creation.id, step, now)
     }
 
     /// "A little more": the budget grows and the creation goes on (`N255`).
@@ -3993,6 +4024,15 @@ impl PersistenceService {
                             "Implement now needs the feature in Now.".into(),
                         ));
                     }
+                    if let Some((total, limit)) = crate::feature_forge::board::full_for(
+                        &tx,
+                        &creation.project_id,
+                        &creation.feature_id,
+                    )? {
+                        return Err(Error::Validation(
+                            crate::feature_forge::board::limit_message(total + 1, limit),
+                        ));
+                    }
                     let mut prereqs: BTreeSet<String> = tx
                         .prepare(
                             "SELECT prerequisite_id FROM forge_feature_dependencies WHERE feature_id=?1",
@@ -4172,13 +4212,9 @@ impl PersistenceService {
                     "UPDATE forge_creations SET ready_action=?2, updated_at=?3 WHERE id=?1",
                     params![creation.id, ready_action_db, now],
                 )?;
-                crate::feature_forge::service::apply_wave_move(
-                    &tx,
-                    &creation.project_id,
-                    &approved,
-                    wave,
-                    i64::MAX / 2,
-                )?
+                // The developer chose the wave knowing what is in it: a full Now lets it in and
+                // only holds its start (ADR-016).
+                crate::feature_forge::board::enter_in(&tx, &creation.project_id, &approved, wave)?
             };
             tx.commit()?;
             (creation, placed)
@@ -4454,17 +4490,7 @@ pub(crate) fn check_creation_budget_in(
         return Ok(false);
     }
     // The agents' own time counts, never the developer's wait at a checkpoint (`N255`).
-    let (budget_ms, spent_ms): (i64, i64) = tx.query_row(
-        "SELECT c.budget_ms,
-                COALESCE((SELECT CAST(ROUND(SUM((julianday(r.finished_at) - julianday(r.started_at))
-                               * 86400000.0)) AS INTEGER)
-                            FROM pipeline_node_runs r
-                           WHERE r.execution_id=c.execution_id
-                             AND r.started_at IS NOT NULL AND r.finished_at IS NOT NULL), 0)
-           FROM forge_creations c WHERE c.id=?1",
-        [&creation.id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (budget_ms, spent_ms) = creation_time_in(tx, &creation.id)?;
     if spent_tokens(tx, execution_id)? < creation.budget_tokens && spent_ms < budget_ms {
         return Ok(false);
     }

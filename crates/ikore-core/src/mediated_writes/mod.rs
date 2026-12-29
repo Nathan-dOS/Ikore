@@ -12,7 +12,7 @@ use crate::{
     },
     persistence_service::{PersistenceService, PersistenceServiceError as Error},
 };
-pub use history::{FileDiff, Preview, Record, Rollback};
+pub use history::{ExecutionFile, FileDiff, Preview, Record, Rollback};
 use ikore_contracts::identity::{AgentLabel, AgentRunRef};
 pub use liveness::Liveness;
 pub(crate) use ownership::owners;

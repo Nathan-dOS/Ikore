@@ -197,6 +197,33 @@ impl NowRunning {
                 let status = PipelineStatus::derive(active, snapshot);
                 let feature = active.feature_name.trim();
                 let settled = format!("{} · {}", step_label(status.stage), status.state);
+                // Between two jobs the run still goes on: it is not idle.
+                let goes_on = matches!(
+                    active.status,
+                    ikore_core::persistence_service::PulsationStatus::Running
+                        | ikore_core::persistence_service::PulsationStatus::Planning
+                );
+                // Neither is a run that stopped to ask.
+                if active.status == ikore_core::persistence_service::PulsationStatus::Checkpoint
+                    && !feature.is_empty()
+                {
+                    return Self {
+                        dot: status.tone.color(),
+                        tone: status.tone,
+                        text: format!("{feature} · {} waits for you", step_label(status.stage)),
+                        busy: false,
+                        also: None,
+                    };
+                }
+                if goes_on && !feature.is_empty() {
+                    return Self {
+                        dot: status.tone.color(),
+                        tone: status.tone,
+                        text: format!("{feature} · {settled}"),
+                        busy: false,
+                        also: None,
+                    };
+                }
                 Self {
                     dot: status.tone.color(),
                     tone: status.tone,

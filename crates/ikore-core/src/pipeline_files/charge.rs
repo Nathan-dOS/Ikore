@@ -504,6 +504,18 @@ impl PersistenceService {
         self.start_project_charge(project_id, "load_the_rest", accept_branch)
     }
 
+    /// What a charge would read and leave out, before any (`N262`): nothing is started and no
+    /// token is spent. `None` while Sky has no index of the branch, or without the consent.
+    pub fn count_project_charge(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ChargeEstimateV1>, Error> {
+        if !consented_in(&*self.connection()?, project_id)? {
+            return Ok(None);
+        }
+        Ok(self.count_charge(project_id)?.map(|(estimate, _)| estimate))
+    }
+
     /// The warning of `N264` when the checkout is not on the main branch.
     fn branch_warning(&self, project_id: &str) -> Result<Option<ChargeStartOutcome>, Error> {
         let root = self.project_workspace_path(project_id)?;

@@ -295,6 +295,112 @@ impl AppModel {
         if id.starts_with("usage-") {
             return self.usage_choices(id, cx);
         }
+        if id == "companion-project-filter" {
+            let current = self.companion.project_filter.as_deref();
+            return std::iter::once(Choice::new("", "All projects", current.is_none()))
+                .chain(self.companion.projects.iter().map(|project| {
+                    Choice::new(
+                        &project.id,
+                        &project.name,
+                        current == Some(project.id.as_str()),
+                    )
+                }))
+                .collect();
+        }
+        if id == "notes-filter" {
+            let current = self.notes.filter.as_deref();
+            let count = |project: &str| {
+                let of: Vec<_> = self
+                    .notes
+                    .snapshot
+                    .notes
+                    .iter()
+                    .filter(|note| note.project_id == project && !note.archived)
+                    .collect();
+                let new = of.iter().filter(|note| note.is_new).count();
+                let mut words = crate::notes_v4::count(of.len(), "note", "notes");
+                if new > 0 {
+                    words.push_str(&format!(" · {new} new"));
+                }
+                words
+            };
+            return std::iter::once(Choice::new("", "All projects", current.is_none()))
+                .chain(self.projects_sidebar.projects.iter().map(|entry| {
+                    let id = entry.project.id.as_str();
+                    Choice::new(
+                        id,
+                        format!("{} · {}", entry.project.name, count(id)),
+                        current == Some(id),
+                    )
+                }))
+                .collect();
+        }
+        if id == "notes-capture-project" {
+            let current = self.capture_project(cx);
+            return self
+                .projects_sidebar
+                .projects
+                .iter()
+                .map(|entry| {
+                    let id = entry.project.id.as_str();
+                    Choice::new(id, &entry.project.name, current.as_deref() == Some(id))
+                })
+                .collect();
+        }
+        if id == "home-filter" {
+            let current = self.home_v4.filter.as_deref();
+            return std::iter::once(Choice::new("", "All projects", current.is_none()))
+                .chain(self.home_v4.projects.iter().map(|project| {
+                    let waits = self
+                        .needs_you
+                        .waiting()
+                        .filter(|item| item.project_id == project.id)
+                        .count();
+                    let running = project.now()[0];
+                    let mut label = project.name.clone();
+                    if running > 0 {
+                        label.push_str(&format!(" · {running} running"));
+                    }
+                    if waits > 0 {
+                        label.push_str(&format!(
+                            " · {waits} {}",
+                            if waits == 1 { "waits" } else { "wait" }
+                        ));
+                    }
+                    Choice::new(&project.id, &label, current == Some(project.id.as_str()))
+                }))
+                .collect();
+        }
+        if id == "logs-branch" {
+            return self.log_branch_choices(cx);
+        }
+        if id == "pulsations-branch" {
+            let current = self.pulsations_v4.filter.branch.as_deref();
+            let own = self.active_branch_name(cx);
+            return std::iter::once(Choice::new("", "Every branch", current.is_none()))
+                .chain(
+                    self.pulsations_v4
+                        .pulses
+                        .branches()
+                        .iter()
+                        .map(|(branch, count)| {
+                            let mut label = match count {
+                                1 => format!("{branch} · 1 pulsation"),
+                                many => format!("{branch} · {many} pulsations"),
+                            };
+                            if own.as_ref() == Some(branch) {
+                                label.push_str(" · yours");
+                            }
+                            Choice::new(branch, &label, current == Some(branch.as_str()))
+                        }),
+                )
+                .collect();
+        }
+        if (id.starts_with("host-") || id.starts_with("companion-"))
+            && let Some(choices) = self.host_choices(id, cx)
+        {
+            return choices;
+        }
         if let Some(choices) = self.voice_choices(id) {
             return choices;
         }
@@ -798,6 +904,39 @@ impl AppModel {
             {
                 self.edit_conversation_target(key, edit, cx);
             }
+            return;
+        }
+        if id == "companion-project-filter" {
+            let project = (!value.is_empty()).then(|| value.to_owned());
+            self.set_companion_project(project, cx);
+            return;
+        }
+        if id == "home-filter" {
+            self.filter_home((!value.is_empty()).then(|| value.to_owned()), cx);
+            return;
+        }
+        if id == "notes-filter" {
+            let project = (!value.is_empty()).then(|| value.to_owned());
+            self.notes_action(crate::notes_v4::NotesAction::SetProject(project), cx);
+            return;
+        }
+        if id == "notes-capture-project" {
+            self.notes_action(
+                crate::notes_v4::NotesAction::CaptureInto(value.to_owned()),
+                cx,
+            );
+            return;
+        }
+        if id == "pulsations-branch" {
+            self.set_pulse_branch((!value.is_empty()).then(|| value.to_owned()), cx);
+            return;
+        }
+        if id == "logs-branch" {
+            self.set_log_branch((!value.is_empty()).then(|| value.to_owned()), cx);
+            return;
+        }
+        if id.starts_with("host-") || matches!(id, "companion-model" | "companion-reserve") {
+            self.apply_host_choice(id, value, cx);
             return;
         }
         if field.starts_with("chat-") {

@@ -226,7 +226,12 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     theme::warning(),
                 )))
                 .child(div().flex_1().min_w_0().child(format!(
-                    "Blocked by pending prerequisite(s): {}",
+                    "Blocked until {} done: {}",
+                    if pending_prereqs.len() == 1 {
+                        "this is"
+                    } else {
+                        "these are"
+                    },
                     pending_prereqs.join(", ")
                 ))),
         );
@@ -300,7 +305,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .child(t.draft.title.clone()),
                             )
                             .child(mono_pill(t.state.clone(), t_bg, t_fg))
@@ -395,7 +400,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                                     .items_center()
                                     .gap_1()
                                     .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::success())
                                     .child(widgets::icon(
                                         Icon::ShieldCheck,
@@ -406,7 +411,11 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                             )
                             .when(!evidence.artifact_positions.is_empty(), |row| {
                                 row.child(mono_pill(
-                                    format!("{} artifact(s)", evidence.artifact_positions.len()),
+                                    crate::widgets::plural(
+                                        evidence.artifact_positions.len(),
+                                        "artifact",
+                                        "artifacts",
+                                    ),
                                     theme::surface(),
                                     theme::success(),
                                 ))
@@ -421,7 +430,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     .when(!evidence.criterion_ids.is_empty(), |box_el| {
                         box_el.child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(theme::text_muted())
                                 .child(format!(
@@ -531,7 +540,7 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     )
                 } else if remaining > 0 {
                     pill(
-                        format!("{remaining} task(s) remaining"),
+                        format!("{} remaining", crate::widgets::plural(remaining, "task", "tasks")),
                         theme::warning_soft(),
                         theme::warning(),
                     )

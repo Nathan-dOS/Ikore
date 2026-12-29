@@ -60,7 +60,143 @@ use EntryScope::{ConnectionDetail, RouteDetail};
 use SettingsPage as P;
 
 pub(crate) static ENTRIES: &[SettingsEntry] = &[
+    entry(
+        "companion-model",
+        P::Companion,
+        "Who answers",
+        "Model",
+        "Which model the Companion answers with, apart from the agents of each project.",
+        "companion model guide",
+    ),
+    entry(
+        "companion-reserve",
+        P::Companion,
+        "Who answers",
+        "Reserve",
+        "Answers while the model's account is over its quota.",
+        "companion fallback reserve quota",
+    ),
+    entry(
+        "host-sleep",
+        P::Machine,
+        "Sleep",
+        "Keep the computer awake while executions run",
+        "Holds off idle sleep while something runs, then lets go. The power plan is never changed.",
+        "sleep awake energy power",
+    ),
+    entry(
+        "disk-warning",
+        P::Machine,
+        "Disk space",
+        "Warn below",
+        "Turns amber below this share or this size of free space.",
+        "disk free space warning yellow",
+    ),
+    entry(
+        "disk-block",
+        P::Machine,
+        "Disk space",
+        "Stop new writes below",
+        "Below it, new executions that write or compile do not start.",
+        "disk free space red block",
+    ),
+    entry(
+        "cache-budget",
+        P::Machine,
+        "Disk space",
+        "Caches the app creates",
+        "Above this size the app drops the least used of its own caches, never one in use.",
+        "cache budget disk size",
+    ),
+    entry(
+        "build-cleanup",
+        P::Machine,
+        "Build folders",
+        "Cleanup command",
+        "The folder it frees, the program and its arguments, for the open project.",
+        "cleanup build target folder command",
+    ),
+    entry(
+        "build-threshold",
+        P::Machine,
+        "Build folders",
+        "Offer the cleanup above",
+        "The app offers to clean the build folder past this size.",
+        "cleanup threshold target size",
+    ),
+    entry(
+        "cli-concurrency",
+        P::Runtime,
+        "Processes",
+        "Executions at once",
+        "The most CLI agents running at the same time across the app.",
+        "concurrency processes limit agents",
+    ),
+    entry(
+        "background-cpu",
+        P::Runtime,
+        "Processes",
+        "Processor share of background runs",
+        "What all background CLIs may use together.",
+        "cpu background share",
+    ),
+    entry(
+        "background-eco",
+        P::Runtime,
+        "Processes",
+        "Efficiency mode for background runs",
+        "Runs them with Windows EcoQoS.",
+        "eco efficiency background",
+    ),
+    entry(
+        "quota-limit",
+        P::Runtime,
+        "Quota",
+        "Start no background run above",
+        "Share of an account's quota from which background executions wait.",
+        "quota limit percent",
+    ),
+    entry(
+        "cli-accounts",
+        P::Runtime,
+        "Accounts",
+        "Add an account",
+        "An extra login in its own folder; you sign in yourself.",
+        "account login claude codex gemini",
+    ),
+    entry(
+        "external-mcp",
+        P::Permissions,
+        "External servers",
+        "Add an external server",
+        "A local MCP server agents may use; variables are named, never their values.",
+        "mcp external server",
+    ),
+    entry(
+        "agent-permissions",
+        P::Permissions,
+        "Agent permissions",
+        "Grant a permission",
+        "What one agent may also do in this project from its next execution.",
+        "permission grant agent folder command",
+    ),
     // General
+    entry(
+        "theme-mode",
+        P::General,
+        "Appearance",
+        "Theme",
+        "Switch between Dark and Light colour palettes across the desktop shell, title bar, and canvas.",
+        "dark light theme appearance color palette contrast",
+    ),
+    entry(
+        "appearance-profile",
+        P::General,
+        "Appearance",
+        "Appearance profile",
+        "The typefaces, colours, corners and shadows of the app, chosen as a whole.",
+        "profile font typeface look style contrast theme appearance industrial modern compact comfortable high contrast",
+    ),
     entry(
         "auto-open-review",
         P::General,
@@ -68,6 +204,14 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         "Open reviews automatically",
         "Jump to a pulsation's Review as soon as a checkpoint appears, unless you are writing to the Companion or an overlay is open.",
         "checkpoint hitl review auto open",
+    ),
+    entry(
+        "sounds",
+        P::General,
+        "Sounds",
+        "Sounds of the app",
+        "A short sound when something waits for you, when a run finishes and when a pipeline passes something to another. Nothing plays while you dictate a note.",
+        "sound volume mute silence audio notification checkpoint finished handoff",
     ),
     entry(
         "context-rail",
@@ -82,8 +226,8 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         P::General,
         "Agent console",
         "Show the agent console",
-        "A bottom panel that shows what the running agent is doing on every view except Agents.",
-        "dock terminal bottom panel ctrl-j",
+        "A bottom panel that shows what the running agent is doing.",
+        "dock terminal bottom panel ctrl-` backtick",
     ),
     entry(
         "agent-console-follow",
@@ -98,8 +242,8 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         P::General,
         "Accessibility",
         "Reduced motion",
-        "Follows the Windows animation effects setting; pulses and fades are skipped when Windows turns animations off.",
-        "animation motion accessibility fade",
+        "Follows the Windows animation effects setting or forces reduced motion inside Ikore so transitions fade directly and icon animations pause.",
+        "animation motion accessibility fade reduced",
     ),
     // Usage
     entry(
@@ -797,7 +941,8 @@ fn page_haystacks() -> &'static [String] {
 
 /// `None` when the query is blank (not searching); otherwise the matching pages in sidebar
 /// order, possibly empty.
-pub(crate) fn search(raw: &str) -> Option<Vec<SearchHit>> {
+/// When `profiles` is `false` (legacy v4 compatibility path), the profile picker entry is omitted.
+pub(crate) fn search(raw: &str, profiles: bool) -> Option<Vec<SearchHit>> {
     let query = normalize(raw);
     if query.is_empty() {
         return None;
@@ -813,6 +958,7 @@ pub(crate) fn search(raw: &str) -> Option<Vec<SearchHit>> {
                     .iter()
                     .zip(entries)
                     .filter(|(entry, haystack)| entry.page == *page && matches(&query, haystack))
+                    .filter(|(entry, _)| profiles || entry.id != "appearance-profile")
                     .map(|(entry, _)| entry)
                     .collect();
                 (!hits.is_empty() || matches(&query, page_haystack)).then_some(SearchHit {
@@ -829,7 +975,7 @@ mod tests {
     use super::*;
 
     fn pages(query: &str) -> Vec<SettingsPage> {
-        search(query)
+        search(query, true)
             .unwrap_or_default()
             .into_iter()
             .map(|hit| hit.page)
@@ -858,7 +1004,7 @@ mod tests {
         assert!(pages("hotkeys").contains(&SettingsPage::Shortcuts));
         assert!(pages("experimental").contains(&SettingsPage::Labs));
         assert!(pages("ollama").contains(&SettingsPage::Embeddings));
-        let hits = search("timeout").unwrap();
+        let hits = search("timeout", true).unwrap();
         let timeouts = hits
             .iter()
             .find(|hit| hit.page == SettingsPage::Timeouts)
@@ -869,7 +1015,7 @@ mod tests {
     #[test]
     fn turbo_and_quantization_queries_find_the_voice_model_setting() {
         for query in ["large-v3-turbo", "q5_0", "whisper.cpp"] {
-            let hits = search(query).unwrap();
+            let hits = search(query, true).unwrap();
             let voice = hits
                 .iter()
                 .find(|hit| hit.page == SettingsPage::Voice)
@@ -886,9 +1032,9 @@ mod tests {
 
     #[test]
     fn blank_queries_are_not_a_search_and_unknown_words_find_nothing() {
-        assert!(search("").is_none());
-        assert!(search("   ").is_none());
-        assert_eq!(search("zzzz").unwrap().len(), 0);
+        assert!(search("", true).is_none());
+        assert!(search("   ", true).is_none());
+        assert_eq!(search("zzzz", true).unwrap().len(), 0);
     }
 
     #[test]

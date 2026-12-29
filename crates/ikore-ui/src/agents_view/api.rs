@@ -2,13 +2,14 @@
 //! On the Agents canvas (feature 25, M1) they are the synthesis of an agent
 //! that runs by API, and the History drawer shows the activity viewer.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::llm::AgentRole;
 
 use crate::agents::{AgentDetailTab, AgentIdentifier, ApiActivityFilter};
-use crate::animated_icon::{AnimClip, AnimatedIcon, PlayMode};
+use crate::animated_icon::AnimatedIcon;
 use crate::app_model::AppModel;
 use crate::icons::Icon;
+use crate::live_icon::LiveIcon;
 use crate::theme;
 
 use super::config::grid_field;
@@ -59,10 +60,9 @@ pub(super) fn api_detail_panel(
                     .items_center()
                     .gap_3()
                     .child(
-                        AnimatedIcon::clip(
+                        AnimatedIcon::live(
                             format!("agent-api-header-icon:{}", role.as_str()),
-                            AnimClip::AgentsApi,
-                            PlayMode::HoverOneshot,
+                            LiveIcon::Chip,
                             px(16.0),
                             theme::agent_color(role),
                         )
@@ -74,7 +74,7 @@ pub(super) fn api_detail_panel(
                             .flex_1()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::text())
                                     .child(descriptor.name),
                             )
@@ -143,10 +143,9 @@ pub(super) fn api_detail_panel(
                                 .items_center()
                                 .gap_3()
                                 .child(
-                                    AnimatedIcon::clip(
+                                    AnimatedIcon::live(
                                         format!("agent-api-free-form-icon:{inner_slot_id}"),
-                                        AnimClip::AgentsApi,
-                                        PlayMode::HoverOneshot,
+                                        LiveIcon::Chip,
                                         px(16.0),
                                         theme::accent(),
                                     )
@@ -158,7 +157,7 @@ pub(super) fn api_detail_panel(
                                         .flex_1()
                                         .child(
                                             div()
-                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .font_weight(theme::strong())
                                                 .text_color(theme::text())
                                                 .child(inner_slot.label.clone()),
                                         )
@@ -303,10 +302,9 @@ pub(super) fn api_inline_editor(
                 .gap_2()
                 // Same marker as the CLI card: the agent colour beside the title, not the outline.
                 .child(
-                    AnimatedIcon::clip(
+                    AnimatedIcon::live(
                         format!("agent-api-config-icon:{}", role.as_str()),
-                        AnimClip::AgentsApi,
-                        PlayMode::HoverOneshot,
+                        LiveIcon::Chip,
                         px(15.0),
                         theme::agent_color(role),
                     )
@@ -315,7 +313,7 @@ pub(super) fn api_inline_editor(
                 .child(
                     div()
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!("API Configuration · {}", descriptor.name)),
                 )
                 .child(crate::select_menu::control(
@@ -526,10 +524,9 @@ pub(super) fn free_form_api_inline_editor(
                     .items_center()
                     .gap_2()
                     .child(
-                        AnimatedIcon::clip(
+                        AnimatedIcon::live(
                             format!("agent-api-free-form-config-icon:{slot_id}"),
-                            AnimClip::AgentsApi,
-                            PlayMode::HoverOneshot,
+                            LiveIcon::Chip,
                             px(15.0),
                             theme::accent(),
                         )
@@ -538,7 +535,7 @@ pub(super) fn free_form_api_inline_editor(
                     .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(theme::strong())
                             .child(format!("API Configuration · {}", free_form.slot.label)),
                     )
                     .child(chip(
@@ -746,7 +743,7 @@ pub(super) fn api_activity_viewer(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("ACTIVITY AND OUTPUT"))
+                        .child(div().font_weight(theme::strong()).child("ACTIVITY AND OUTPUT"))
                         .child(crate::widgets::info_tip(
                             format!("api-activity:{key}"),
                             "Displays visible events and output only; internal reasoning is not captured.",
@@ -886,7 +883,7 @@ pub(super) fn api_activity_viewer(
                                 div()
                                     .pb_1()
                                     .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(theme::strong())
                                     .text_color(theme::text_muted())
                                     .child("Persisted history"),
                             )

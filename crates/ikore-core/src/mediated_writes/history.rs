@@ -165,6 +165,17 @@ fn preview(db: &Connection, p: &str, e: &str) -> Result<Preview, Error> {
         files,
     })
 }
+/// One file an execution changed: the text before its first write, the text after its last one
+/// and who wrote each line of it last (`N122`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionFile {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// One author for each line of `after`; `None` when the record cannot tell.
+    pub authors: Option<Vec<Author>>,
+}
+
 fn revalidate(db: &Connection, old: &Preview) -> Result<(), Error> {
     let mut new = preview(db, &old.project, &old.execution)?;
     new.question = old.question.clone();
@@ -187,6 +198,29 @@ fn revalidate(db: &Connection, old: &Preview) -> Result<(), Error> {
 impl PersistenceService {
     pub fn write_history(&self, p: &str, e: &str) -> Result<Vec<Record>, Error> {
         records(&*self.connection()?, p, e)
+    }
+    /// What an execution changed, from its record of writes. A file that ended as it began is
+    /// left out.
+    pub fn execution_changes(&self, p: &str, e: &str) -> Result<Vec<ExecutionFile>, Error> {
+        let mut grouped = BTreeMap::<String, Vec<Record>>::new();
+        for row in records(&*self.connection()?, p, e)? {
+            grouped
+                .entry(ownership::key(&row.path))
+                .or_default()
+                .push(row);
+        }
+        Ok(grouped
+            .into_values()
+            .filter_map(|rows| {
+                let (first, last) = (rows.first()?, rows.last()?);
+                (first.before != last.after).then(|| ExecutionFile {
+                    path: last.path.replace('\\', "/"),
+                    before: first.before.clone(),
+                    after: last.after.clone(),
+                    authors: annotate(&rows),
+                })
+            })
+            .collect())
     }
     pub fn preview_undo(&self, p: &str, e: &str) -> Result<Preview, Error> {
         preview(&*self.connection()?, p, e)

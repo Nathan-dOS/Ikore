@@ -255,6 +255,30 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// The name of the extra account a project uses with `backend`, `None` for the primary one.
+    ///
+    /// Only reads: [`Self::resolve_project_cli_account`] also makes the account the active one, and
+    /// a screen that merely shows a number must not do that (F28 4F).
+    pub fn project_extra_account_name(
+        &self,
+        project_id: &str,
+        backend: CliBackend,
+    ) -> Result<Option<String>, Error> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT p.account_id, COALESCE(a.label, p.account_id)
+                 FROM project_cli_accounts p
+                 LEFT JOIN cli_accounts a ON a.id = p.account_id
+                 WHERE p.project_id=?1 AND p.backend=?2",
+                params![project_id, backend.as_str()],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .filter(|(id, _)| !id.trim().is_empty() && id != PRIMARY_ACCOUNT_ID)
+            .map(|(_, label)| label))
+    }
+
     /// Resolves the active account and config directory for `(project_id, backend)` (`I27`, `F28-Q18`).
     ///
     /// Also synchronizes the active route selection into `TerminalRepository::select_cli_account`

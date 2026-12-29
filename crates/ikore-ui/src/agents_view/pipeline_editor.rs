@@ -6,7 +6,7 @@
 //! Also the commands of a pipeline's synthesis: `Run`, `Cancel`, `Resume`,
 //! a gate's decision, `Archive`, `Restore` and `Delete`.
 
-use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, Entity, IntoElement, SharedString, div, prelude::*};
 use ikore_core::custom_pipelines::{
     AgentSkyGrantV1, AgentStep, CUSTOM_PIPELINE_SCHEMA_VERSION, CanonicalPipelineRole,
     CanonicalStep, CustomPipelineDefinitionV1, CustomPipelineView, DecidePipelineGateRequest,
@@ -254,7 +254,7 @@ fn choice(
 fn label(text: &'static str) -> AnyElement {
     div()
         .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(theme::strong())
         .text_color(theme::text_muted())
         .child(text)
         .into_any_element()
@@ -365,7 +365,7 @@ fn step_card(
                     div()
                         .flex_1()
                         .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(format!(
                             "{}. {}",
                             index + 1,
@@ -1021,12 +1021,7 @@ pub(super) fn pipeline_editor_panel(model: &AppModel, cx: &mut Context<AppModel>
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
+                .child(div().flex_1().font_weight(theme::strong()).child(title))
                 .child(icon_action(
                     "pipeline-editor-close".into(),
                     Icon::X,

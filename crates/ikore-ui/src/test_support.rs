@@ -22,6 +22,14 @@ impl GpuiTestHarness {
     pub(crate) fn data_dir(&self) -> &std::path::Path {
         self.core.data_dir()
     }
+
+    pub(crate) fn core(&self) -> std::sync::Arc<ikore_core::AppCore> {
+        self.core.core()
+    }
+
+    pub(crate) fn workspace_dir(&self) -> &std::path::Path {
+        self.core.workspace_dir()
+    }
 }
 
 /// A blocking finding of `revision` against one delivered decision.

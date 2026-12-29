@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::http::{CLAUDE_USAGE_URL, CODEX_USAGE_URL, EndpointError, QuotaHttp};
 use super::model::{QuotaWindow, UnavailableReason};
-use super::sources::{claude_window, epoch_seconds};
+use super::sources::{claude_window, epoch_seconds, reset_time};
 use super::{QuotaReading, SourceError, credentials};
 use crate::terminals::CliBackend;
 
@@ -83,7 +83,12 @@ struct ClaudeWindow {
 pub(crate) fn parse_claude(body: Value) -> Result<QuotaReading, UnavailableReason> {
     let usage: ClaudeUsage =
         serde_json::from_value(body).map_err(|_| UnavailableReason::UnexpectedResponse)?;
-    let mut windows = Vec::new();
+    let mut reading = QuotaReading {
+        plan: None,
+        windows: Vec::new(),
+        model_limits: Some(Vec::new()),
+        observed_at: None,
+    };
     for (name, window) in [
         ("five_hour", usage.five_hour),
         ("seven_day", usage.seven_day),
@@ -96,24 +101,13 @@ pub(crate) fn parse_claude(body: Value) -> Result<QuotaReading, UnavailableReaso
             continue;
         };
         let (scope, minutes) = claude_window(name).ok_or(UnavailableReason::UnexpectedResponse)?;
-        let resets_at = window
-            .resets_at
-            .map(|reset| {
-                DateTime::parse_from_rfc3339(&reset)
-                    .map(|reset| reset.to_utc())
-                    .map_err(|_| UnavailableReason::UnexpectedResponse)
-            })
-            .transpose()?;
-        windows.push(
+        let resets_at = reset_time(window.resets_at.as_deref())?;
+        reading.push(
             QuotaWindow::new(scope, utilization, Some(minutes), resets_at)
                 .map_err(|_| UnavailableReason::UnexpectedResponse)?,
         );
     }
-    Ok(QuotaReading {
-        plan: None,
-        windows,
-        observed_at: None,
-    })
+    Ok(reading)
 }
 
 /// The Codex usage reply (S1, 2026-10-21). Only `plan_type` and `rate_limit` are read; the
@@ -164,6 +158,7 @@ pub(crate) fn parse_codex(body: Value) -> Result<QuotaReading, UnavailableReason
     Ok(QuotaReading {
         plan: usage.plan_type,
         windows,
+        model_limits: None,
         observed_at: None,
     })
 }

@@ -60,6 +60,7 @@ jobs:
         run: |
           ./scripts/tests/ci-required-tests.ps1
           ./scripts/tests/test-tier-partition-tests.ps1
+          ./scripts/tests/latency-verdict-tests.ps1
       - name: Check Rust and GPUI structure
         run: ./scripts/check-gpui-structure.ps1
       - name: Check crate boundaries

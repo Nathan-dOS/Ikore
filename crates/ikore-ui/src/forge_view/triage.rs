@@ -55,9 +55,9 @@ fn ice_scale_card(
                 } else {
                     theme::text_muted()
                 })
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -393,7 +393,7 @@ pub(super) fn triage_main(model: &AppModel, f: &Feature, cx: &mut Context<AppMod
                         ))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(theme::text_muted())
                                 .child(format!(
@@ -492,12 +492,7 @@ pub(super) fn triage_main(model: &AppModel, f: &Feature, cx: &mut Context<AppMod
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(name),
-                        )
+                        .child(div().text_sm().font_weight(theme::strong()).child(name))
                         .child(mono_pill(tag, theme::surface(), theme::text_subtle())),
                 )
                 .child(text_area(model.forge.filters[i].clone())),
@@ -635,8 +630,12 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
             Icon::TriangleAlert,
             theme::danger(),
             format!(
-                "Architecture conformance: {} blocking conflict(s)",
-                finding.blocking
+                "Architecture conformance: {}",
+                crate::widgets::plural(
+                    finding.blocking as usize,
+                    "blocking conflict",
+                    "blocking conflicts"
+                )
             ),
         )
     } else if !finding.conflicts.is_empty() && finding.resolution != PreflightResolution::Dismissed
@@ -694,9 +693,9 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
                 )
                 .child(mono_pill(
                     format!(
-                        "{} · {} file(s)",
+                        "{} · {}",
                         finding.inputs.state.as_str(),
-                        finding.inputs.delivered().count()
+                        crate::widgets::plural(finding.inputs.delivered().count(), "file", "files")
                     ),
                     theme::surface(),
                     icon_color,
@@ -766,7 +765,7 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
                         ))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
+                                .font_family(theme::code_font())
                                 .text_xs()
                                 .text_color(theme::text_muted())
                                 .child(path_str),

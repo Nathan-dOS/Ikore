@@ -39,7 +39,7 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
 pub use model::{
-    QuotaSnapshot, QuotaSource, QuotaState, QuotaWindow, STALE_AFTER, UnavailableReason,
+    QuotaSnapshot, QuotaSource, QuotaState, QuotaWindow, STALE_AFTER, UnavailableReason, left_text,
     window_label,
 };
 pub use pace::Projection;
@@ -96,10 +96,25 @@ pub const fn credential_collectors_compiled() -> bool {
 /// What one collector returned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaReading {
+    /// `None` when the source does not say; the plan already known is kept.
     pub plan: Option<String>,
     pub windows: Vec<QuotaWindow>,
+    /// Limits of single models, apart from the account's own windows: they inform and hold nothing
+    /// back. `None` when the source does not say.
+    pub model_limits: Option<Vec<QuotaWindow>>,
     /// When the data was true; `None` means "now".
     pub observed_at: Option<DateTime<Utc>>,
+}
+
+impl QuotaReading {
+    /// Puts a Claude window where it belongs: the ones named after a model are not the account's.
+    pub(crate) fn push(&mut self, window: QuotaWindow) {
+        if window.scope.is_some() {
+            self.model_limits.get_or_insert_default().push(window);
+        } else {
+            self.windows.push(window);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +142,11 @@ pub(crate) trait QuotaCollectors: Send + Sync {
         executable: PathBuf,
     ) -> BoxFuture<'static, Result<QuotaReading, SourceError>>;
     fn codex_rollout(&self) -> Result<QuotaReading, SourceError>;
+    /// Claude Code's own `get_usage` request.
+    fn claude_usage(
+        &self,
+        executable: PathBuf,
+    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>>;
     /// The credential file a credential collector would read, for the disclosure.
     fn credential_file(&self, backend: CliBackend) -> Option<PathBuf>;
     /// The provider usage endpoint with the CLI's own token (feature builds only).
@@ -183,6 +203,17 @@ impl QuotaCollectors for LiveCollectors {
         Ok(sources::latest_codex_rollout(root)?)
     }
 
+    fn claude_usage(
+        &self,
+        executable: PathBuf,
+    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
+        Box::pin(async move {
+            crate::terminals::read_claude_usage(&executable)
+                .await
+                .map_err(SourceError::from)
+        })
+    }
+
     fn credential_file(&self, backend: CliBackend) -> Option<PathBuf> {
         match backend {
             CliBackend::Claude => self.claude_file.clone(),
@@ -225,6 +256,13 @@ impl QuotaCollectors for OfflineCollectors {
 
     fn codex_rollout(&self) -> Result<QuotaReading, SourceError> {
         Err(SourceError::from(UnavailableReason::Disabled))
+    }
+
+    fn claude_usage(
+        &self,
+        _executable: PathBuf,
+    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
+        Box::pin(async { Err(SourceError::from(UnavailableReason::Disabled)) })
     }
 
     fn credential_file(&self, _backend: CliBackend) -> Option<PathBuf> {
@@ -305,6 +343,9 @@ pub struct BackendQuota {
     pub snapshot: Option<QuotaSnapshot>,
     /// Aligned with `snapshot.windows`.
     pub projections: Vec<Option<Projection>>,
+    /// Limits of single models: shown, and nothing else. They count neither for the tightest
+    /// window, nor for the queue, nor for the warning before a stage (F28 4F).
+    pub model_limits: Vec<QuotaWindow>,
     pub sources: Vec<SourceStatus>,
     pub disclosure: Option<CredentialDisclosure>,
     /// Whether the Settings switch for the credential collector is on.
@@ -356,15 +397,15 @@ impl QuotaPreflight {
             .unwrap_or_default();
         match self.projection {
             Some(projection) if self.window.used_percent < PREFLIGHT_USED_PERCENT => format!(
-                "{} {label} window{scope} is {:.0}% used and, at the current pace, is estimated to run out at {} — before this stage would finish{reset}.",
+                "{} {label} window{scope} has {} left and, at the current pace, is estimated to run out at {} — before this stage would finish{reset}.",
                 self.backend.label(),
-                self.window.used_percent,
+                left_text(self.window.left_percent()),
                 projection.exhausts_at.format("%Y-%m-%d %H:%M UTC"),
             ),
             _ => format!(
-                "{} {label} window{scope} is {:.0}% used{reset}.",
+                "{} {label} window{scope} has {} left{reset}.",
                 self.backend.label(),
-                self.window.used_percent,
+                left_text(self.window.left_percent()),
             ),
         }
     }
@@ -373,6 +414,8 @@ impl QuotaPreflight {
 #[derive(Default)]
 struct BackendState {
     snapshot: Option<QuotaSnapshot>,
+    /// Limits of single models, each as its last source reported it.
+    model_limits: Vec<QuotaWindow>,
     collected_at: Option<Instant>,
     cli_reason: Option<UnavailableReason>,
     errors: HashMap<QuotaSource, UnavailableReason>,
@@ -383,10 +426,34 @@ struct BackendState {
     reloaded: bool,
 }
 
+impl BackendState {
+    /// The full reading of Claude names every limit there is. The event of a run names some, and
+    /// says nothing of the others.
+    fn apply_model_limits(&mut self, source: QuotaSource, limits: Vec<QuotaWindow>) {
+        if source != QuotaSource::ClaudeStreamEvent {
+            self.model_limits = limits;
+            return;
+        }
+        for limit in limits {
+            match self
+                .model_limits
+                .iter_mut()
+                .find(|known| known.scope == limit.scope)
+            {
+                Some(known) => *known = limit,
+                None => self.model_limits.push(limit),
+            }
+        }
+        self.model_limits.truncate(model::MAX_WINDOWS);
+    }
+}
+
 /// How long one successful read of `source` stands before the source is asked again.
 const fn min_interval(source: QuotaSource) -> Duration {
     match source {
-        QuotaSource::CodexAppServer | QuotaSource::AntigravityUsage => PROCESS_SOURCE_INTERVAL,
+        QuotaSource::CodexAppServer
+        | QuotaSource::ClaudeUsageRequest
+        | QuotaSource::AntigravityUsage => PROCESS_SOURCE_INTERVAL,
         _ => CACHE_FOR,
     }
 }
@@ -430,7 +497,7 @@ const fn endpoint_source(backend: CliBackend) -> Option<QuotaSource> {
     }
 }
 
-/// Source priority per CLI (ADR-028 §2; Codex order fixed 2026-10-21).
+/// Source priority per CLI (ADR-028 §2; Codex order fixed 2026-10-21, Claude's on 2026-12-26).
 pub const fn source_chain(backend: CliBackend) -> &'static [QuotaSource] {
     match backend {
         CliBackend::Codex => &[
@@ -438,7 +505,11 @@ pub const fn source_chain(backend: CliBackend) -> &'static [QuotaSource] {
             QuotaSource::CodexRollout,
             QuotaSource::CodexEndpoint,
         ],
-        CliBackend::Claude => &[QuotaSource::ClaudeEndpoint, QuotaSource::ClaudeStreamEvent],
+        CliBackend::Claude => &[
+            QuotaSource::ClaudeUsageRequest,
+            QuotaSource::ClaudeEndpoint,
+            QuotaSource::ClaudeStreamEvent,
+        ],
         CliBackend::Antigravity => &[QuotaSource::AntigravityUsage],
         _ => &[],
     }
@@ -481,7 +552,13 @@ impl QuotaMeter {
         let store = QuotaStore::new(db_path);
         let mut state = HashMap::new();
         for backend in METERED_BACKENDS {
-            let snapshot = store.latest(backend).ok().flatten();
+            let mut snapshot = store.latest(backend).ok().flatten();
+            if backend == CliBackend::Claude
+                && let Some(snapshot) = &mut snapshot
+            {
+                // Rows from before the limits of single models were kept apart.
+                snapshot.windows.retain(|window| window.scope.is_none());
+            }
             state.insert(
                 backend,
                 BackendState {
@@ -626,7 +703,10 @@ impl QuotaMeter {
                 // Passive: filled by `observe_claude_frame` during runs.
                 continue;
             }
-            if source.reads_credential() && !foreground {
+            // The usage request starts a CLI, so it waits for the window too; Refresh insists.
+            let waits =
+                source.reads_credential() || (source == QuotaSource::ClaudeUsageRequest && !force);
+            if waits && !foreground {
                 continue;
             }
             let now = Instant::now();
@@ -658,6 +738,12 @@ impl QuotaMeter {
                     }
                 }
                 QuotaSource::CodexRollout => self.collectors.codex_rollout(),
+                QuotaSource::ClaudeUsageRequest => {
+                    match availability.and_then(|item| item.executable_path.clone()) {
+                        Some(executable) => self.collectors.claude_usage(executable).await,
+                        None => Err(UnavailableReason::CliMissing.into()),
+                    }
+                }
                 QuotaSource::CodexEndpoint | QuotaSource::ClaudeEndpoint => {
                     self.lock().entry(backend).or_default().credential_used = true;
                     self.collectors.endpoint(backend).await
@@ -707,7 +793,8 @@ impl QuotaMeter {
                 return false;
             }
         };
-        let snapshot = QuotaSnapshot::new(
+        let model_limits = reading.model_limits;
+        let mut snapshot = QuotaSnapshot::new(
             backend,
             reading.plan.as_deref(),
             reading.windows,
@@ -726,6 +813,13 @@ impl QuotaMeter {
                 .as_ref()
                 .is_none_or(|shown| snapshot.observed_at >= shown.observed_at);
             if newer {
+                // A source that does not know the plan does not take its name away.
+                if snapshot.plan.is_none() {
+                    snapshot.plan = entry.snapshot.as_ref().and_then(|shown| shown.plan.clone());
+                }
+                if let Some(limits) = model_limits {
+                    entry.apply_model_limits(source, limits);
+                }
                 entry.snapshot = Some(snapshot.clone());
                 entry.reloaded = false;
             }
@@ -740,8 +834,12 @@ impl QuotaMeter {
             }
             (newer, current)
         };
-        if newer {
-            let _ = self.store.record(&snapshot, SampleKind::Sample, None);
+        if newer && let Err(error) = self.store.record(&snapshot, SampleKind::Sample, None) {
+            // The meter goes on without it, but the projection and the use per run depend on it.
+            eprintln!(
+                "plan usage of {} could not be kept in the history: {error}",
+                backend.as_str()
+            );
         }
         current
     }
@@ -828,9 +926,16 @@ impl QuotaMeter {
                     .unwrap_or_default(),
                 host: endpoint_host(backend),
             });
+            let model_limits = entry
+                .model_limits
+                .iter()
+                .filter(|limit| snapshot.is_some() && limit.is_current(now))
+                .cloned()
+                .collect();
             backends.push(BackendQuota {
                 backend,
                 state: quota_state,
+                model_limits,
                 snapshot,
                 projections,
                 sources,
@@ -867,9 +972,16 @@ impl QuotaMeter {
         if kind == SampleKind::RunEnd && !self.store.has_run_start(run_id).unwrap_or(false) {
             return false;
         }
-        self.store
+        match self
+            .store
             .record(&snapshot, kind, Some((run_id, pulsation_id)))
-            .is_ok_and(|written| written > 0)
+        {
+            Ok(written) => written > 0,
+            Err(error) => {
+                eprintln!("the plan usage of run {run_id} could not be recorded: {error}");
+                false
+            }
+        }
     }
 
     /// Refreshes `backend` through its chain (cache and backoff apply), then records the

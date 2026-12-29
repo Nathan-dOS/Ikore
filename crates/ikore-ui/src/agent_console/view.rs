@@ -2,11 +2,12 @@
 //! the run header, the blocks in a virtual list that follows the newest one,
 //! the `{n} new ↓` pill and the footer.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FocusHandle, FontWeight, SharedString, WeakEntity,
-    div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, FocusHandle, SharedString, WeakEntity, div,
+    prelude::*, px,
 };
 use ikore_core::terminals::{ActionStatus, TerminalRun, TerminalRunStatus, ToolKind};
 
@@ -91,17 +92,20 @@ pub(crate) fn run_duration_ms(run: &TerminalRun) -> Option<u64> {
     u64::try_from((end - start).num_milliseconds()).ok()
 }
 
+/// Rows a console holds before it fills: counting them all to lay it out is still cheap.
+const STARTING_ROWS: usize = 24;
+
 /// The run header (PD4): `Completed · 1:12 · 14 actions · 1 failed`.
 pub(crate) fn run_summary(run: &TerminalRun, actions: usize, failed: usize) -> String {
     let mut parts = vec![crate::agents_view::run_status(run.status).to_owned()];
     if let Some(ms) = run_duration_ms(run) {
         parts.push(duration_label(ms));
     }
-    parts.push(if actions == 1 {
-        "1 action".to_owned()
-    } else {
-        format!("{actions} actions")
-    });
+    match actions {
+        0 => {}
+        1 => parts.push("1 action".to_owned()),
+        _ => parts.push(format!("{actions} actions")),
+    }
     if failed > 0 {
         parts.push(format!("{failed} failed"));
     }
@@ -191,6 +195,7 @@ pub(crate) fn follow_control(
         .px_2()
         .py_1()
         .rounded_md()
+        .control_corners()
         .text_xs()
         .text_color(if following {
             theme::success()
@@ -230,7 +235,11 @@ pub(crate) fn new_pill(
         .rounded_full()
         .bg(theme::accent())
         .text_xs()
-        .text_color(theme::surface())
+        .text_color(if crate::appearance::profiles::active().is_v4() {
+            theme::surface()
+        } else {
+            theme::on_accent()
+        })
         .cursor_pointer()
         .on_click(cx.listener(move |model, _, _, cx| resume(model, cx)))
         .child(format!("{unseen} new ↓"))
@@ -251,6 +260,7 @@ pub(crate) fn frame(id: String, selector: String, expanded: bool) -> gpui::State
             panel.h(crate::sizing::AGENT_CONSOLE_HEIGHT)
         })
         .rounded_md()
+        .card_corners()
         .bg(theme::canvas())
         .border_1()
         .border_color(theme::border())
@@ -362,6 +372,10 @@ pub(crate) fn console(
         format!("agent-console:{key}"),
         expanded,
     )
+    // The dock is the frame of its console.
+    .when(key == crate::agent_dock::DOCK_SURFACE, |panel| {
+        panel.border_0().rounded(px(0.0)).bg(theme::surface())
+    })
     .track_focus(&focus)
     .on_key_down(
         cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
@@ -411,23 +425,35 @@ pub(crate) fn console(
             let selected = view.selected;
             let copied = view.copied.clone();
             let focus_for_rows = focus.clone();
+            // A run that only started reads from the top, like any terminal; once the lines fill
+            // the console the newest one stays at the bottom.
+            let starting = view.rows.rows.len() <= STARTING_ROWS;
+            let list = gpui::list(view.list.clone(), move |index, _, _| {
+                let Some(row) = rows.rows.get(index) else {
+                    return div().into_any_element();
+                };
+                let row_view = RowView {
+                    index,
+                    open: open.contains(row.key()),
+                    selected: selected == Some(index),
+                    current_match: current_match == Some(index),
+                    copied: copied.as_deref() == Some(row.key()),
+                };
+                render_row(row, row_view, &list_key, &list_app, &focus_for_rows)
+            })
+            .px_1()
+            .py_1();
             panel = panel.child(
-                gpui::list(view.list.clone(), move |index, _, _| {
-                    let Some(row) = rows.rows.get(index) else {
-                        return div().into_any_element();
-                    };
-                    let row_view = RowView {
-                        index,
-                        open: open.contains(row.key()),
-                        selected: selected == Some(index),
-                        current_match: current_match == Some(index),
-                        copied: copied.as_deref() == Some(row.key()),
-                    };
-                    render_row(row, row_view, &list_key, &list_app, &focus_for_rows)
-                })
-                .flex_1()
-                .px_1()
-                .py_1(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(if starting {
+                        list.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                    } else {
+                        list.flex_1()
+                    }),
             );
         }
     }
@@ -449,7 +475,9 @@ pub(crate) fn console(
             move |model, cx| model.console_follow(&pill_key, cx),
         ));
     }
-    if run.is_some_and(|run| run.status.is_active()) {
+    if run.is_some_and(|run| run.status.is_active())
+        && (now_line.is_some() || view.rows.rows.is_empty())
+    {
         // What the run does now (M5), or why its text has not shown yet.
         let selector = format!("agent-console-now:{key}");
         panel =
@@ -458,8 +486,7 @@ pub(crate) fn console(
                     .debug_selector(move || selector.clone())
                     .px_2()
                     .py_1()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    .divider(Side::Top)
                     .text_xs()
                     .text_color(theme::text_muted())
                     .truncate()
@@ -537,17 +564,15 @@ fn run_header(
             run.is_some(),
             cx,
         ),
-        crate::widgets::icon_button(
+        crate::widgets::small_icon_button(
             SharedString::from(format!("agent-console-search:{search_key}")),
             Icon::Search,
-            crate::widgets::Tooltip::new("Search the console").with_shortcut("Ctrl+F"),
-            false,
-            None,
+            crate::widgets::Tooltip::new("Search the console"),
             !view.rows.rows.is_empty(),
             cx,
             move |model, window, cx| model.console_open_search(&search_key, window, cx),
         ),
-        crate::widgets::icon_button(
+        crate::widgets::small_icon_button(
             SharedString::from(format!("agent-console-copy-all:{copy_key}")),
             if view.copied.as_deref() == Some("*") {
                 Icon::Check
@@ -559,8 +584,6 @@ fn run_header(
             } else {
                 "Copy all"
             },
-            false,
-            None,
             !view.rows.rows.is_empty(),
             cx,
             move |model, _, cx| model.console_copy_all(&copy_key, cx),
@@ -568,11 +591,11 @@ fn run_header(
     ];
     let header = div()
         .id(SharedString::from(format!("agent-console-header:{key}")))
-        .px_2()
-        .py_1()
-        .border_b_1()
-        .border_color(theme::border())
-        .text_xs();
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .py(px(3.0))
+        .divider(Side::Bottom)
+        .text_size(px(12.5));
     if fit == HeaderFit::Narrow {
         // No room beside the summary: `Live` stays on its line, the tools take
         // the next one, and wrap.
@@ -638,8 +661,7 @@ fn search_bar(
         .gap_2()
         .px_2()
         .py_1()
-        .border_b_1()
-        .border_color(theme::border())
+        .divider(Side::Bottom)
         .child(
             div()
                 .flex_1()
@@ -656,7 +678,7 @@ fn search_bar(
         .child(crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search-previous:{key}")),
             Icon::ChevronUp,
-            crate::widgets::Tooltip::new("Previous match").with_shortcut("Shift+Enter"),
+            crate::widgets::Tooltip::new("Previous match"),
             false,
             None,
             !matches.is_empty(),
@@ -666,7 +688,7 @@ fn search_bar(
         .child(crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search-next:{key}")),
             Icon::ChevronDown,
-            crate::widgets::Tooltip::new("Next match").with_shortcut("Enter"),
+            crate::widgets::Tooltip::new("Next match"),
             false,
             None,
             !matches.is_empty(),
@@ -676,7 +698,7 @@ fn search_bar(
         .child(crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search-close:{key}")),
             Icon::X,
-            crate::widgets::Tooltip::new("Close search").with_shortcut("Esc"),
+            crate::widgets::Tooltip::new("Close search"),
             false,
             None,
             true,
@@ -731,6 +753,7 @@ fn render_row(
         .px_2()
         .py_1()
         .rounded_md()
+        .row_corners()
         .border_1()
         .border_color(if view.current_match || view.selected {
             gpui::Hsla::from(theme::accent())
@@ -784,7 +807,7 @@ fn group_row(
         .items_center()
         .gap_2()
         .text_xs()
-        .text_color(color)
+        .text_color(theme::words(color))
         .child(crate::widgets::icon(
             if view.open {
                 Icon::ChevronDown
@@ -814,7 +837,7 @@ fn block_body(
         BlockBody::Action(action) => action_block(action, block, view, key, app),
         BlockBody::Prose(text) => div()
             .text_sm()
-            .font_family(theme::FONT_UI)
+            .font_family(theme::ui_font())
             .text_color(theme::text())
             .child(text.clone())
             .into_any_element(),
@@ -831,13 +854,13 @@ fn block_body(
                 .child(
                     div()
                         .text_xs()
-                        .font_family(theme::FONT_MONO)
-                        .text_color(if *stream == OutputStream::Stderr {
-                            theme::warning()
-                        } else {
-                            theme::text()
-                        })
-                        .child(shown),
+                        .font_family(theme::terminal_font())
+                        .line_height(px(18.0))
+                        .children(shown.lines().map(|line| {
+                            div()
+                                .text_color(output_line_ink(*stream, line))
+                                .child(line.to_owned())
+                        })),
                 )
                 .when(hidden > 0, |column| {
                     column.child(toggle_link(
@@ -859,7 +882,7 @@ fn block_body(
                 .items_start()
                 .gap_2()
                 .text_sm()
-                .text_color(color)
+                .text_color(theme::words(color))
                 .child(crate::widgets::icon(glyph, px(14.0), color))
                 .child(div().min_w_0().child(text.clone()))
                 .into_any_element()
@@ -900,8 +923,8 @@ fn action_block(
                 div()
                     .flex_shrink_0()
                     .text_sm()
-                    .font_family(theme::FONT_UI)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family(theme::ui_font())
+                    .font_weight(theme::strong())
                     .text_color(theme::text())
                     .child(action.name.clone()),
             )
@@ -911,7 +934,7 @@ fn action_block(
                     .min_w_0()
                     .truncate()
                     .text_xs()
-                    .font_family(theme::FONT_MONO)
+                    .font_family(theme::terminal_font())
                     .text_color(theme::text_muted())
                     .child(action.target.clone().unwrap_or_default()),
             )
@@ -922,7 +945,7 @@ fn action_block(
                     .gap_1()
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(color)
+                    .text_color(theme::words(color))
                     .child(crate::widgets::icon(glyph, px(12.0), color))
                     .child(state),
             ),
@@ -942,7 +965,7 @@ fn action_block(
             div()
                 .pl_6()
                 .text_xs()
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::terminal_font())
                 .text_color(theme::text_muted())
                 .child(shown),
         );
@@ -960,4 +983,12 @@ fn action_block(
         }
     }
     column.into_any_element()
+}
+
+pub(crate) fn output_line_ink(stream: OutputStream, line: &str) -> gpui::Rgba {
+    if stream == OutputStream::Stderr {
+        theme::words(theme::warning())
+    } else {
+        theme::words(crate::pipelines_v4::terminals_tab::line_ink(line))
+    }
 }

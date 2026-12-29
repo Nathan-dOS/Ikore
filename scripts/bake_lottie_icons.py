@@ -6,6 +6,9 @@ Usage:
 Requires:
     - Google Chrome installed at standard Windows path
     - lottie-web installed in scratch dir or LOTTIE_JS env var pointing to lottie.min.js
+
+Only the states of a run (`status-*`) are baked. Every other icon is a live one, made of pieces in
+`crates/ikore-ui/src/live_icon`.
 """
 
 from __future__ import annotations
@@ -45,28 +48,11 @@ CHROME_CANDIDATES = [
 
 # (clip_slug, source_json_filename, frame_count, mode, scale_wired_stroke)
 CLIPS = [
-    ("ikore-brand", "ikore-brand-sphere.json", 16, "loop", True),
     ("status-saved", "status-saved-check-circle.json", 16, "reveal", False),
     ("status-loading", "status-loading-spinner-half-circles.json", 16, "loop", False),
     ("status-idle", "status-idle-moon-stars.json", 16, "hover", True),
     ("status-attention", "status-attention-eye.json", 14, "hover", False),
     ("status-error", "status-error-warning-triangle.json", 16, "hover", False),
-    ("info-tip", "info-tip-info-circle.json", 16, "hover", False),
-    ("nav-home", "nav-home.json", 16, "hover", False),
-    ("nav-new-work", "nav-new-work-plus-circle.json", 16, "hover", True),
-    ("nav-projects", "nav-projects-folder.json", 16, "hover", False),
-    ("nav-pulsations", "nav-pulsations-heart-beat.json", 16, "hover", True),
-    ("nav-logs", "nav-logs-file-text.json", 16, "hover", False),
-    ("nav-chat", "nav-chat-messages.json", 16, "hover", True),
-    ("nav-notes", "nav-notes-file-pencil.json", 16, "hover", True),
-    ("nav-canvas", "nav-canvas-layers.json", 16, "hover", False),
-    ("nav-workspace", "nav-workspace-code.json", 16, "hover", False),
-    ("header-health", "header-health-shield-heart.json", 16, "hover", False),
-    ("agents-ghost", "agents-ghost.json", 16, "hover", False),
-    ("agents-terminal", "agents-browser-terminal.json", 16, "hover", True),
-    ("agents-api", "agents-rest-api.json", 16, "hover", True),
-    ("agents-wand", "agents-magic-wand.json", 16, "hover", True),
-    ("agents-oracle", "agents-crystal-ball-eye.json", 16, "hover", True),
 ]
 
 WIRED_STROKE_FACTOR = 2.15

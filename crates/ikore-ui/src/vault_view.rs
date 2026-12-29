@@ -3,6 +3,7 @@ use ikore_core::workspace_service::{SearchMatch, SearchMode};
 use ikore_editor::parse_markdown;
 
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::sizing::StyledExt;
 use crate::theme;
 use crate::vault::VaultGraphLayout;
@@ -98,6 +99,7 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .min_h_0()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .flex()
         .flex_col()
         .gap_3()
@@ -141,6 +143,7 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 .px_2()
                 .py_1()
                 .rounded_sm()
+                .control_corners()
                 .cursor_pointer()
                 .bg(if case_sensitive {
                     theme::accent_soft()
@@ -148,7 +151,7 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     theme::surface_raised()
                 })
                 .text_color(if case_sensitive {
-                    theme::accent()
+                    theme::words(theme::accent())
                 } else {
                     theme::text_muted()
                 })
@@ -221,6 +224,7 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .min_h_0()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .flex()
         .flex_col()
         .gap_3()
@@ -241,6 +245,7 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                         .px_3()
                         .py_1()
                         .rounded_md()
+                        .control_corners()
                         .bg(theme::surface_raised())
                         .cursor_pointer()
                         .on_click(cx.listener(|model, _, _, cx| {
@@ -258,8 +263,9 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 div()
                     .p_2()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::accent_soft())
-                    .text_color(theme::accent())
+                    .text_color(theme::words(theme::accent()))
                     .child("No broken wikilinks detected."),
             )
         })
@@ -268,12 +274,17 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                 div()
                     .p_3()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::warning_soft())
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::warning())
-                            .child(format!("{} broken link(s)", broken_links.len())),
+                            .font_weight(theme::strong())
+                            .text_color(theme::words(theme::warning()))
+                            .child(crate::widgets::plural(
+                                broken_links.len(),
+                                "broken link",
+                                "broken links",
+                            )),
                     )
                     .children(broken_links.into_iter().map(|link| {
                         let source = link.source_path.clone();
@@ -329,61 +340,13 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
             cx,
         )
     };
-    let section = model.sky.vault_section;
-    let attention = model.sky.attention_count();
-    let sky_label = if attention > 0 {
-        format!("Sky ({attention})")
-    } else {
-        "Sky".to_owned()
-    };
-    let section_bar = div()
-        .id("vault-section-bar")
-        .debug_selector(|| "vault-section-bar".into())
-        .flex()
-        .items_center()
-        .justify_between()
-        .flex_shrink_0()
-        .child(
-            crate::widgets::segment_track(div())
-                .child(
-                    crate::widgets::segment(
-                        div()
-                            .id("vault-section-files")
-                            .debug_selector(|| "vault-section-files".into()),
-                        section == crate::sky::VaultSection::FilesAndGraph,
-                    )
-                    .on_click(cx.listener(|m, _, _, cx| {
-                        m.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
-                    }))
-                    .child("Files & Graph"),
-                )
-                .child(
-                    crate::widgets::segment(
-                        div()
-                            .id("vault-section-sky")
-                            .debug_selector(|| "vault-section-sky".into()),
-                        section == crate::sky::VaultSection::Sky,
-                    )
-                    .on_click(cx.listener(|m, _, _, cx| {
-                        m.select_vault_section(crate::sky::VaultSection::Sky, cx);
-                    }))
-                    .child(sky_label),
-                ),
-        );
-    let body = match section {
-        crate::sky::VaultSection::FilesAndGraph => columns.into_any_element(),
-        crate::sky::VaultSection::Sky => crate::sky_view::sky_vault_section(model, cx),
-    };
     div()
         .flex_1()
         .min_w_0()
         .min_h_0()
         .p_3()
         .flex()
-        .flex_col()
-        .gap_2()
-        .child(section_bar)
-        .child(div().flex_1().min_w_0().min_h_0().flex().child(body))
+        .child(columns)
         .into_any_element()
 }
 
@@ -405,12 +368,14 @@ fn vault_tree_row(
         .pr_2()
         .py_1()
         .rounded_md()
+        .control_corners()
         .flex()
         .items_center()
         .text_sm()
         .cursor_pointer()
         .when(selected, |item| {
-            item.bg(theme::accent_soft()).text_color(theme::accent())
+            item.bg(theme::accent_soft())
+                .text_color(theme::words(theme::accent()))
         })
         .when(!selected, |item| {
             item.hover(|style| style.bg(theme::surface_raised()))
@@ -449,9 +414,9 @@ fn search_results_panel(
                 .text_xs()
                 .text_color(theme::text_muted())
                 .child(format!(
-                    "{} result(s) in {} file(s){}",
-                    matches.len(),
-                    scanned_files,
+                    "{} in {}{}",
+                    crate::widgets::plural(matches.len(), "result", "results"),
+                    crate::widgets::plural(scanned_files, "file", "files"),
                     if truncated { " · truncated" } else { "" }
                 )),
         )
@@ -468,6 +433,7 @@ fn search_results_panel(
                 )))
                 .p_2()
                 .rounded_md()
+                .row_corners()
                 .bg(theme::surface_raised())
                 .cursor_pointer()
                 .on_click(cx.listener(move |model, _, _, cx| {
@@ -475,7 +441,7 @@ fn search_results_panel(
                 }))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child(matched.relative_path),
                 )
                 .child(
@@ -574,6 +540,7 @@ fn vault_graph(
         .min_h(px(360.0))
         .overflow_hidden()
         .rounded_lg()
+        .card_corners()
         .bg(theme::canvas())
         .cursor(if dragging {
             gpui::CursorStyle::ClosedHand
@@ -708,10 +675,12 @@ fn vault_graph(
                             .px_2()
                             .py_0p5()
                             .rounded_md()
+                            .control_corners()
                             .border_1()
                             .border_color(theme::border_strong())
+                            .frame()
                             .bg(theme::surface_raised())
-                            .shadow_md()
+                            .shadow(theme::floating_shadow())
                             .text_xs()
                             .text_color(theme::text())
                             .whitespace_nowrap()
@@ -729,9 +698,11 @@ fn vault_graph(
                 .gap_1()
                 .p_1()
                 .rounded_lg()
+                .control_corners()
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .child(crate::widgets::info_tip(
                     "vault-graph",
                     "Drag the background to pan and scroll to zoom around the pointer. Hover a dot to see its file name; click it to open the note.",
@@ -811,6 +782,7 @@ fn inspector(
         .min_h_0()
         .p_3()
         .rounded_lg()
+        .card_corners()
         .overflow_y_scroll()
         .child(
             div()
@@ -826,12 +798,7 @@ fn inspector(
                                 .text_color(theme::text_muted())
                                 .child("SELECTED NOTE"),
                         )
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title),
-                        ),
+                        .child(div().text_lg().font_weight(theme::strong()).child(title)),
                 )
                 .when_some(open_path, |header, path| {
                     header.child(
@@ -840,6 +807,7 @@ fn inspector(
                             .px_2()
                             .py_1()
                             .rounded_sm()
+                            .control_corners()
                             .bg(theme::surface_raised())
                             .cursor_pointer()
                             .on_click(cx.listener(move |model, _, _, cx| {
@@ -920,6 +888,7 @@ fn inspector(
                         .mt_3()
                         .p_3()
                         .rounded_md()
+                        .row_corners()
                         .bg(theme::surface_raised())
                         .text_sm()
                         .child(frontmatter),
@@ -930,8 +899,9 @@ fn inspector(
                             .mt_3()
                             .p_3()
                             .rounded_md()
+                            .row_corners()
                             .bg(theme::warning_soft())
-                            .text_color(theme::warning())
+                            .text_color(theme::words(theme::warning()))
                             .children(
                                 note.schema_warnings
                                     .into_iter()
@@ -949,6 +919,7 @@ fn inspector(
                     .mt_4()
                     .p_3()
                     .rounded_md()
+                    .row_corners()
                     .bg(theme::canvas())
                     .children(
                         parse_markdown(&document)
@@ -978,6 +949,7 @@ fn stat(label: &'static str, value: usize) -> impl IntoElement {
     div()
         .p_2()
         .rounded_md()
+        .row_corners()
         .bg(theme::surface_raised())
         .child(div().text_xs().text_color(theme::text_muted()).child(label))
         .child(div().text_lg().child(value.to_string()))

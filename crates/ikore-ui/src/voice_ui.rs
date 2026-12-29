@@ -2,13 +2,13 @@
 //! downloads the speech model and configures push-to-talk, and the reactions
 //! to what the core reports while the developer dictates. Dictation itself
 //! runs in the core, so it works while Ikore is in the background.
-use crate::activity::ActivityKind;
-use crate::flow::FlowTarget;
 use crate::session::HeaderNoticeKind;
 use crate::settings::SettingsPage;
-use crate::settings_ui::{PageContent, note, readout, row, section, select, stacked_row, switch};
+use crate::settings_ui::{
+    PageContent, note, readout, row, section, select, stacked_row, switch, untitled_section,
+};
 use crate::settings_view::action;
-use crate::{AppModel, AppView, theme};
+use crate::{AppModel, theme};
 use gpui::{Context, div, prelude::*};
 use ikore_core::voice::{
     Dictation, Hotkey, Modifiers, SetupStage, VoiceBackend, VoiceSettings, VoiceStatus,
@@ -24,7 +24,10 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             let status = runtime.spawn_blocking(move || core.voice().status()).await;
             let _ = this.update(cx, |model, cx| {
-                if let Ok(status) = status {
+                // A reading that lands after the core was let go says nothing about the screen.
+                if model.core.is_some()
+                    && let Ok(status) = status
+                {
                     model.apply_voice_status(status, cx);
                 }
             });
@@ -41,22 +44,11 @@ impl AppModel {
             .unwrap_or_default();
         if status.dictation != previous {
             match &status.dictation {
-                Dictation::Saved { project_id, .. } => {
-                    self.record_activity(
-                        ActivityKind::Notes,
-                        "Voice note saved",
-                        Some(FlowTarget::View(AppView::Notes)),
-                        false,
-                    );
-                    let open = self
-                        .workspace
-                        .read(cx)
-                        .project_id
-                        .as_ref()
-                        .is_some_and(|id| id.as_ref() == project_id);
-                    if open {
-                        self.refresh_notes(cx);
-                    }
+                // The wall shows every project: the note enters it wherever it was spoken.
+                Dictation::Saved { note_id, .. } => {
+                    self.notes.spoken = Some(crate::notes_v4::Spoken::Organizing(note_id.clone()));
+                    self.arrived_on_wall(note_id, cx);
+                    self.refresh_notes(cx);
                 }
                 Dictation::Failed(reason) => self.push_header_notice(
                     HeaderNoticeKind::Warning,
@@ -340,9 +332,8 @@ pub(crate) fn voice_page(
     let hotkey = status.settings.hotkey;
     page.section(
         "Speech model",
-        section(
+        untitled_section(
             "Speech model",
-            None,
             vec![
                 stacked_row(
                     "voice-model",
@@ -373,9 +364,9 @@ pub(crate) fn voice_page(
                         .flex_col()
                         .gap_2()
                         .child(readout(runtime_line))
-                        .child(div().child(control))
+                        .child(div().flex().child(control))
                         .when_some(progress, |body, (color, text)| {
-                            body.child(div().text_sm().text_color(color).child(text))
+                            body.child(div().text_sm().text_color(theme::words(color)).child(text))
                         }),
                 ),
             ],
@@ -383,9 +374,8 @@ pub(crate) fn voice_page(
     )
     .section(
         "Push-to-talk",
-        section(
+        untitled_section(
             "Push-to-talk",
-            None,
             vec![
                 row(
                     "voice-push-to-talk",
@@ -420,10 +410,9 @@ pub(crate) fn voice_page(
                 ),
                 div()
                     .debug_selector(|| "settings-voice-status".into())
-                    .px_3()
-                    .py_2()
+                    .py(gpui::px(9.0))
                     .text_sm()
-                    .text_color(line_color)
+                    .text_color(theme::words(line_color))
                     .child(line)
                     .into_any_element(),
             ],

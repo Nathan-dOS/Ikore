@@ -111,7 +111,7 @@ pub(crate) fn risk_panel(status: &CheckpointRiskStatus) -> Option<AnyElement> {
                     div()
                         .debug_selector(|| "review-risk-missing".into())
                         .text_xs()
-                        .text_color(theme::warning())
+                        .text_color(theme::words(theme::warning()))
                         .child(format!(
                             "Required at this level but not configured: {}",
                             missing.join(", ")
@@ -150,17 +150,22 @@ pub(crate) fn risk_panel(status: &CheckpointRiskStatus) -> Option<AnyElement> {
                     div()
                         .debug_selector(|| "review-risk-acknowledgement".into())
                         .text_xs()
-                        .text_color(theme::warning())
+                        .text_color(theme::words(theme::warning()))
                         .child(format!(
-                            "High risk with {} unverified or unrun item(s): approving needs a reason in the feedback box.",
-                            matrix.map(|matrix| matrix.pending()).unwrap_or_default()
+                            "High risk with {}: approving needs a reason in the feedback box.",
+                            crate::widgets::plural(
+                                matrix.map(|matrix| matrix.pending()).unwrap_or_default(),
+                                "unverified or unrun item",
+                                "unverified or unrun items"
+                            )
                         )),
                 )
             })
             .children(status.acknowledgements.iter().map(|record| {
                 detail(format!(
-                    "Acknowledged {} pending item(s): {}",
-                    record.pending, record.reason
+                    "Acknowledged {}: {}",
+                    crate::widgets::plural(record.pending as usize, "pending item", "pending items"),
+                    record.reason
                 ))
             }))
             .into_any_element(),

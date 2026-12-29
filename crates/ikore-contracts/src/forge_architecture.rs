@@ -149,6 +149,9 @@ pub struct ApproveRuptureV1 {
     pub rule_id: String,
     pub decision: RuptureDecisionV1,
     pub reason: String,
+    /// The words that go to Sky, when the developer adjusted the ones of the comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_text: Option<String>,
     pub break_now: bool,
     #[serde(default)]
     pub link_larger_migration: bool,

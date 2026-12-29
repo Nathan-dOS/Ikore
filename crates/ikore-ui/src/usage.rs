@@ -1,3 +1,4 @@
+use crate::appearance::geometry::{Side, Surface};
 use crate::{AppModel, select_menu::Choice, settings::SettingsPage, theme};
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::usage::{UsagePeriod, UsageQuery, UsageSummary, UsageTotals, UsageTransport};
@@ -230,7 +231,7 @@ impl AppModel {
 
     pub(crate) fn schedule_usage_refresh(&mut self, cx: &mut Context<Self>) {
         self.schedule_pulsation_usage_refresh(cx);
-        self.schedule_home_stats_refresh(cx);
+        self.follow_home(false, cx);
         if !self.settings_page_visible(SettingsPage::Usage, cx) {
             return;
         }
@@ -363,15 +364,18 @@ fn card(
         .debug_selector(move || id.into())
         .flex_1()
         .min_w_0()
-        .p_4()
-        .rounded_lg()
+        .px(px(13.0))
+        .py(px(11.0))
+        .rounded(px(9.0))
+        .row_corners()
         .bg(theme::surface_raised())
         .child(div().text_xs().text_color(theme::text_muted()).child(label))
         .child(
             div()
-                .mt_2()
-                .text_2xl()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .mt(px(3.0))
+                .text_size(px(19.0))
+                .line_height(px(26.0))
+                .font_weight(theme::strong())
                 .child(if totals.records == 0 {
                     "0".into()
                 } else {
@@ -420,17 +424,18 @@ pub(crate) fn usage_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
     // The Settings modal owns the title, the Refresh action and the scrolling.
     div().id("usage-panel").debug_selector(||"usage-panel".into()).w_full().min_w_0()
         .flex().flex_col().gap_4()
-        .child(div().flex().gap_3()
-            .child(div().flex_1().min_w_0().child(crate::select_menu::control("usage-project","PROJECT",project,true,cx)))
-            .child(div().w(px(180.0)).child(crate::select_menu::control("usage-transport","TRANSPORT",transport,true,cx)))
-            .child(div().w(px(180.0)).child(crate::select_menu::control("usage-period","PERIOD",period_label,true,cx))))
+        // Each choice says what it is: `All projects`, `API + CLI`, `All time`.
+        .child(div().flex().flex_wrap().gap(px(8.0))
+            .child(crate::settings_ui::select("usage-project",project,true,cx))
+            .child(crate::settings_ui::select("usage-transport",transport,true,cx))
+            .child(crate::settings_ui::select("usage-period",period_label,true,cx)))
         .when_some(error,|panel,error|panel.child(div().text_sm().text_color(theme::danger()).child(error)))
         .when(loading && state.summary.is_none(),|panel|panel.child(div().text_sm().child("Loading token usage…")))
         .when(state.summary.is_some(),|panel|panel
             .child(div().flex().gap_3()
-                .child(card("usage-total","TOTAL TOKENS",summary.totals.total_tokens,&summary.totals))
-                .child(card("usage-input","INPUT TOKENS",summary.totals.input_tokens,&summary.totals))
-                .child(card("usage-output","OUTPUT TOKENS",summary.totals.output_tokens,&summary.totals)))
+                .child(card("usage-total","Total tokens",summary.totals.total_tokens,&summary.totals))
+                .child(card("usage-input","Input tokens",summary.totals.input_tokens,&summary.totals))
+                .child(card("usage-output","Output tokens",summary.totals.output_tokens,&summary.totals)))
             .child(div().flex().items_center().gap_2().text_xs().text_color(theme::text_muted())
                 .child(format!(
                     "{} accounting units · {} partial · {} unavailable",
@@ -462,9 +467,11 @@ fn usage_chart(summary: &UsageSummary, period: UsagePeriod) -> AnyElement {
     div()
         .p_4()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex_shrink_0()
         .child(title_info(
             if period == UsagePeriod::AllTime {
@@ -648,10 +655,10 @@ fn vendor_table(summary: &UsageSummary) -> AnyElement {
             div()
                 .min_w(px(580.0))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().card_corners()
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .flex_shrink_0()
                 .child(title_info(
                     "Usage by vendor",
@@ -678,8 +685,7 @@ fn vendor_table(summary: &UsageSummary) -> AnyElement {
                     div()
                         .mt_3()
                         .pt_3()
-                        .border_t_1()
-                        .border_color(theme::border())
+                        .divider(Side::Top)
                         .flex()
                         .gap_3()
                         .items_center()
@@ -717,14 +723,16 @@ fn model_rows(models: &[ikore_core::usage::ModelUsage], id: SharedString) -> Any
                 .min_w(px(580.0))
                 .p_4()
                 .rounded_lg()
+                .card_corners()
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
+                .frame()
                 .flex_shrink_0()
                 .child(
                     div()
                         .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(theme::strong())
                         .child("Usage by model"),
                 )
                 .child(
@@ -732,6 +740,7 @@ fn model_rows(models: &[ikore_core::usage::ModelUsage], id: SharedString) -> Any
                         .mt_3()
                         .flex()
                         .gap_3()
+                        .text_sm()
                         .text_color(theme::text_muted())
                         .child(div().flex_1().child("Model / provider"))
                         .child(cell("Transport", 70.0))
@@ -752,8 +761,7 @@ fn model_rows(models: &[ikore_core::usage::ModelUsage], id: SharedString) -> Any
                     div()
                 .mt_3()
                 .pt_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .flex()
@@ -807,10 +815,10 @@ fn executor_rows(executors: &[ikore_core::usage::ExecutorUsage], id: SharedStrin
             div()
                 .min_w(px(580.0))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().card_corners()
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .flex_shrink_0()
                 .child(title_info(
                     "Usage by specialty (composed stages)",
@@ -833,8 +841,7 @@ fn executor_rows(executors: &[ikore_core::usage::ExecutorUsage], id: SharedStrin
                     div()
                         .mt_3()
                         .pt_3()
-                        .border_t_1()
-                        .border_color(theme::border())
+                        .divider(Side::Top)
                         .child(
                             div()
                                 .flex()
@@ -879,10 +886,10 @@ fn agent_target_rows(targets: &[ikore_core::usage::AgentTargetUsage]) -> AnyElem
             div()
                 .min_w(px(640.0))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().card_corners()
                 .bg(theme::surface())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::border()).frame()
                 .child(title_info(
                     "Usage by agent target",
                     "usage-agent-target",
@@ -893,7 +900,7 @@ fn agent_target_rows(targets: &[ikore_core::usage::AgentTargetUsage]) -> AnyElem
                         .strip_prefix("canonical:")
                         .or_else(|| entry.target_key.strip_prefix("free_form:"))
                         .unwrap_or(&entry.target_key);
-                    div().mt_3().pt_3().border_t_1().border_color(theme::border())
+                    div().mt_3().pt_3().divider(Side::Top)
                         .child(div().flex().gap_3().items_center()
                             .child(div().flex_1().min_w_0().text_sm().child(label.to_string()))
                             .child(cell(entry.attempts.to_string(), 80.0))
@@ -918,9 +925,11 @@ fn pulsation_table(
         .debug_selector(|| "usage-pulsation-table".into())
         .p_4()
         .rounded_lg()
+        .card_corners()
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
+        .frame()
         .flex_shrink_0()
         .child(title_info(
             "Tokens per pulsation",
@@ -941,8 +950,7 @@ fn pulsation_table(
             div()
                 .mt_3()
                 .pt_3()
-                .border_t_1()
-                .border_color(theme::border())
+                .divider(Side::Top)
                 .child(
                     div()
                         .id(SharedString::from(format!("usage-pulsation-{id}")))
@@ -1110,7 +1118,7 @@ fn title_info(title: impl Into<SharedString>, id: &'static str, info: &'static s
         .child(
             div()
                 .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(theme::strong())
                 .child(title.into()),
         )
         .child(crate::widgets::info_tip(id, info))
@@ -1292,6 +1300,7 @@ mod tests {
                 });
                 state.usage.apply(generation, Ok(pulse_fixture_summary()));
             });
+            model.open_active_run_for_test(cx);
             model
         });
         visual.simulate_resize(gpui::size(px(960.0), px(640.0)));

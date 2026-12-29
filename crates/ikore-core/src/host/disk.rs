@@ -298,6 +298,11 @@ impl Host {
         #[cfg(not(any(test, feature = "test-db-template")))]
         physical(path)
     }
+    /// `(free, total)` bytes of the disk that holds `path`.
+    pub(crate) fn space_of(&self, path: &Path) -> Option<(u64, u64)> {
+        let (_, space) = self.sample(path).ok()?;
+        Some((space.free, space.total))
+    }
     pub fn queue_reason(&self, execution: &str) -> Option<String> {
         self.state()
             .waiting

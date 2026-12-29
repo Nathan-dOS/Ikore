@@ -2,6 +2,7 @@
 //! Loading never navigates, edits chat content, or exposes staged model output.
 use crate::{
     AppModel,
+    appearance::geometry::Surface,
     chat::ChatFuture,
     errors::UiCommandError,
     theme,
@@ -607,8 +608,10 @@ pub(crate) fn render_canvas_authoring_card(
             .p_3()
             .min_w_0()
             .rounded_md()
+            .card_corners()
             .border_1()
             .border_color(theme::border())
+            .frame()
             .bg(theme::surface())
             .flex()
             .flex_col()
@@ -616,7 +619,7 @@ pub(crate) fn render_canvas_authoring_card(
             .child(
                 div()
                     .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(theme::strong())
                     .child(format!("Canvas · {}", state_label(row.state))),
             )
             .child(div().text_sm().child(row.title.clone()))
@@ -642,7 +645,7 @@ pub(crate) fn render_canvas_authoring_card(
                 card.child(
                     div()
                         .text_sm()
-                        .text_color(theme::warning())
+                        .text_color(theme::words(theme::warning()))
                         .child("The original explanation is no longer available."),
                 )
             })
@@ -652,7 +655,7 @@ pub(crate) fn render_canvas_authoring_card(
                     card.child(
                         div()
                             .text_sm()
-                            .text_color(theme::warning())
+                            .text_color(theme::words(theme::warning()))
                             .child("The drawing is no longer available."),
                     )
                 },

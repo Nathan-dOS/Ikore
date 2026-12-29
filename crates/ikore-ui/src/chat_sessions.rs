@@ -6,7 +6,7 @@ use gpui::{Context, Entity};
 use ikore_core::chat_service::ConversationMark;
 
 use crate::app_model::AppModel;
-use crate::chat::{ConversationSearch, MAX_QUEUED_MESSAGES};
+use crate::chat::MAX_QUEUED_MESSAGES;
 use crate::session::HeaderNoticeKind;
 use crate::text_input::NativeTextInput;
 
@@ -74,67 +74,6 @@ impl AppModel {
         .detach();
     }
 
-    pub(crate) fn toggle_archived_chats(&mut self, cx: &mut Context<Self>) {
-        self.chat
-            .update(cx, |chat, _| chat.show_archived = !chat.show_archived);
-        cx.notify();
-    }
-
-    /// Searches the project's conversations for the search field's text. An empty field
-    /// closes the search and the list comes back.
-    pub(crate) fn search_chat_conversations(&mut self, cx: &mut Context<Self>) {
-        let query = self.chat_search_input.read(cx).value().trim().to_owned();
-        let project_id = self
-            .chat
-            .read(cx)
-            .project_id
-            .as_ref()
-            .map(ToString::to_string);
-        let (Some(project_id), Some(backend), false) =
-            (project_id, self.chat_backend.clone(), query.is_empty())
-        else {
-            self.clear_chat_search(cx);
-            return;
-        };
-        self.chat.update(cx, |chat, _| {
-            chat.conversation_search = Some(ConversationSearch {
-                query: query.clone(),
-                matches: Vec::new(),
-                searching: true,
-            });
-        });
-        self.chat_search_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend
-                .search_conversations(project_id.clone(), query.clone())
-                .await;
-            let _ = this.update(cx, |model, cx| {
-                model.chat.update(cx, |chat, _| {
-                    let Some(search) = chat.conversation_search.as_mut() else {
-                        return;
-                    };
-                    if search.query != query
-                        || chat.project_id.as_ref().map(AsRef::as_ref) != Some(project_id.as_str())
-                    {
-                        return;
-                    }
-                    search.searching = false;
-                    search.matches = result.unwrap_or_default();
-                });
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    pub(crate) fn clear_chat_search(&mut self, cx: &mut Context<Self>) {
-        self.chat_search_task = None;
-        self.chat_search_input
-            .update(cx, |input, cx| input.clear(cx));
-        self.chat
-            .update(cx, |chat, _| chat.conversation_search = None);
-        cx.notify();
-    }
-
     /// Starts a new conversation with the history up to `message_id` and opens it.
     pub(crate) fn fork_chat_conversation(
         &mut self,
@@ -160,6 +99,7 @@ impl AppModel {
                             true
                         });
                         if applied {
+                            model.companion.selected = Some(id.clone());
                             model.ensure_chat_composer(&id, cx);
                             model.select_view(crate::app_model::AppView::Chat, cx);
                             model.schedule_session_persistence(cx);

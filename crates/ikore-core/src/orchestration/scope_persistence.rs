@@ -510,8 +510,14 @@ impl PersistenceService {
             "UPDATE stage_failure_requests SET decision='retry_stage',resolved_at=?2,updated_at=?2 WHERE checkpoint_id=?1",
             params![command.checkpoint_id, now],
         )?;
-        let updated =
-            Self::resume_failed_stage(&tx, &current, stage, &failure.producer_job_id, &now)?;
+        let updated = Self::resume_failed_stage(
+            &tx,
+            &current,
+            stage,
+            &failure.producer_job_id,
+            "Stage retry requested by the user.",
+            &now,
+        )?;
         tx.execute(
             "UPDATE mandate_scope_requests SET state='granted',decision='grant_scope',mandate_revision=?2,decided_at=?3 WHERE id=?1 AND state='pending'",
             params![command.request_id, next.revision, now],

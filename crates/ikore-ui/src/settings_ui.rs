@@ -4,6 +4,7 @@
 //! title (`widgets::info_tip`); only short live values (a current setting, a default) stay
 //! visible under it.
 
+use crate::appearance::geometry::{Side, Surface};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -28,6 +29,8 @@ pub(crate) struct PageContent {
     pub(crate) meta: Option<SharedString>,
     pub(crate) actions: Vec<AnyElement>,
     pub(crate) sections: Vec<(&'static str, AnyElement)>,
+    /// What stays in sight under the page, such as the end of a draft.
+    pub(crate) footer: Option<AnyElement>,
 }
 
 impl PageContent {
@@ -39,6 +42,7 @@ impl PageContent {
             meta: None,
             actions: Vec::new(),
             sections: Vec::new(),
+            footer: None,
         }
     }
 
@@ -62,15 +66,38 @@ impl PageContent {
         self
     }
 
+    pub(crate) fn footer(mut self, footer: Option<AnyElement>) -> Self {
+        self.footer = footer;
+        self
+    }
+
     pub(crate) fn section(mut self, title: &'static str, body: impl IntoElement) -> Self {
         self.sections.push((title, body.into_any_element()));
         self
     }
 }
 
-/// A section: bold heading (with its explanation in an "i"), then its rows.
+/// Between a row's words and what is above and below them.
+const ROW_AIR: f32 = 9.0;
+
+/// A section: a quiet heading, as in the panels (with its explanation in an "i"), then its rows.
+/// The heading, the rows and the lines between them share one left edge.
 pub(crate) fn section(
     title: &'static str,
+    description: Option<&str>,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
+    titled_section(title, true, description, rows)
+}
+
+/// A section whose first row already says what it is: the name is only where a search lands.
+pub(crate) fn untitled_section(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+    titled_section(title, false, None, rows)
+}
+
+fn titled_section(
+    title: &'static str,
+    named: bool,
     description: Option<&str>,
     rows: Vec<AnyElement>,
 ) -> AnyElement {
@@ -80,28 +107,31 @@ pub(crate) fn section(
         .w_full()
         .flex()
         .flex_col()
+        .when(named, |section| {
+            section.child(
+                div()
+                    .mb(px(3.0))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_h(px(18.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::text_muted())
+                            .child(title),
+                    )
+                    .when_some(description.map(str::to_owned), |heading, description| {
+                        heading.child(crate::widgets::info_tip(
+                            format!("section:{title}"),
+                            description,
+                        ))
+                    }),
+            )
+        })
         .child(
             div()
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .when_some(description.map(str::to_owned), |heading, description| {
-                    heading.child(crate::widgets::info_tip(
-                        format!("section:{title}"),
-                        description,
-                    ))
-                }),
-        )
-        .child(
-            div()
-                .mt_2()
                 .flex()
                 .flex_col()
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
@@ -110,25 +140,35 @@ pub(crate) fn section(
                     div()
                         .flex()
                         .flex_col()
-                        .when(index > 0, |divider| {
-                            divider.border_t_1().border_color(theme::border())
-                        })
+                        .when(index > 0, |divider| divider.divider(Side::Top))
                         .child(row)
                 })),
         )
         .into_any_element()
 }
 
-fn row_frame(id: &str, highlighted: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn row_frame(id: &str, highlighted: bool) -> gpui::Stateful<gpui::Div> {
     let row_id = format!("settings-row:{id}");
     let selector = row_id.clone();
     div()
         .id(SharedString::from(row_id))
         .debug_selector(move || selector.clone())
-        .px_3()
-        .py_3()
-        .rounded_md()
-        .when(highlighted, |row| row.bg(theme::accent_soft()))
+        .relative()
+        .py(px(ROW_AIR))
+        // The tint reaches past the words at both sides; the words do not move.
+        .when(highlighted, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .top(px(2.0))
+                    .bottom(px(2.0))
+                    .left(px(-10.0))
+                    .right(px(-10.0))
+                    .rounded(px(8.0))
+                    .row_corners()
+                    .bg(theme::accent_soft()),
+            )
+        })
 }
 
 fn row_text(
@@ -211,7 +251,7 @@ pub(crate) fn stacked_row(
     row_frame(entry.id, highlight == Some(entry.id))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(9.0))
         .child(row_text(
             entry.id,
             entry.title.into(),
@@ -222,11 +262,57 @@ pub(crate) fn stacked_row(
         .into_any_element()
 }
 
+/// A line that comes from data (a project, a server, a permission): its words as they are, and
+/// one control on the right.
+pub(crate) fn line(text: impl Into<SharedString>, control: impl IntoElement) -> AnyElement {
+    line_about(text, None, control)
+}
+
+/// [`line`] with a command or a path after the words, quieter and in the letters of a terminal.
+pub(crate) fn line_about(
+    text: impl Into<SharedString>,
+    about: Option<String>,
+    control: impl IntoElement,
+) -> AnyElement {
+    div()
+        .min_h(px(42.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .text_sm()
+                .child(
+                    div()
+                        .min_w_0()
+                        .when(about.is_some(), |words| words.flex_shrink_0())
+                        .truncate()
+                        .child(text.into()),
+                )
+                .children(about.map(|about| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme::code_font())
+                        .text_size(px(11.5))
+                        .text_color(theme::text_muted())
+                        .child(about)
+                })),
+        )
+        .child(div().flex_shrink_0().child(control))
+        .into_any_element()
+}
+
 /// A plain line inside a section (a status, an empty state, a note).
 pub(crate) fn note(text: impl Into<SharedString>) -> AnyElement {
     div()
-        .px_3()
-        .py_2()
+        .py(px(ROW_AIR))
         .text_sm()
         .text_color(theme::text_muted())
         .child(text.into())
@@ -259,6 +345,28 @@ pub(crate) fn switch(
         .into_any_element()
 }
 
+/// [`switch`] for rows that come from data, whose ids are not known in advance.
+pub(crate) fn switch_dynamic(
+    id: String,
+    on: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    let selector = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
+        .child(crate::widgets::switch(on, true))
+        .into_any_element()
+}
+
 /// A compact picker for the right of a row: the current value and a chevron; opens the shared
 /// select menu, which draws above the modal.
 pub(crate) fn select(
@@ -283,18 +391,22 @@ pub(crate) fn select(
         .tab_index(0)
         .focus_visible(|style| style.border_color(theme::accent()))
         .relative()
-        .min_w(px(140.0))
+        .min_w(px(116.0))
         .max_w(px(280.0))
-        .h(px(34.0))
-        .px_3()
+        .h(px(30.0))
+        .pl(px(10.0))
+        .pr(px(8.0))
         .flex()
         .items_center()
         .justify_between()
         .gap_2()
-        .rounded_md()
+        .rounded(px(7.0))
+        .control_corners()
         .border_1()
         .border_color(theme::border_strong())
-        .bg(theme::canvas())
+        .control_edge(Some(theme::accent()))
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .bg(theme::surface_raised())
         .text_sm()
         .opacity(if enabled { 1.0 } else { 0.55 })
         .child(
@@ -319,9 +431,13 @@ pub(crate) fn select(
             control
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme::accent()))
-                .on_click(cx.listener(move |model, _, window, cx| {
-                    model.open_select(&id, bounds.get(), window, cx);
-                }))
+                .on_click(
+                    cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                        if !crate::select_menu::released_key(event) {
+                            model.open_select(&id, bounds.get(), window, cx);
+                        }
+                    }),
+                )
                 .on_key_down(
                     cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -364,7 +480,7 @@ pub(crate) fn segmented(
         let chosen = choice.value.clone();
         let segment_id = SharedString::from(format!("{id}:{}", choice.value));
         let selector = segment_id.clone();
-        crate::widgets::segment(
+        crate::settings_modal::ringed(
             div()
                 .id(segment_id)
                 .debug_selector(move || selector.to_string()),
@@ -383,6 +499,21 @@ pub(crate) fn segmented(
     .into_any_element()
 }
 
+/// One key and what it does: a long list, so its lines are close.
+pub(crate) fn key_line(id: &str, action: String, keys: &str) -> AnyElement {
+    let selector = format!("settings-row:{id}");
+    div()
+        .debug_selector(move || selector.clone())
+        .h(px(33.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(div().min_w_0().truncate().text_sm().child(action))
+        .child(div().flex_shrink_0().child(keycaps(keys)))
+        .into_any_element()
+}
+
 /// A drill-in row for a list item: status dot, name, a muted summary and a chevron.
 pub(crate) fn nav_row(
     id: SharedString,
@@ -396,10 +527,11 @@ pub(crate) fn nav_row(
     div()
         .id(id)
         .debug_selector(move || selector.to_string())
-        .w_full()
-        .px_3()
-        .py_3()
-        .rounded_md()
+        .mx(px(-10.0))
+        .px(px(10.0))
+        .py(px(ROW_AIR))
+        .rounded(px(8.0))
+        .row_corners()
         .flex()
         .items_center()
         .gap_3()
@@ -512,15 +644,16 @@ pub(crate) fn keycaps(keys: &str) -> AnyElement {
         .children(key_names(keys).into_iter().map(|name| {
             div()
                 .min_w(px(22.0))
+                .h(px(21.0))
                 .px_1p5()
-                .py_0p5()
                 .flex()
+                .items_center()
                 .justify_center()
-                .rounded_md()
+                .rounded(px(5.0))
                 .border_1()
                 .border_color(theme::border_strong())
                 .bg(theme::surface_raised())
-                .font_family(theme::FONT_MONO)
+                .font_family(theme::code_font())
                 .text_xs()
                 .child(name)
         }))
@@ -540,7 +673,7 @@ pub(crate) fn hint(text: impl Into<SharedString>) -> AnyElement {
 pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
     div()
         .text_sm()
-        .text_color(theme::warning())
+        .text_color(theme::words(theme::warning()))
         .child(text.into())
         .into_any_element()
 }
@@ -548,8 +681,8 @@ pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
 /// A monospace value on the right of a row.
 pub(crate) fn readout(text: impl Into<SharedString>) -> AnyElement {
     div()
-        .font_family(theme::FONT_MONO)
-        .text_sm()
+        .font_family(theme::code_font())
+        .text_size(px(12.0))
         .text_color(theme::text_muted())
         .child(text.into())
         .into_any_element()

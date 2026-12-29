@@ -129,8 +129,8 @@ fn review_inputs_card(manifest: &ReviewInputManifestV1, changed: &[String]) -> A
                 .flex_wrap()
                 .gap_2()
                 .children(counts.into_iter().map(|(class, count)| pill(format!("{count} {class}"))))
-                .child(pill(format!("{} author claim(s)", manifest.author_claims)))
-                .child(pill(format!("{} check(s)", manifest.checks.len())))
+                .child(pill(crate::widgets::plural(manifest.author_claims, "author claim", "author claims")))
+                .child(pill(crate::widgets::plural(manifest.checks.len(), "check", "checks")))
                 .child(pill(scope)),
         )
         .child(section("Review policy"))
@@ -205,7 +205,7 @@ fn review_inputs_card(manifest: &ReviewInputManifestV1, changed: &[String]) -> A
                         check.result.as_deref().unwrap_or("unknown"))))
                 })
                 .when_some(check.reason.clone(), |row, reason| row.child(detail(reason)))
-                .child(detail(format!("{} diagnostic(s){}{}", check.diagnostics,
+                .child(detail(format!("{}{}{}", crate::widgets::plural(check.diagnostics, "diagnostic", "diagnostics"),
                     if check.stdout_truncated { " · stdout truncated" } else { "" },
                     if check.stderr_truncated { " · stderr truncated" } else { "" })))
                 .children(check.limitations.iter().cloned().map(detail))
@@ -218,9 +218,10 @@ fn review_inputs_card(manifest: &ReviewInputManifestV1, changed: &[String]) -> A
             card.child(
                 div()
                     .text_xs()
-                    .text_color(theme::warning())
+                    .text_color(theme::words(theme::warning()))
                     .child(format!(
-                        "{limiting} gap(s) limit verdicts: the host turned any `supported` resting on them into `unverified`."
+                        "{} verdicts: the host turned any `supported` resting on them into `unverified`.",
+                        crate::widgets::plural(limiting, "gap limits", "gaps limit")
                     )),
             )
         })
