@@ -1637,7 +1637,17 @@ fn line(
                 // The way there shows when the line is looked at (`N189`).
                 .when(!picked, |button| button.opacity(0.0))
                 .group_hover(group, |button| button.opacity(1.0))
-                .focus_visible(|button| button.opacity(1.0).text_color(theme::text()))
+                .focus_visible(|button| {
+                    let button = button.opacity(1.0).text_color(theme::text());
+                    if crate::appearance::profiles::active().is_v4() {
+                        return button;
+                    }
+                    button
+                        .bg(theme::surface_hover())
+                        .border_2()
+                        .border_color(theme::accent())
+                        .px(px(6.0))
+                })
                 .hover(|button| button.bg(theme::surface_hover()).text_color(theme::text()))
                 .on_click(cx.listener(move |model, _, window, cx| {
                     cx.stop_propagation();
