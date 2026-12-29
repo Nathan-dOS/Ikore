@@ -907,12 +907,14 @@ fn answers(
                         .take(shown)
                         .map(|choice| answer_button(item, choice, lit, cx)),
                 )
-                // An empty piece that pushes takes a gap of its own, and that was the room the last
-                // word needed.
-                .when(v4, |line| line.child(div().flex_1()))
+                .child(if v4 {
+                    div().flex_1()
+                } else {
+                    // The room of one more gap is what the last words needed.
+                    crate::appearance::geometry::spring(6.0)
+                })
                 .when(ask, |line| {
-                    let companion = ask_companion(item, lit && (count < 3 || !state.open), cx);
-                    line.child(div().when(!v4, |end| end.ml_auto()).child(companion))
+                    line.child(ask_companion(item, lit && (count < 3 || !state.open), cx))
                 }),
         )
         .into_any_element()

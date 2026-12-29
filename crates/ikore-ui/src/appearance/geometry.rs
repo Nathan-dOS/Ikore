@@ -356,6 +356,13 @@ fn room_for_ring(
     })
 }
 
+/// The empty piece of a line that pushes the next one to its end. It gives back the `gap` that it
+/// takes as one of the pieces. An automatic margin would not do: with one, the layout forgets the
+/// gaps of the whole line.
+pub(crate) fn spring(gap: f32) -> gpui::Div {
+    div().flex_1().mr(px(-gap))
+}
+
 const EDGE_GROUP: &str = "appearance-control-edge";
 
 #[derive(Clone, Copy)]

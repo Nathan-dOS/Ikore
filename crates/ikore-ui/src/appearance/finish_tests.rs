@@ -75,6 +75,57 @@ fn finish3_an_empty_meter_never_reads_as_a_full_one() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+struct Answers;
+
+impl Render for Answers {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let answer = |name: &'static str, width: f32| {
+            div()
+                .debug_selector(move || name.into())
+                .w(px(width))
+                .h(px(26.0))
+        };
+        let line = |width: f32| {
+            div()
+                .w(px(width))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+        };
+        div()
+            .child(
+                line(312.0)
+                    .child(answer("open", 100.0))
+                    .child(answer("ask-for-more", 100.0))
+                    .child(super::geometry::spring(6.0))
+                    .child(answer("companion", 100.0)),
+            )
+            .child(
+                line(400.0)
+                    .child(answer("wide-open", 100.0))
+                    .child(super::geometry::spring(6.0))
+                    .child(answer("wide-companion", 100.0)),
+            )
+    }
+}
+
+/// The answers of a decision that fit exactly stay on one line, each with its gap, and the last
+/// one goes to the end.
+#[gpui::test]
+fn finish3_a_line_of_answers_takes_no_more_than_it_needs(cx: &mut TestAppContext) {
+    let (_, visual) = cx.add_window_view(|_, _| Answers);
+    visual.run_until_parked();
+    let left = |visual: &mut gpui::VisualTestContext, name: &'static str| {
+        let place = visual.debug_bounds(name).unwrap();
+        (f32::from(place.left()), f32::from(place.top()))
+    };
+    assert_eq!(left(visual, "open"), (0.0, 0.0));
+    assert_eq!(left(visual, "ask-for-more"), (106.0, 0.0));
+    assert_eq!(left(visual, "companion"), (212.0, 0.0));
+    assert_eq!(left(visual, "wide-companion"), (300.0, 26.0));
+}
+
 struct Meter;
 
 impl Render for Meter {
