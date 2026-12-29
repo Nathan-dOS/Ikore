@@ -193,6 +193,7 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
     let chosen = model.logs_v4.filters.branch.clone();
     let narrowed = chosen.is_some();
     crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Branch,
         "logs-branch",
         Icon::GitBranch,
         chosen.unwrap_or_else(|| "Every branch".into()),

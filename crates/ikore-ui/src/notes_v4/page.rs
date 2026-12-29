@@ -635,7 +635,7 @@ pub(crate) fn raw_words_section(
         .tab_index(0)
         .cursor_pointer()
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.text_color(theme::text()).underline())
+        .focus_link(theme::text())
         .on_click(cx.listener(|model, _, _, cx| model.notes_action(NotesAction::ToggleRaw, cx)))
         .child(icon(
             if open {

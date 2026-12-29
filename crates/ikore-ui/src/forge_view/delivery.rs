@@ -226,7 +226,12 @@ pub(super) fn delivery(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>
                     theme::warning(),
                 )))
                 .child(div().flex_1().min_w_0().child(format!(
-                    "Blocked until these are done: {}",
+                    "Blocked until {} done: {}",
+                    if pending_prereqs.len() == 1 {
+                        "this is"
+                    } else {
+                        "these are"
+                    },
                     pending_prereqs.join(", ")
                 ))),
         );

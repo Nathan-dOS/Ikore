@@ -2074,7 +2074,7 @@ fn review_row(
                 .text_color(theme::accent())
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme::accent_hover()))
-                .focus_visible(|style| style.text_color(theme::accent_hover()).underline())
+                .focus_link(theme::accent_hover())
                 .tooltip(text_tooltip(format!("Go to {}", steps::NAMES[step])))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.go_to_step(step, cx);

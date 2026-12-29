@@ -265,6 +265,11 @@ impl ProjectsSidebar {
         self.loading = false;
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_reading(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub(crate) fn unfolded(&self, entry: &ProjectSessions, open_project: bool) -> bool {
         let live = matches!(entry.state, SessionState::Waiting | SessionState::Running);
         (open_project || live) != self.toggled.contains(&entry.project.id)

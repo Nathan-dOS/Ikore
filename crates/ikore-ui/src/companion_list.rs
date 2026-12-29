@@ -113,8 +113,9 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                                 Icon::Plus,
                             )
                             // The widest letters of the looks leave the title and this on one line.
-                            .button_space(5.0, 0.0)
-                            .gap(px(4.0))
+                            .when(!crate::appearance::profiles::active().is_v4(), |button| {
+                                button.button_space(5.0, 0.0).gap(px(4.0))
+                            })
                             .flex_shrink_0(),
                         ),
                 )

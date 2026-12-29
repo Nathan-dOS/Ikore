@@ -115,6 +115,12 @@ impl AppearanceEditor {
         self.tiles.iter().position(|tile| tile.is_focused(window))
     }
 
+    /// Whether the profile with the keyboard, if one has it, is the chosen one.
+    pub(crate) fn chosen_in_focus(&self, window: &Window) -> Option<bool> {
+        self.tile_in_focus(window)
+            .map(|place| place == self.draft_place())
+    }
+
     /// The draft, the notes and the open details go away; the sample stays on its page.
     fn start_over(&mut self, look: Look, generation: u64) {
         self.draft = look;
@@ -342,7 +348,7 @@ impl AppModel {
             "end" => count - 1,
             _ => return,
         };
-        tiles[to].focus(window);
+        crate::settings_modal::focus_seen(&tiles[to], window);
         cx.stop_propagation();
         cx.notify();
     }
@@ -526,12 +532,8 @@ fn tile(model: &AppModel, place: usize, cx: &mut Context<AppModel>) -> AnyElemen
     let tile = div()
         .id(id)
         .debug_selector(move || selector.clone())
-        // Tab stops once in the list, at the chosen one, and the arrows walk it.
-        .track_focus(
-            &editor.tiles[place]
-                .clone()
-                .tab_stop(place == editor.draft_place()),
-        )
+        // Tab takes the list as one stop, at the chosen one, and the arrows walk it.
+        .track_focus(&editor.tiles[place].clone().tab_stop(true))
         .flex_1()
         .min_w_0()
         .h(px(if editor.low { 39.0 } else { 48.0 }))

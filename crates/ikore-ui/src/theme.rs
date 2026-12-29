@@ -483,6 +483,16 @@ pub fn scrim() -> Rgba {
         ThemeMode::Light => rgba(0x0f172a55),
     }
 }
+
+/// The backdrop of a window that had a darkness of its own in the v4, `before`.
+pub(crate) fn backdrop(before: u32) -> Rgba {
+    if profiles::active().is_v4() {
+        rgba(before)
+    } else {
+        scrim()
+    }
+}
+
 #[allow(dead_code)]
 pub const RADIUS_ROW: f32 = 8.0;
 #[allow(dead_code)]

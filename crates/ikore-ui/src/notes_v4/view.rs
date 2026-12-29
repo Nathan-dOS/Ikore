@@ -152,6 +152,7 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .and_then(|id| model.note_project_name(id));
     let narrowed = only.is_some();
     crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Notes,
         "notes-filter",
         Icon::Repo,
         only.unwrap_or_else(|| "All projects".into()),

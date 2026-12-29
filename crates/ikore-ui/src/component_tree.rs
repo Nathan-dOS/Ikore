@@ -632,6 +632,7 @@ fn file_list(
                 .id(SharedString::from(format!("{path}:file:{index}")))
                 .tab_index(0)
                 .min_h(px(24.0))
+                .py(px(2.0))
                 .focus_row(theme::surface_hover())
                 .flex()
                 .items_center()
@@ -769,6 +770,8 @@ pub(crate) fn option_row(
         .border_1()
         .border_color(if lit {
             theme::mix(theme::accent(), theme::border_strong(), 0.6)
+        } else if crate::appearance::profiles::active().is_v4() {
+            theme::border()
         } else {
             // A control over the soft fill of the entry: a divider is lost on it.
             theme::border_strong()

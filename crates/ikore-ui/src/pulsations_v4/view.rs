@@ -327,6 +327,15 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .into_any_element()
 }
 
+/// The sign over a lane under the pointer: a click puts its last runs side by side.
+fn compare(group: SharedString) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .opacity(0.0)
+        .group_hover(group, |style| style.opacity(1.0))
+        .child(icon(Icon::Grid, px(13.0), theme::text_muted()))
+}
+
 // ------------------------------------------------------------------ the names of the lanes
 
 fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
@@ -438,13 +447,7 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                                     .child(lane.name.clone()),
                             )
                             // Beside the name only: under it the words have the whole width.
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .opacity(0.0)
-                                    .group_hover(group, |style| style.opacity(1.0))
-                                    .child(icon(Icon::Grid, px(13.0), theme::text_muted())),
-                            ),
+                            .when(!v4, |name| name.child(compare(group.clone()))),
                     )
                     .when(big && !about.is_empty(), |words| {
                         words.child(
@@ -457,6 +460,7 @@ fn names(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                         )
                     }),
             )
+            .when(v4, |row| row.child(compare(group)))
             .when_some(open, |row, open| {
                 row.child(
                     div()
@@ -1816,6 +1820,7 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
     let chosen = model.pulsations_v4.filter.branch.clone();
     let narrowed = chosen.is_some();
     crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Branch,
         "pulsations-branch",
         Icon::GitBranch,
         chosen.unwrap_or_else(|| "Every branch".into()),

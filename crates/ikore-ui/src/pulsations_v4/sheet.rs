@@ -86,17 +86,14 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
             })
             .hover(|style| style.text_color(theme::text()))
             .focus_visible(move |style| {
-                style
-                    .bg(if profiles::active().is_v4() {
-                        theme::hover_bg()
-                    } else {
-                        theme::accent_soft()
-                    })
-                    .border_color(if selected {
-                        theme::text()
-                    } else {
-                        theme::accent()
-                    })
+                if profiles::active().is_v4() {
+                    return style.bg(theme::hover_bg());
+                }
+                style.bg(theme::accent_soft()).border_color(if selected {
+                    theme::text()
+                } else {
+                    theme::accent()
+                })
             })
             .on_click(cx.listener(move |model, _, _, cx| model.select_sheet_tab(each, cx)))
             .child(name)

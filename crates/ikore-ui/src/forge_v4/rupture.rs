@@ -705,6 +705,9 @@ fn draw(
         );
         pen.head([to, bottom + 3.0], [0.0, -1.0], 8.0, red);
         let words = match task {
+            Some(task) if crate::appearance::profiles::active().is_v4() => {
+                format!("new: “{task}” · breaks {rule}")
+            }
             // The rule comes first: a long name is what may be cut.
             Some(task) => format!("new · breaks {rule}: “{task}”"),
             None => format!("new · breaks {rule}"),

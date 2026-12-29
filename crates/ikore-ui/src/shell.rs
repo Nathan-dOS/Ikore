@@ -1483,6 +1483,7 @@ fn companion_scope_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElem
         .and_then(|id| model.companion.project_name(id))
         .map(str::to_owned);
     crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Companion,
         "companion-project-filter",
         Icon::Repo,
         name.unwrap_or_else(|| "All projects".into()),
@@ -2092,7 +2093,9 @@ pub(crate) fn rail_marker_frame(
         .items_center()
         // Beside the icon, not the middle of the button: the longest name under it takes the
         // whole width, and the bar ran into its first letter.
-        .pb(px(RAIL_NAME))
+        .when(!crate::appearance::profiles::active().is_v4(), |frame| {
+            frame.pb(px(RAIL_NAME))
+        })
         .child(
             div()
                 .ml(px(1.0))

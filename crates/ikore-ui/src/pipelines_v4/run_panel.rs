@@ -348,7 +348,7 @@ pub(crate) fn header(
                 .text_color(theme::text_muted())
                 .cursor_pointer()
                 .hover(|link| link.text_color(theme::text()))
-                .focus_visible(|link| link.text_color(theme::accent()).underline())
+                .focus_link(theme::accent())
                 .child(icon(Icon::Sparkles, px(12.0), theme::purple()))
                 .child(
                     div()

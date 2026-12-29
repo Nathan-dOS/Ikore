@@ -184,16 +184,18 @@ fn scale(pen: &mut Pen<'_>, layout: &Layout, body: Rect) {
         .find(|step| *step as f64 / pixel >= 72.0)
         .unwrap_or(12 * HOUR);
     let since = |passed: Ms| format!("+{}", duration(passed));
-    // "+1 h 10 min" is longer than the ones before it: when it would touch the next, every other
-    // line keeps its name.
+    // "+1 h 10 min" is longer than the ones before it: when it would touch the next, one line in
+    // two keeps its name, or one in as many as it takes.
     let last = (layout.length / step as f64).floor() as Ms * step;
     let widest = (1..=last / step)
         .map(|index| pen.measure(&since(index * step), Ink::new(10.5, theme::text()).mono()))
         .fold(0.0, f32::max);
-    let named = if f64::from(widest) + 10.0 > step as f64 / pixel {
-        2
-    } else {
+    let named = if profiles::active().is_v4() {
         1
+    } else {
+        ((f64::from(widest) + 10.0) / (step as f64 / pixel))
+            .ceil()
+            .max(1.0) as Ms
     };
     let mut passed = 0;
     while (passed as f64) < layout.length {

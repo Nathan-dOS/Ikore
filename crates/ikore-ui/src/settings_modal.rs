@@ -138,6 +138,8 @@ impl AppModel {
             // From the top, with the names of the groups, and down only as far as the page is.
             state.nav_scroll.set_offset(gpui::Point::default());
             state.nav_reveal = 2;
+            // The page too: the details that had scrolled it are closed by now.
+            state.scroll.set_offset(gpui::Point::default());
             state.focus_pending = true;
             state.restore_pending = false;
             state.reduced_motion = crate::motion::reduced_motion();
@@ -382,7 +384,7 @@ impl AppModel {
     }
 
     /// The arrows walk the list of pages; only a press opens one. A search lists other rows, and
-    /// Tab walks those.
+    /// Tab stops at each of those.
     fn walk_settings_nav(
         &mut self,
         event: &KeyDownEvent,
@@ -405,7 +407,7 @@ impl AppModel {
             "end" => count - 1,
             _ => return,
         };
-        state.nav[to].focus(window);
+        focus_seen(&state.nav[to], window);
         state
             .nav_scroll
             .scroll_to_item(nav_place(SettingsPage::ALL[to]));
@@ -424,9 +426,10 @@ impl AppModel {
                 if self.settings_modal.query.is_empty() {
                     self.close_settings(true, cx);
                 } else {
-                    self.settings_modal
-                        .search
-                        .update(cx, |input, cx| input.clear(cx));
+                    let search = self.settings_modal.search.clone();
+                    search.update(cx, |input, cx| input.clear(cx));
+                    // The result that had the keyboard goes away with the others.
+                    search.read(cx).focus_handle(cx).focus(window);
                 }
                 cx.stop_propagation();
             }
@@ -473,6 +476,7 @@ impl AppModel {
             .settings_modal
             .open
             .then(|| self.settings_modal.focus.clone());
+        let left = self.list_in_focus(window, cx).map(|(list, _)| list);
         // Bounded: a frame never has more stops than this, and a trap with no stop inside must
         // not spin.
         for _ in 0..256 {
@@ -483,10 +487,27 @@ impl AppModel {
             }
             match &trap {
                 Some(modal) if !modal.contains_focused(window, cx) => continue,
-                _ => break,
+                Some(_) => match self.list_in_focus(window, cx) {
+                    // A list is one stop, at what is chosen in it; the arrows walk the rest.
+                    Some((list, chosen)) if left == Some(list) || !chosen => continue,
+                    _ => break,
+                },
+                None => break,
             }
         }
         cx.notify();
+    }
+
+    /// The list of Settings that has the keyboard, and whether it is on what is chosen there.
+    fn list_in_focus(&self, window: &Window, cx: &App) -> Option<(List, bool)> {
+        if let Some(chosen) = self.appearance_editor.chosen_in_focus(window) {
+            return Some((List::Profiles, chosen));
+        }
+        if self.settings_modal.results.is_some() {
+            return None;
+        }
+        let page = self.settings_modal.page_in_focus(window)?;
+        Some((List::Pages, page == self.settings.read(cx).page))
     }
 
     #[cfg(test)]
@@ -617,6 +638,21 @@ impl AppModel {
             .into_any_element(),
         )
     }
+}
+
+/// The lists of Settings that Tab takes as one stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    Pages,
+    Profiles,
+}
+
+/// Gives the keyboard to a stop of the frame on screen, with its ring. GPUI takes the ring away
+/// when the focus is given by code, and only its own two steps bring it back.
+pub(crate) fn focus_seen(stop: &FocusHandle, window: &mut Window) {
+    stop.focus(window);
+    window.focus_next();
+    window.focus_prev();
 }
 
 fn page_index(page: SettingsPage) -> usize {
@@ -799,10 +835,7 @@ fn nav_item(
 ) -> AnyElement {
     let selected = page == current;
     let state = &model.settings_modal;
-    // Tab stops once in the whole list, at the open page; among the results, at each.
-    let focus = state.nav[page_index(page)]
-        .clone()
-        .tab_stop(selected || state.results.is_some());
+    let focus = state.nav[page_index(page)].clone().tab_stop(true);
     let id = format!("settings-nav:{}", page.id());
     let selector = id.clone();
     let ink = if selected {

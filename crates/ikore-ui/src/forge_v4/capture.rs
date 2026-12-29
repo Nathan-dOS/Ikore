@@ -127,7 +127,7 @@ pub(crate) fn overlay(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
             .items_center()
             .justify_center()
             .occlude()
-            .bg(theme::scrim())
+            .bg(theme::backdrop(0x0000_008c))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|model, _, _, cx| {
@@ -275,7 +275,7 @@ fn after(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> Div {
         .text_color(theme::text_muted())
         .cursor_pointer()
         .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.text_color(theme::text()).underline())
+        .focus_link(theme::text())
         .on_click(cx.listener(move |model, _, _, cx| {
             let state = &mut model.forge_v4;
             state.after_open = (state.after_open != Some(index)).then_some(index);

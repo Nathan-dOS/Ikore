@@ -75,6 +75,39 @@ fn finish3_an_empty_meter_never_reads_as_a_full_one() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+struct Meter;
+
+impl Render for Meter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(200.0))
+            .child(crate::forge_v4::view::meter(0.0, 4.0).debug_selector(|| "meter".into()))
+    }
+}
+
+/// There the rest of the way is a line across the middle, and only there.
+#[gpui::test]
+fn finish3_the_rest_of_a_meter_is_a_line_in_high_contrast(cx: &mut TestAppContext) {
+    let _guard = ThemeTestGuard::new();
+    for profile in &PROFILES {
+        profiles::set_active(Look {
+            profile,
+            mode: ThemeMode::Light,
+        });
+        let (_, visual) = cx.add_window_view(|_, _| Meter);
+        visual.run_until_parked();
+        let meter = visual.debug_bounds("meter").unwrap();
+        let line = visual.debug_bounds("track-line");
+        if profile.id() == "high-contrast" {
+            let line = line.unwrap();
+            assert_eq!(line.size, gpui::size(px(200.0), px(1.0)));
+            assert!(line.top() > meter.top() && line.bottom() < meter.bottom());
+        } else {
+            assert!(line.is_none(), "{}", profile.id());
+        }
+    }
+}
+
 /// The list of projects stands on the canvas, where the soft fill of four light looks is all but
 /// the canvas itself: the row under the pointer showed more than the chosen one.
 #[test]
@@ -134,7 +167,9 @@ fn product_lines() -> Vec<(String, String)> {
             if !name.ends_with(".rs") || name.contains("test") || name.starts_with("demo") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap();
+            let text = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("\r\n", "\n");
             let product = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
             let place = path.strip_prefix(&root).unwrap().to_string_lossy();
             for (number, line) in product.lines().enumerate() {
@@ -198,8 +233,9 @@ fn finish3_a_checkbox_is_square_in_every_look() {
 /// ones that do not, a bar on the edge, and a square with its icon in the middle.
 struct Rows;
 
-const ROWS: [&str; 8] = [
-    "insets", "rems", "thin", "bare", "square", "bar", "fixed", "bordered",
+const ROWS: [&str; 12] = [
+    "insets", "rems", "thin", "bare", "square", "bar", "fixed", "bordered", "least", "most",
+    "lined", "node",
 ];
 
 impl Render for Rows {
@@ -228,6 +264,16 @@ impl Render for Rows {
                     .px(px(9.0))
                     .py(px(7.0))
                     .focus_row(ground)
+                    .relative()
+                    .child(
+                        div()
+                            .debug_selector(|| "edge".into())
+                            .absolute()
+                            .left_0()
+                            .top(px(6.0))
+                            .w(px(3.0))
+                            .h(px(8.0)),
+                    )
                     .child(word("insets")),
             )
             .child(
@@ -282,6 +328,44 @@ impl Render for Rows {
                     .focus_row(ground)
                     .child(word("bordered")),
             )
+            .child(
+                row("least")
+                    .min_h(px(18.0))
+                    .py(px(2.0))
+                    .flex()
+                    .items_center()
+                    .focus_row(ground)
+                    .child(word("least")),
+            )
+            .child(
+                div().h(px(40.0)).flex().flex_col().justify_center().child(
+                    row("most")
+                        .flex_1()
+                        .max_h(px(20.0))
+                        .flex()
+                        .items_center()
+                        .focus_row(ground)
+                        .child(word("most")),
+                ),
+            )
+            .child(
+                row("lined")
+                    .h(px(34.0))
+                    .px(px(15.0))
+                    .divider(super::geometry::Side::Top)
+                    .flex()
+                    .items_center()
+                    .focus_row(ground)
+                    .child(word("lined")),
+            )
+            .child(
+                crate::sheet::row("node", crate::sheet::Node::Choice, (true, true), false)
+                    .tab_index(0)
+                    .focus_row(ground)
+                    .child(word("node")),
+            )
+            // What every row above pushes, if it grows.
+            .child(div().debug_selector(|| "end-word".into()).size(px(10.0)))
     }
 }
 
@@ -302,14 +386,29 @@ fn finish3_the_focus_ring_of_a_row_moves_nothing(cx: &mut TestAppContext) {
             visual.debug_bounds(name).unwrap()
         };
         let words = |visual: &mut gpui::VisualTestContext| {
-            ROWS.map(|name| place(visual, format!("{name}-word")))
+            let mut all = ROWS
+                .map(|name| place(visual, format!("{name}-word")))
+                .to_vec();
+            all.push(place(visual, "end-word".into()));
+            all.push(place(visual, "sheet-node".into()));
+            all
         };
         let resting = words(visual);
+        let edge = place(visual, "edge".into());
+        assert_eq!(place(visual, "sheet-node".into()).size.height, px(34.0));
         for name in ROWS {
             visual.update(|window, _| window.focus_next());
             visual.simulate_keystrokes("shift");
             visual.run_until_parked();
             assert_eq!(words(visual), resting, "{} {name}", profile.id());
+            // The ring is there: a mark on the very edge of the first row stands inside it.
+            let inside = if name == ROWS[0] { px(2.0) } else { px(0.0) };
+            assert_eq!(
+                place(visual, "edge".into()).left() - edge.left(),
+                inside,
+                "{} {name}",
+                profile.id()
+            );
         }
     }
 }

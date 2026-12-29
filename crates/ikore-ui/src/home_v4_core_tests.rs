@@ -245,17 +245,18 @@ fn a_reading_on_its_way_does_not_empty_the_demonstration(cx: &mut TestAppContext
         model.home_v4.forget_reading();
         model.refresh_home(cx);
         assert!(model.home_v4.is_reading());
+        model.refresh_needs_you(cx);
+        model.refresh_projects_sidebar(cx);
         drop(model.detach_core(cx));
+        // A task that was let go never answers: there is nothing to wait for.
+        assert!(!model.home_v4.is_reading());
+        assert!(!model.needs_you.is_reading());
+        assert!(!model.projects_sidebar.is_reading());
         model.seed_home_demo(false, cx);
         model.home_v4.projects.len()
     });
     assert!(shown > 1);
-    // Long enough for the answer of the empty database to come.
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    while Instant::now() < deadline {
-        visual.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    visual.run_until_parked();
     model.read_with(visual, |model, _| {
         assert_eq!(model.home_v4.projects.len(), shown);
     });

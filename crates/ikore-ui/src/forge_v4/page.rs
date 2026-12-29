@@ -320,9 +320,7 @@ fn criterion(
                                             .tab_index(0)
                                             .cursor_pointer()
                                             .hover(|style| style.text_color(theme::accent()))
-                                            .focus_visible(|style| {
-                                                style.text_color(theme::accent()).underline()
-                                            })
+                                            .focus_link(theme::accent())
                                             .tooltip(super::view::whole_words(format!(
                                                 "{}\nOpens the run in Logs.",
                                                 proof.summary

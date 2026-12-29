@@ -294,6 +294,11 @@ impl NeedsYouState {
         self.loading = false;
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_reading(&self) -> bool {
+        self.task.is_some()
+    }
+
     /// Shows a list that no core stands behind.
     pub(crate) fn seed(&mut self, items: Vec<NeedsYouItem>) {
         self.loaded = false;

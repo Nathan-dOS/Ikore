@@ -511,6 +511,7 @@ fn permissions(
 fn permission_row(label: &'static str, held: Option<bool>) -> gpui::Div {
     div()
         .min_h(px(30.0))
+        .py(px(2.0))
         .flex()
         .items_center()
         .gap(px(8.0))

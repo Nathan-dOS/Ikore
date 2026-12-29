@@ -804,7 +804,7 @@ fn occurrence_row(
                             model.open_log_event(spot, grows.clone(), cx);
                         }))
                         .child(place(model, row_key))
-                        .child(quiet_mono(TIME, when(block.at, now)))
+                        .child(quiet_mono(time_width(96.0), when(block.at, now)))
                         .child(
                             div()
                                 .w(px(84.0))
@@ -829,7 +829,13 @@ fn occurrence_row(
 }
 
 /// "yesterday 10:46" in the widest letters of the looks: a cut one loses its minutes.
-const TIME: f32 = 104.0;
+fn time_width(before: f32) -> f32 {
+    if crate::appearance::profiles::active().is_v4() {
+        before
+    } else {
+        104.0
+    }
+}
 
 fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppModel>) -> AnyElement {
     let book = &model.logs_v4.book;
@@ -860,7 +866,7 @@ fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppMod
             model.open_log_event(spot, grows.clone(), cx);
         }))
         .child(place(model, row_key))
-        .child(quiet_mono(TIME, when(block.at, now)))
+        .child(quiet_mono(time_width(100.0), when(block.at, now)))
         .child(
             div()
                 .flex_shrink_0()

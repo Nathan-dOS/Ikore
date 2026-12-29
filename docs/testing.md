@@ -1638,3 +1638,18 @@ Run `cargo nextest run --locked --workspace -E 'test(live_icon) or test(rail_tes
 ### 4G technical views (12H)
 
 Run `cargo nt --profile strict -E 'package(ikore-ui) & (test(/appearance/) | test(=agents_view::tests::agents_strings_are_english))'` with four test threads. Exercise the Workspace tab widths against the text system, both profile orders for the author gutter, reverse mouse selection, CRLF and tab clipboard contents, UTF-16 composition, the dirty editor across all twelve looks, 6-digit line numbers, code, log, data-tree, search-hit, notice-strip, file-tree, pill (`pill_ink`/`pill_ground`), selected-link, and agent-console stdout contrast, recorded terminal output, dashed variable slots, zero-shift keyboard focus on Logs segments (`ringed_padded`), and 2 px control outlines/dividers across Logs and Review. Compare real views with the matching Settings examples in both motion modes and verify 11-scenario paired release latency (`idle`, `shell-single-page`, `forge-scale`, `pulsations-scale`, `dock-three-streams`, `workspace-scale`, `logs-scale`, `review-large-diff`, `agent-dock-streams`, `appearance-preview`, `appearance-apply`) on an idle machine. See the [12H evidence](../quality/f28-4g-technical-validation-2026-12-28.md).
+
+### 4G finish and acceptance (12I)
+
+Run `cargo nt --profile strict -E 'package(ikore-ui) & test(/finish3/)'` for what the joint review of every screen left behind, always over the twelve looks:
+
+- **Meters and steps** (`Surface::track`, `Surface::unfilled`): where the divider is as strong as a mark, the empty part of a bar is a line and the step to come is a ring. Never fill the rest of a meter with `theme::border()` by hand.
+- **The chosen row on the canvas** (`theme::chosen_on_canvas`): it shows at least three quarters of what the row under the pointer does.
+- **The keyboard** (`Surface::focus_row`): a row, a line or an icon with no border of its own takes a 2 px ring and nothing moves. Call it after the insets, the size and the border of the element, which it reads. A text link takes an underline.
+- **The page list of Settings** (`every_page_opens_without_a_pointer`): one stop for Tab, the arrows walk it, and only a press opens. Among the results of a search Tab stops at each.
+- **Small squares** (`Surface::mark_corners`): a checkbox or the square of a run keeps its shape in the round looks.
+- **The rounds on a cell of Pulsations** (`grid::number_on`): 4.5 to 1 over the fill, 7 to 1 in High Contrast.
+- **The words**: no `(s)` in a sentence of the app (`widgets::plural`), and one backdrop for every window (`theme::scrim`).
+- **A demonstration keeps its data** (`home_v4_core_tests`): detaching the core drops the readings on their way. Before that, an empty reading that came late emptied the Home of a capture.
+
+[12I acceptance record](../quality/f28-4g-acceptance-2026-12-29.md).

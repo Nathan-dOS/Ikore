@@ -497,7 +497,7 @@ fn foot(id: &'static str, glyph: Icon, words: String) -> gpui::Stateful<Div> {
         .text_color(theme::text_muted())
         .cursor_pointer()
         .hover(|row| row.bg(theme::hover_bg()).text_color(theme::text()))
-        .focus_visible(|row| row.bg(theme::hover_bg()).text_color(theme::text()))
+        .focus_row_lit(theme::hover_bg())
         .child(icon(glyph, px(MARK), theme::text_subtle()))
         .child(words)
 }
@@ -1206,7 +1206,7 @@ fn lane(
         .min_w_0()
         .cursor_pointer()
         .hover(|name| name.text_color(theme::accent()))
-        .focus_visible(|name| name.text_color(theme::accent()).underline())
+        .focus_link(theme::accent())
         .tooltip(text_tooltip(if only {
             "Show every project again".to_owned()
         } else {
@@ -1749,7 +1749,7 @@ fn week(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Div {
                     .row_corners()
                     .cursor_pointer()
                     .hover(|link| link.text_color(theme::text()).bg(theme::hover_bg()))
-                    .focus_row(theme::hover_bg())
+                    .focus_row_lit(theme::hover_bg())
                     .on_click(cx.listener(|model, _, _, cx| model.show_home_chart(None, cx)))
                     .child("See the charts"),
             ),
@@ -1830,6 +1830,7 @@ pub(crate) fn project_filter(model: &AppModel, cx: &mut Context<AppModel>) -> An
     let state = &model.home_v4;
     let only = state.filter.as_deref().and_then(|id| state.project(id));
     crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Home,
         "home-filter",
         Icon::Repo,
         only.map_or_else(|| "All projects".to_owned(), |only| only.name.clone()),

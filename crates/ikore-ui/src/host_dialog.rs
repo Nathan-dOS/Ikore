@@ -227,7 +227,7 @@ impl AppModel {
             .items_center()
             .justify_center()
             .occlude()
-            .bg(theme::scrim());
+            .bg(theme::backdrop(0x0000_0088));
         let flow = self.safety.flow;
         if let Some(prompt) = flow.prompt() {
             return Some(

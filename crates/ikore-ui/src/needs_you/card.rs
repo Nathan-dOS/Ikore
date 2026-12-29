@@ -984,7 +984,9 @@ fn ask_companion(item: &NeedsYouItem, named: bool, cx: &mut Context<AppModel>) -
         },
     )
     // It stays on the line of the answers with the widest letters of the looks.
-    .button_space(5.0, 0.0)
+    .when(!crate::appearance::profiles::active().is_v4(), |button| {
+        button.button_space(5.0, 0.0)
+    })
     .flex_row_reverse()
     .child(div().size(px(7.0)).rounded_full().bg(gpui::linear_gradient(
         135.0,

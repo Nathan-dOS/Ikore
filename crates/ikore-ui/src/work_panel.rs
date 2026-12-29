@@ -341,7 +341,11 @@ pub(crate) fn tab_frame(selector: String, selected: bool) -> gpui::Stateful<gpui
         })
         .hover(|style| style.text_color(theme::text()))
         .focus_visible(move |style| {
-            style.bg(theme::accent_soft()).border_color(if selected {
+            let style = style.bg(theme::accent_soft());
+            if crate::appearance::profiles::active().is_v4() {
+                return style;
+            }
+            style.border_color(if selected {
                 theme::text()
             } else {
                 theme::accent()

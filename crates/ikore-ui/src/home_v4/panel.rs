@@ -606,10 +606,17 @@ fn story(project: &Project, index: usize, now: Ms) -> AnyElement {
                 .skip(skipped)
                 .zip(days)
                 .map(|(moment, day)| {
+                    // The v4 says the day on every line of a run that is not of today.
+                    let v4 = crate::appearance::profiles::active().is_v4();
+                    let time = if v4 && day_name(moment.at, now) != "today" {
+                        time_words(when(moment.at, now)).w(px(82.0))
+                    } else {
+                        time_words(clock(moment.at)).w(px(36.0))
+                    };
                     div()
                         .flex()
                         .flex_col()
-                        .children(day.map(|day| {
+                        .children(day.filter(|_| !v4).map(|day| {
                             div()
                                 .pt(px(4.0))
                                 .text_size(px(11.0))
@@ -624,7 +631,7 @@ fn story(project: &Project, index: usize, now: Ms) -> AnyElement {
                                 .py(px(3.0))
                                 .text_size(px(12.5))
                                 .line_height(px(17.0))
-                                .child(time_words(clock(moment.at)).w(px(36.0)))
+                                .child(time)
                                 .child(div().flex_1().min_w_0().child(moment.text)),
                         )
                 }),
