@@ -630,8 +630,12 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
             Icon::TriangleAlert,
             theme::danger(),
             format!(
-                "Architecture conformance: {} blocking conflict(s)",
-                finding.blocking
+                "Architecture conformance: {}",
+                crate::widgets::plural(
+                    finding.blocking as usize,
+                    "blocking conflict",
+                    "blocking conflicts"
+                )
             ),
         )
     } else if !finding.conflicts.is_empty() && finding.resolution != PreflightResolution::Dismissed
@@ -689,9 +693,9 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
                 )
                 .child(mono_pill(
                     format!(
-                        "{} · {} file(s)",
+                        "{} · {}",
                         finding.inputs.state.as_str(),
-                        finding.inputs.delivered().count()
+                        crate::widgets::plural(finding.inputs.delivered().count(), "file", "files")
                     ),
                     theme::surface(),
                     icon_color,

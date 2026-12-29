@@ -16,6 +16,7 @@ use ikore_core::persistence_service::{
 
 use super::backend::{ChargeAct, ChargeReading};
 use crate::app_model::{AppModel, AppView};
+use crate::appearance::geometry::Surface;
 use crate::pulsations_v4::history::{duration, tokens};
 use crate::theme;
 use crate::widgets::{ButtonVariant, info_tip, small_btn, switch};
@@ -657,17 +658,12 @@ fn fact(name: &'static str, value: String, more: Option<AnyElement>) -> AnyEleme
 }
 
 fn bar(part: f32) -> AnyElement {
-    let track = if crate::appearance::profiles::active().is_v4() {
-        theme::border()
-    } else {
-        theme::rail_marker_bg()
-    };
     div()
         .debug_selector(|| "charge-bar".into())
         .h(px(4.0))
         .flex_shrink_0()
         .rounded_full()
-        .bg(track)
+        .track(theme::border())
         .overflow_hidden()
         .child(
             div()
@@ -789,7 +785,6 @@ pub(crate) fn onboarding(
         .children(
             ways.into_iter()
                 .map(|(id, title, text, choice, suggested)| {
-                    use crate::appearance::geometry::Surface;
                     let selector = format!("onboarding:{place}:{id}");
                     let v4 = crate::appearance::profiles::active().is_v4();
                     div()
@@ -944,7 +939,6 @@ fn left_out(counts: &ChargeCountsV1, open: bool, cx: &mut Context<AppModel>) -> 
     if files == 0 {
         return Vec::new();
     }
-    use crate::appearance::geometry::Surface;
     let v4 = crate::appearance::profiles::active().is_v4();
     let more = div()
         .id("charge-left-out")
@@ -1060,7 +1054,6 @@ fn limits(
                 .into_any_element(),
         );
     }
-    use crate::appearance::geometry::Surface;
     let v4 = crate::appearance::profiles::active().is_v4();
     lines.push(
         div()

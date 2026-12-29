@@ -361,7 +361,10 @@ pub(crate) fn catalog_items(model: &AppModel, cx: &gpui::App) -> Vec<PaletteItem
             id: format!("pipeline:{}", pipeline.id),
             group: PaletteGroup::Pipelines,
             title: pipeline.name.clone(),
-            subtitle: format!("Pipeline · {} stage(s)", pipeline.definition.steps.len()),
+            subtitle: format!(
+                "Pipeline · {}",
+                crate::widgets::plural(pipeline.definition.steps.len(), "stage", "stages")
+            ),
             keywords: format!("pipeline workflow {}", pipeline.id),
             icon: Icon::Workflow,
             command: UiCommand::SelectPipeline(pipeline.id.clone()),

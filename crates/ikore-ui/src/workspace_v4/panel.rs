@@ -355,7 +355,6 @@ fn file_tab(
             .rounded_full()
             .border_1()
             .border_color(theme::border())
-            .frame()
             .bg(theme::surface_raised())
             .text_size(px(11.5))
             .text_color(theme::words(ink))

@@ -525,8 +525,9 @@ impl VaultModel {
             self.selected_path = Some(response.renamed_to.clone().into());
         }
         self.notice = Some(format!(
-            "Renamed to {} · {} reference(s) updated",
-            response.renamed_to, response.updated_references
+            "Renamed to {} · {} updated",
+            response.renamed_to,
+            crate::widgets::plural(response.updated_references, "reference", "references")
         ));
         self.renaming = false;
         self.error = None;

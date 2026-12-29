@@ -85,11 +85,14 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
                 theme::text_muted()
             })
             .hover(|style| style.text_color(theme::text()))
-            .focus_visible(|style| {
-                style.bg(if profiles::active().is_v4() {
-                    theme::hover_bg()
+            .focus_visible(move |style| {
+                if profiles::active().is_v4() {
+                    return style.bg(theme::hover_bg());
+                }
+                style.bg(theme::accent_soft()).border_color(if selected {
+                    theme::text()
                 } else {
-                    theme::accent_soft()
+                    theme::accent()
                 })
             })
             .on_click(cx.listener(move |model, _, _, cx| model.select_sheet_tab(each, cx)))

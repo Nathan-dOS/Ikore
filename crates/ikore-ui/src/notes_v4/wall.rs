@@ -669,7 +669,7 @@ fn header(
                     .text_color(theme::text_muted())
                     .bg(theme::surface_hover())
             })
-            .focus_visible(|style| style.bg(theme::surface_hover()))
+            .focus_row(theme::surface_hover())
             .on_click(cx.listener(|model, _, _, cx| {
                 model.notes_action(NotesAction::ToggleArchived, cx);
             }))

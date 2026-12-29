@@ -392,7 +392,7 @@ fn track(part: f32) -> Div {
             .h(px(4.0))
             .w_full()
             .rounded_full()
-            .bg(theme::surface_raised())
+            .track(theme::surface_raised())
             .child(
                 div()
                     .h_full()

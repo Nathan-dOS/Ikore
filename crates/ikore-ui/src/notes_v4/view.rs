@@ -150,71 +150,17 @@ pub(crate) fn project_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
         .filter
         .as_deref()
         .and_then(|id| model.note_project_name(id));
-    let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-    let (measured, keyed) = (bounds.clone(), bounds.clone());
-    // Every project is the lit choice, as the prototype has it.
-    let all = only.is_none();
-    let ink = if all {
-        theme::accent()
-    } else {
-        theme::text_muted()
-    };
-    div()
-        .id("notes-filter")
-        .debug_selector(|| "notes-filter".into())
-        .relative()
-        .flex_shrink_0()
-        .tab_index(0)
-        .h(px(24.0))
-        .px(px(9.0))
-        .rounded(px(12.0))
-        .control_corners()
-        .border_1()
-        .border_color(if all {
-            theme::mix(theme::accent(), theme::border_strong(), 0.55)
-        } else {
-            theme::border_strong()
-        })
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(12.5))
-        .text_color(if all { theme::accent() } else { theme::text() })
-        .cursor_pointer()
-        .hover(|chip| chip.bg(theme::surface_hover()))
-        .focus_visible(|chip| chip.border_color(theme::accent()))
-        .control_space(9., 0., theme::accent())
-        .child(
-            canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
-        )
-        .child(icon(
-            if all { Icon::Network } else { Icon::Folder },
-            px(12.0),
-            ink,
-        ))
-        .child(
-            div()
-                .max_w(px(180.0))
-                .truncate()
-                .child(only.unwrap_or_else(|| "All projects".into())),
-        )
-        .child(icon(Icon::ChevronDown, px(11.0), ink))
-        .on_click(
-            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
-                if !crate::select_menu::released_key(event) {
-                    model.open_select("notes-filter", bounds.get(), window, cx);
-                }
-            }),
-        )
-        .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
-                model.open_select("notes-filter", keyed.get(), window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .into_any_element()
+    let narrowed = only.is_some();
+    crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Notes,
+        "notes-filter",
+        Icon::Repo,
+        only.unwrap_or_else(|| "All projects".into()),
+        narrowed,
+        &Default::default(),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// What comes after "Notes" on the top line: the review, or the open note.

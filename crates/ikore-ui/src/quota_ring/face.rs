@@ -197,7 +197,7 @@ pub(super) fn inner_tone(mode: ThemeMode) -> f32 {
 }
 
 /// Contrast of two colours, as WCAG measures it.
-pub(super) fn contrast(a: Rgba, b: Rgba) -> f32 {
+pub(crate) fn contrast(a: Rgba, b: Rgba) -> f32 {
     let light = |color: Rgba| {
         let part = |value: f32| {
             if value <= 0.040_45 {

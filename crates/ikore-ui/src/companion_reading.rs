@@ -114,9 +114,7 @@ pub(crate) fn attachment_state(model: &AppModel, attachment: &Attachment) -> Str
     }
 }
 
-pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
+pub(crate) use crate::widgets::plural;
 
 /// The card of what the conversation is about, with its way there.
 fn attachment_card(
@@ -807,7 +805,7 @@ pub(crate) fn suggestions(
                 .tab_index(0)
                 .rounded(px(9.0))
                 .control_corners()
-                .focus_visible(|row| row.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .text_size(px(12.5))
                 .text_color(theme::text_muted())
                 .on_click(cx.listener(move |model, _, _, cx| {

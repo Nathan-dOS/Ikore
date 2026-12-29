@@ -705,7 +705,11 @@ fn draw(
         );
         pen.head([to, bottom + 3.0], [0.0, -1.0], 8.0, red);
         let words = match task {
-            Some(task) => format!("new: “{task}” · breaks {rule}"),
+            Some(task) if crate::appearance::profiles::active().is_v4() => {
+                format!("new: “{task}” · breaks {rule}")
+            }
+            // The rule comes first: a long name is what may be cut.
+            Some(task) => format!("new · breaks {rule}: “{task}”"),
             None => format!("new · breaks {rule}"),
         };
         pen.write(
@@ -1357,7 +1361,7 @@ fn ways(
                             .tab_index(0)
                             .cursor_pointer()
                             .hover(|style| style.bg(theme::hover_bg()))
-                            .focus_visible(|style| style.bg(theme::hover_bg()))
+                            .focus_row(theme::hover_bg())
                             .on_click(cx.listener(move |model, _, _, cx| {
                                 if let Some(rupture) = &mut model.forge_v4.journey.rupture {
                                     rupture.way = Some(each);

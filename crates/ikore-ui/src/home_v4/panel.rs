@@ -321,7 +321,7 @@ fn on_now(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                     .text_size(px(12.5))
                     .cursor_pointer()
                     .hover(|row| row.bg(theme::hover_bg()))
-                    .focus_visible(|row| row.bg(theme::hover_bg()))
+                    .focus_row(theme::hover_bg())
                     .on_click(cx.listener(move |model, _, _, cx| {
                         model.pick_on_home(
                             Some(Picked::Run {
@@ -571,10 +571,28 @@ fn time_words(text: String) -> Div {
         .child(text)
 }
 
+/// The day over the first moment of each one, and none when everything was today.
+pub(crate) fn days_told(days: impl Iterator<Item = String>) -> Vec<Option<String>> {
+    let mut before = "today".to_owned();
+    days.map(|day| {
+        let told = (day != before).then(|| day.clone());
+        before = day;
+        told
+    })
+    .collect()
+}
+
 /// What happened in the run, in order, the end always there.
 fn story(project: &Project, index: usize, now: Ms) -> AnyElement {
     let moments = project.pulses.story(index);
     let skipped = moments.len().saturating_sub(STEPS);
+    // The hour is enough for a run of today. One that began before says each day once.
+    let days: Vec<Option<String>> = days_told(
+        moments
+            .iter()
+            .skip(skipped)
+            .map(|moment| day_name(moment.at, now)),
+    );
     section("The run", None)
         .when(skipped > 0, |section| {
             section.child(note(format!(
@@ -582,23 +600,42 @@ fn story(project: &Project, index: usize, now: Ms) -> AnyElement {
                 words::count(skipped, "step", "steps")
             )))
         })
-        .children(moments.into_iter().skip(skipped).map(|moment| {
-            // The hour is enough for a run of today.
-            let time = if day_name(moment.at, now) == "today" {
-                time_words(clock(moment.at)).w(px(36.0))
-            } else {
-                time_words(when(moment.at, now)).w(px(82.0))
-            };
-            div()
-                .flex()
-                .items_start()
-                .gap(px(10.0))
-                .py(px(3.0))
-                .text_size(px(12.5))
-                .line_height(px(17.0))
-                .child(time)
-                .child(div().flex_1().min_w_0().child(moment.text))
-        }))
+        .children(
+            moments
+                .into_iter()
+                .skip(skipped)
+                .zip(days)
+                .map(|(moment, day)| {
+                    // The v4 says the day on every line of a run that is not of today.
+                    let v4 = crate::appearance::profiles::active().is_v4();
+                    let time = if v4 && day_name(moment.at, now) != "today" {
+                        time_words(when(moment.at, now)).w(px(82.0))
+                    } else {
+                        time_words(clock(moment.at)).w(px(36.0))
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(day.filter(|_| !v4).map(|day| {
+                            div()
+                                .pt(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(theme::text_subtle())
+                                .child(day)
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(10.0))
+                                .py(px(3.0))
+                                .text_size(px(12.5))
+                                .line_height(px(17.0))
+                                .child(time)
+                                .child(div().flex_1().min_w_0().child(moment.text)),
+                        )
+                }),
+        )
         .into_any_element()
 }
 

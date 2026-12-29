@@ -15,7 +15,7 @@ mod tests;
 
 pub(crate) use card::{card, rings};
 pub(crate) use draw::{Ring, load_asset};
-pub(crate) use face::LOW_PERCENT;
+pub(crate) use face::{LOW_PERCENT, contrast};
 pub(crate) use reading::{Account, Bar, Reading};
 pub(crate) use rows::parts;
 

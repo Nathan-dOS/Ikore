@@ -36,9 +36,9 @@ fn stage_word(stage: PulsationStage) -> &'static str {
 /// The notice that opens the Review tab.
 pub(crate) fn scope_request_notice(request: &ScopeRequestView) -> String {
     format!(
-        "{} needs write access to {} file(s)",
+        "{} needs write access to {}",
         stage_word(request.stage),
-        request.accepted.len()
+        crate::widgets::plural(request.accepted.len(), "file", "files")
     )
 }
 
@@ -208,8 +208,12 @@ pub(crate) fn scope_request_card(request: &ScopeRequestView) -> AnyElement {
                     format!("Risk stays {}", risk_word(request.risk_before))
                 })
                 .child(div().text_color(theme::text_muted()).child(format!(
-                    "{} extra invocation(s) left in the stage budget",
-                    request.remaining_extra_invocations
+                    "{} left in the stage budget",
+                    crate::widgets::plural(
+                        request.remaining_extra_invocations as usize,
+                        "extra invocation",
+                        "extra invocations"
+                    )
                 ))),
         )
         .into_any_element()

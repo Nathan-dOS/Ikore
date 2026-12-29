@@ -720,3 +720,19 @@ fn everything_stays_inside_its_band_at_every_width(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// "yesterday 22:50" did not fit beside the words, and the hours of today began elsewhere.
+#[test]
+fn a_run_that_began_yesterday_says_each_day_once() {
+    let told = |days: &[&str]| {
+        crate::home_v4::panel::days_told(days.iter().map(|day| (*day).to_owned()))
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&["today", "today"]), ["", ""]);
+    assert_eq!(
+        told(&["yesterday", "yesterday", "today", "today"]),
+        ["yesterday", "", "today", ""]
+    );
+}

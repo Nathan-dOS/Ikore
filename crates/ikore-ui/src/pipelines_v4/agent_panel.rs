@@ -306,7 +306,7 @@ fn model_field(
                         .text_size(px(12.5))
                         .cursor_pointer()
                         .hover(|row| row.bg(theme::surface_hover()))
-                        .focus_visible(|row| row.bg(theme::accent_soft()))
+                        .focus_row(theme::accent_soft())
                         .on_click(cx.listener(move |model, _, _, cx| {
                             let (backend, name) = chosen.clone();
                             model.change_agent_in_file(&choice.0, &choice.1, cx, |agent| {
@@ -436,7 +436,7 @@ fn permissions(
             .when(editable, |row| {
                 row.tab_index(0)
                     .cursor_pointer()
-                    .focus_visible(|row| row.bg(theme::accent_soft()))
+                    .focus_row(theme::accent_soft())
                     .on_click(cx.listener(move |model, _, _, cx| {
                         model.change_agent_in_file(&target.0, &target.1, cx, |agent| {
                             set(agent, !on);
@@ -511,6 +511,9 @@ fn permissions(
 fn permission_row(label: &'static str, held: Option<bool>) -> gpui::Div {
     div()
         .min_h(px(30.0))
+        .when(!crate::appearance::profiles::active().is_v4(), |row| {
+            row.py(px(2.0))
+        })
         .flex()
         .items_center()
         .gap(px(8.0))

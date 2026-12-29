@@ -1397,7 +1397,7 @@ fn another(
                                     .text_size(px(13.0))
                                     .cursor_pointer()
                                     .hover(|style| style.bg(theme::hover_bg()))
-                                    .focus_visible(|style| style.bg(theme::hover_bg()))
+                                    .focus_row(theme::hover_bg())
                                     .on_click(cx.listener(move |model, _, _, cx| {
                                         model.forge_v4.journey.adding = false;
                                         model.do_in_forge(act.clone(), cx);
@@ -1646,7 +1646,7 @@ pub(crate) fn wave(model: &AppModel, read: &CreationReading, cx: &mut Context<Ap
                 .when(on, |column| column.bg(theme::accent_soft()))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::hover_bg()))
-                .focus_visible(|style| style.bg(theme::hover_bg()))
+                .focus_row(theme::hover_bg())
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.forge_v4.journey.wave = this;
                     cx.notify();
@@ -2074,7 +2074,7 @@ fn review_row(
                 .text_color(theme::accent())
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme::accent_hover()))
-                .focus_visible(|style| style.text_color(theme::accent_hover()))
+                .focus_link(theme::accent_hover())
                 .tooltip(text_tooltip(format!("Go to {}", steps::NAMES[step])))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.go_to_step(step, cx);

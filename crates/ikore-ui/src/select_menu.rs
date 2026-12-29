@@ -1,4 +1,5 @@
 use crate::appearance::geometry::{Side, Surface};
+use crate::icons::Icon;
 use crate::{AppModel, text_input::NativeTextInput, theme};
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
@@ -751,6 +752,148 @@ impl AppModel {
             }));
         cx.notify();
     }
+}
+
+/// Whose the field was before it was one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeBefore {
+    Home,
+    Companion,
+    Notes,
+    /// Logs and Pulsations, of a branch.
+    Branch,
+}
+
+struct ScopeLook {
+    glyph: Icon,
+    ink: gpui::Rgba,
+    arrow: gpui::Rgba,
+    letters: gpui::Rgba,
+    edge: gpui::Rgba,
+    inset: f32,
+    widest: f32,
+}
+
+impl ScopeLook {
+    fn of(glyph: Icon, narrowed: bool) -> Self {
+        let (ink, letters, edge) = if narrowed {
+            (theme::accent(), theme::accent(), theme::accent())
+        } else {
+            (theme::text_muted(), theme::text(), theme::border_strong())
+        };
+        Self {
+            glyph,
+            ink,
+            arrow: ink,
+            letters,
+            edge,
+            inset: 9.0,
+            widest: 180.0,
+        }
+    }
+
+    fn go_back(&mut self, before: ScopeBefore, narrowed: bool) {
+        match before {
+            ScopeBefore::Home => {}
+            ScopeBefore::Companion => {
+                self.ink = theme::text_subtle();
+                self.arrow = theme::text_muted();
+                self.letters = theme::text();
+                self.widest = 160.0;
+            }
+            // Every project was the lit choice there.
+            ScopeBefore::Notes if narrowed => {
+                self.glyph = Icon::Folder;
+                self.ink = theme::text_muted();
+                self.arrow = self.ink;
+                self.letters = theme::text();
+                self.edge = theme::border_strong();
+            }
+            ScopeBefore::Notes => {
+                self.glyph = Icon::Network;
+                self.ink = theme::accent();
+                self.arrow = self.ink;
+                self.letters = self.ink;
+                self.edge = theme::mix(theme::accent(), theme::border_strong(), 0.55);
+            }
+            ScopeBefore::Branch => {
+                self.letters = self.ink;
+                self.inset = 8.0;
+            }
+        }
+    }
+}
+
+/// The field of the top line that says of which project, or of which branch, the screen shows
+/// things. It takes the action colour only while something is left out, on every screen.
+///
+/// In the v4 each screen had one of its own, and `before` says whose it was.
+pub(crate) fn scope_chip(
+    before: ScopeBefore,
+    id: &'static str,
+    glyph: Icon,
+    words: impl Into<SharedString>,
+    narrowed: bool,
+    anchor: &std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    cx: &mut Context<AppModel>,
+) -> gpui::Stateful<gpui::Div> {
+    let (measured, clicked, keyed) = (anchor.clone(), anchor.clone(), anchor.clone());
+    let mut look = ScopeLook::of(glyph, narrowed);
+    if crate::appearance::profiles::active().is_v4() {
+        look.go_back(before, narrowed);
+    }
+    let ScopeLook {
+        glyph,
+        ink,
+        arrow,
+        letters,
+        edge,
+        inset,
+        widest,
+    } = look;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .relative()
+        .flex_shrink_0()
+        .tab_index(0)
+        .h(px(24.0))
+        .rounded(px(12.0))
+        .control_corners()
+        .border_1()
+        .border_color(edge)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(12.5))
+        .text_color(letters)
+        .cursor_pointer()
+        .hover(|chip| chip.bg(theme::surface_hover()))
+        .focus_visible(|chip| chip.border_color(theme::accent()))
+        .control_space(inset, 0.0, theme::accent())
+        .child(
+            gpui::canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(crate::widgets::icon(glyph, px(12.0), ink))
+        .child(div().max_w(px(widest)).truncate().child(words.into()))
+        .child(crate::widgets::icon(Icon::ChevronDown, px(11.0), arrow))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if !released_key(event) {
+                    model.open_select(id, clicked.get(), window, cx);
+                }
+            }),
+        )
+        .on_key_down(
+            cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                    model.open_select(id, keyed.get(), window, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
 }
 
 #[cfg(test)]

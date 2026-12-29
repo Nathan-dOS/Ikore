@@ -276,7 +276,7 @@ fn step_bar(
                         .hover(|style| style.bg(theme::hover_bg()))
                         .on_click(cx.listener(move |model, _, _, cx| model.go_to_step(index, cx)))
                 })
-                .focus_visible(|style| style.bg(theme::hover_bg()))
+                .focus_row(theme::hover_bg())
                 .tooltip(text_tooltip(tip))
                 .child(knot(index, done, here))
                 .when(named || here, |step| step.child(name))

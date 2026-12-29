@@ -872,6 +872,7 @@ fn answers(
     let count = buttons.len();
     // A quiet entry shows its two first answers; the rest come when it opens.
     let shown = if lit { buttons.len() } else { 2 };
+    let v4 = crate::appearance::profiles::active().is_v4();
     div()
         .pt(px(if lit { 11.0 } else { 8.0 }))
         .flex()
@@ -906,7 +907,12 @@ fn answers(
                         .take(shown)
                         .map(|choice| answer_button(item, choice, lit, cx)),
                 )
-                .child(div().flex_1())
+                .child(if v4 {
+                    div().flex_1()
+                } else {
+                    // The room of one more gap is what the last words needed.
+                    crate::appearance::geometry::spring(6.0)
+                })
                 .when(ask, |line| {
                     line.child(ask_companion(item, lit && (count < 3 || !state.open), cx))
                 }),
@@ -983,6 +989,10 @@ fn ask_companion(item: &NeedsYouItem, named: bool, cx: &mut Context<AppModel>) -
             model.ask_companion_about_need(&id, cx);
         },
     )
+    // It stays on the line of the answers with the widest letters of the looks.
+    .when(!crate::appearance::profiles::active().is_v4(), |button| {
+        button.button_space(5.0, 0.0)
+    })
     .flex_row_reverse()
     .child(div().size(px(7.0)).rounded_full().bg(gpui::linear_gradient(
         135.0,

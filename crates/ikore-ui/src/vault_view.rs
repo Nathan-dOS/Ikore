@@ -280,7 +280,11 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                         div()
                             .font_weight(theme::strong())
                             .text_color(theme::words(theme::warning()))
-                            .child(format!("{} broken link(s)", broken_links.len())),
+                            .child(crate::widgets::plural(
+                                broken_links.len(),
+                                "broken link",
+                                "broken links",
+                            )),
                     )
                     .children(broken_links.into_iter().map(|link| {
                         let source = link.source_path.clone();
@@ -410,9 +414,9 @@ fn search_results_panel(
                 .text_xs()
                 .text_color(theme::text_muted())
                 .child(format!(
-                    "{} result(s) in {} file(s){}",
-                    matches.len(),
-                    scanned_files,
+                    "{} in {}{}",
+                    crate::widgets::plural(matches.len(), "result", "results"),
+                    crate::widgets::plural(scanned_files, "file", "files"),
                     if truncated { " · truncated" } else { "" }
                 )),
         )

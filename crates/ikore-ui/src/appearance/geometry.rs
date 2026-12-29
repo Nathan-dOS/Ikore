@@ -115,6 +115,121 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
             })
     }
 
+    /// A square of a few pixels: a checkbox, a run of a strip. The corner of a control would
+    /// make a circle of it, which says another thing.
+    fn mark_corners(self) -> Self {
+        let look = super::profiles::active();
+        self.when(!look.is_v4(), |s| {
+            s.rounded(px(look.profile.shape.control_radius.min(4.0)))
+        })
+    }
+
+    /// What is left of a meter, under its fill. Where the divider is as strong as a mark, an
+    /// empty bar would read as a full one: the rest of the way is then a thin line, and only
+    /// what is done has the height of the bar.
+    fn track(self, legacy: gpui::Rgba) -> Self {
+        let look = super::profiles::active();
+        let ink = crate::theme::border();
+        if look.is_v4() {
+            return self.bg(legacy);
+        }
+        if look.profile.shape.divider <= 1.0 {
+            return self.bg(ink);
+        }
+        self.relative().child(
+            div()
+                .debug_selector(|| "track-line".into())
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(gpui::relative(0.5))
+                .mt(px(-0.5))
+                .h(px(1.0))
+                .bg(ink),
+        )
+    }
+
+    /// The dot or the step of what did not happen yet. It is a ring where its fill would show
+    /// more than what is done.
+    fn unfilled(self, legacy: gpui::Rgba, ring: gpui::Rgba) -> Self {
+        let look = super::profiles::active();
+        if look.profile.shape.divider <= 1.0 {
+            self.bg(legacy)
+        } else {
+            self.border_1().border_color(ring)
+        }
+    }
+
+    /// The keyboard focus of a row, a line or an icon with no border of its own: the ring of the
+    /// design, 2 px inside in the action colour, over `ground`. It takes its room from the insets
+    /// the element has by now, or from around it, so its words do not move: call it after them.
+    /// A mark on the very edge steps inside the ring, which would cover it.
+    fn focus_row(self, ground: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        self.focus_ring(ground, None)
+    }
+
+    /// [`Self::focus_row`] for quiet words, which take the ink of the text as under the pointer.
+    fn focus_row_lit(self, ground: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        self.focus_ring(ground, Some(crate::theme::text()))
+    }
+
+    fn focus_ring(mut self, ground: gpui::Rgba, words: Option<gpui::Rgba>) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        let look = super::profiles::active();
+        let lit = move |s: gpui::StyleRefinement| match words {
+            Some(ink) => s.bg(ground).text_color(ink),
+            None => s.bg(ground),
+        };
+        if look.is_v4() {
+            return self.focus_visible(lit);
+        }
+        let own = self.style().clone();
+        let ring = focus_ring_color(own.border_color, crate::theme::accent());
+        let [top, bottom] = room_for_ring(
+            own.size.height.is_none(),
+            own.min_size.height.is_some() || own.max_size.height.is_some(),
+            [own.padding.top, own.padding.bottom],
+            [own.margin.top, own.margin.bottom],
+            [own.border_widths.top, own.border_widths.bottom],
+        );
+        let [left, right] = room_for_ring(
+            own.size.width.is_none(),
+            own.min_size.width.is_some() || own.max_size.width.is_some(),
+            [own.padding.left, own.padding.right],
+            [own.margin.left, own.margin.right],
+            [own.border_widths.left, own.border_widths.right],
+        );
+        self.focus_visible(move |s| {
+            let mut s = lit(s).border_2().border_color(ring);
+            top.give(&mut s.padding.top, &mut s.margin.top);
+            bottom.give(&mut s.padding.bottom, &mut s.margin.bottom);
+            left.give(&mut s.padding.left, &mut s.margin.left);
+            right.give(&mut s.padding.right, &mut s.margin.right);
+            s
+        })
+    }
+
+    /// The keyboard focus of a link: words of `ink`, underlined, since in most looks that ink is
+    /// close to the one around them.
+    fn focus_link(self, ink: gpui::Rgba) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
+        let v4 = super::profiles::active().is_v4();
+        self.focus_visible(move |s| {
+            let s = s.text_color(ink);
+            if v4 { s } else { s.underline() }
+        })
+    }
+
     /// A card, track or frame. Its border already takes one pixel.
     fn frame(self) -> Self {
         self.inner_edge(super::profiles::active().profile.shape.divider, None)
@@ -171,6 +286,82 @@ pub(crate) trait Surface: Styled + ParentElement + FluentBuilder {
 }
 
 impl<E: Styled + ParentElement + FluentBuilder> Surface for E {}
+
+/// Where the ring of the keyboard focus finds its two pixels on one side.
+#[derive(Clone, Copy)]
+enum Room {
+    /// The inset gives them.
+    Inset(gpui::DefiniteLength),
+    /// There is no inset: the element grows into what is around it.
+    Around(gpui::Length),
+    /// A side of a fixed size keeps its content in the middle.
+    Centred,
+}
+
+impl Room {
+    fn give(self, pad: &mut Option<gpui::DefiniteLength>, margin: &mut Option<gpui::Length>) {
+        match self {
+            Self::Inset(inset) => *pad = Some(inset),
+            Self::Around(around) => *margin = Some(around),
+            Self::Centred => {}
+        }
+    }
+}
+
+/// The two sides of one axis. `free` takes the size of its content; `bounded` does too, until a
+/// least or a greatest size holds it.
+fn room_for_ring(
+    free: bool,
+    bounded: bool,
+    pads: [Option<gpui::DefiniteLength>; 2],
+    margins: [Option<gpui::Length>; 2],
+    borders: [Option<gpui::AbsoluteLength>; 2],
+) -> [Room; 2] {
+    use gpui::{AbsoluteLength, DefiniteLength, Length, Rems};
+    // The interface is laid out for 16 px a rem; a zoomed one is off by less than a pixel.
+    const REM: f32 = 16.0;
+    let pixels = |length: AbsoluteLength| match length {
+        AbsoluteLength::Pixels(length) => f32::from(length),
+        AbsoluteLength::Rems(length) => length.0 * REM,
+    };
+    let had = borders.map(|border| border.map_or(0.0, pixels));
+    std::array::from_fn(|side| {
+        let need = (2.0 - had[side]).max(0.0);
+        match pads[side] {
+            Some(DefiniteLength::Absolute(length)) if pixels(length) >= need => {
+                Room::Inset(DefiniteLength::Absolute(match length {
+                    AbsoluteLength::Pixels(length) => AbsoluteLength::Pixels(length - px(need)),
+                    AbsoluteLength::Rems(length) => {
+                        AbsoluteLength::Rems(Rems(length.0 - need / REM))
+                    }
+                }))
+            }
+            _ if !free || bounded => {
+                // The middle was off by half the line on one side, and stays there.
+                let off = had[side] - had[1 - side];
+                if off > 0.0 {
+                    Room::Inset(px(off).into())
+                } else {
+                    Room::Centred
+                }
+            }
+            _ => match margins[side] {
+                None => Room::Around(px(-need).into()),
+                Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+                    margin,
+                )))) => Room::Around((margin - px(need)).into()),
+                Some(_) => Room::Centred,
+            },
+        }
+    })
+}
+
+/// The empty piece of a line that pushes the next one to its end. It gives back the `gap` that it
+/// takes as one of the pieces. An automatic margin would not do: with one, the layout forgets the
+/// gaps of the whole line.
+pub(crate) fn spring(gap: f32) -> gpui::Div {
+    div().flex_1().mr(px(-gap))
+}
 
 const EDGE_GROUP: &str = "appearance-control-edge";
 

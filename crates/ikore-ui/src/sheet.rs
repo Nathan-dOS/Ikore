@@ -205,7 +205,17 @@ pub(crate) fn row(
                 0.5,
             ))
         })
-        .child(node(kind, first, last))
+        // From where the words start, and not from the edge: the ring of the keyboard moves the
+        // edge, and the line goes on in the rows around this one.
+        .child(
+            node(kind, first, last)
+                .debug_selector(|| "sheet-node".into())
+                .top_auto()
+                .bottom_auto()
+                .left_auto()
+                .h(px(ROW_HEIGHT))
+                .ml(px(-TEXT_X)),
+        )
 }
 
 /// Something to act on inside a sheet: no box, a hairline above, and the line that marks what

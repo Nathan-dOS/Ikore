@@ -248,7 +248,7 @@ pub(crate) fn meter(part: f32, height: f32) -> Div {
         .w_full()
         .h(px(height))
         .rounded_full()
-        .bg(theme::border())
+        .track(theme::border())
         .overflow_hidden()
         .child(
             div()
@@ -974,7 +974,7 @@ pub(crate) fn line(id: String) -> gpui::Stateful<Div> {
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|row| row.bg(theme::hover_bg()))
-        .focus_visible(|row| row.bg(theme::hover_bg()))
+        .focus_row(theme::hover_bg())
 }
 
 /// The tooltip of something that may be cut.

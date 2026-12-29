@@ -65,7 +65,7 @@ fn dependency_analysis_card(model: &AppModel, f: &Feature, cx: &mut Context<AppM
                 .when(agent_edges > 0, |row| {
                     row.child(button_variant(
                         "clear-agent-dependencies",
-                        format!("Remove all {agent_edges} agent-proposed relation(s)"),
+                        format!("Remove {}", crate::widgets::plural(agent_edges, "agent-proposed relation", "agent-proposed relations")),
                         ButtonVariant::Secondary,
                         ForgeAction::ClearAgentDependencies,
                         Some(Icon::Trash),
@@ -180,7 +180,14 @@ pub(super) fn dependencies(
                     .child(if pending_prereqs > 0 {
                         pill_icon(
                             Icon::Ban,
-                            format!("Blocked: {pending_prereqs} pending prerequisite(s)"),
+                            format!(
+                                "Blocked: {}",
+                                crate::widgets::plural(
+                                    pending_prereqs,
+                                    "pending prerequisite",
+                                    "pending prerequisites"
+                                )
+                            ),
                             theme::warning_soft(),
                             theme::warning(),
                         )

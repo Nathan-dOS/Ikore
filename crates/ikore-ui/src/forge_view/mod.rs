@@ -1114,7 +1114,7 @@ pub(crate) fn capture_overlay(model: &AppModel, cx: &mut Context<AppModel>) -> A
                     cx.stop_propagation();
                 }
             }))
-            .bg(gpui::rgba(0x000000aa))
+            .bg(theme::backdrop(0x0000_00aa))
             .child(content),
     )
     .with_priority(20)

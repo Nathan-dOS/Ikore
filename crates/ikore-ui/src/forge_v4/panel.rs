@@ -949,7 +949,7 @@ fn journey_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
                 .h(px(3.0))
                 .w_full()
                 .rounded_full()
-                .bg(theme::border())
+                .track(theme::border())
                 .child(
                     div()
                         .h_full()

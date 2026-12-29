@@ -55,6 +55,8 @@ pub(crate) struct SettingsModalState {
     /// Frames in which the open page is still to be brought into view in the list: GPUI only
     /// knows that a list scrolls after drawing it once.
     nav_reveal: u8,
+    /// One for each page of the list, in the order of [`SettingsPage::ALL`].
+    nav: [FocusHandle; SettingsPage::ALL.len()],
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     focus_pending: bool,
@@ -79,6 +81,7 @@ impl SettingsModalState {
             scroll: ScrollHandle::new(),
             nav_scroll: ScrollHandle::new(),
             nav_reveal: 0,
+            nav: std::array::from_fn(|_| cx.focus_handle()),
             focus: cx.focus_handle(),
             return_focus: None,
             focus_pending: false,
@@ -90,6 +93,12 @@ impl SettingsModalState {
     #[allow(dead_code)]
     pub(crate) fn reduced_motion(&self) -> bool {
         self.reduced_motion
+    }
+
+    /// The page of the list that has the keyboard.
+    pub(crate) fn page_in_focus(&self, window: &Window) -> Option<SettingsPage> {
+        let at = self.nav.iter().position(|page| page.is_focused(window))?;
+        Some(SettingsPage::ALL[at])
     }
 
     #[cfg(test)]
@@ -129,6 +138,8 @@ impl AppModel {
             // From the top, with the names of the groups, and down only as far as the page is.
             state.nav_scroll.set_offset(gpui::Point::default());
             state.nav_reveal = 2;
+            // The page too: the details that had scrolled it are closed by now.
+            state.scroll.set_offset(gpui::Point::default());
             state.focus_pending = true;
             state.restore_pending = false;
             state.reduced_motion = crate::motion::reduced_motion();
@@ -372,19 +383,66 @@ impl AppModel {
         cx.notify();
     }
 
-    fn settings_modal_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// The arrows walk the list of pages; only a press opens one. A search lists other rows, and
+    /// Tab stops at each of those.
+    fn walk_settings_nav(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.settings_modal;
+        let Some(page) = state.page_in_focus(window) else {
+            return;
+        };
+        if state.results.is_some() {
+            return;
+        }
+        let count = SettingsPage::ALL.len();
+        let at = page_index(page);
+        let to = match event.keystroke.key.as_str() {
+            "up" => (at + count - 1) % count,
+            "down" => (at + 1) % count,
+            "home" => 0,
+            "end" => count - 1,
+            _ => return,
+        };
+        focus_seen(&state.nav[to], window);
+        state
+            .nav_scroll
+            .scroll_to_item(nav_place(SettingsPage::ALL[to]));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn settings_modal_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event.keystroke.key.as_str() {
             "escape" => {
                 if self.settings_modal.query.is_empty() {
                     self.close_settings(true, cx);
                 } else {
-                    self.settings_modal
-                        .search
-                        .update(cx, |input, cx| input.clear(cx));
+                    let search = self.settings_modal.search.clone();
+                    search.update(cx, |input, cx| input.clear(cx));
+                    // The result that had the keyboard goes away with the others.
+                    search.read(cx).focus_handle(cx).focus(window);
                 }
                 cx.stop_propagation();
             }
-            "enter" if !self.settings_modal.query.is_empty() => {
+            // From the search alone: on a button, Enter is that button's.
+            "enter"
+                if !self.settings_modal.query.is_empty()
+                    && self
+                        .settings_modal
+                        .search
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window) =>
+            {
                 let first = self
                     .settings_modal
                     .results
@@ -418,6 +476,7 @@ impl AppModel {
             .settings_modal
             .open
             .then(|| self.settings_modal.focus.clone());
+        let left = self.list_in_focus(window, cx).map(|(list, _)| list);
         // Bounded: a frame never has more stops than this, and a trap with no stop inside must
         // not spin.
         for _ in 0..256 {
@@ -428,10 +487,27 @@ impl AppModel {
             }
             match &trap {
                 Some(modal) if !modal.contains_focused(window, cx) => continue,
-                _ => break,
+                Some(_) => match self.list_in_focus(window, cx) {
+                    // A list is one stop, at what is chosen in it; the arrows walk the rest.
+                    Some((list, chosen)) if left == Some(list) || !chosen => continue,
+                    _ => break,
+                },
+                None => break,
             }
         }
         cx.notify();
+    }
+
+    /// The list of Settings that has the keyboard, and whether it is on what is chosen there.
+    fn list_in_focus(&self, window: &Window, cx: &App) -> Option<(List, bool)> {
+        if let Some(chosen) = self.appearance_editor.chosen_in_focus(window) {
+            return Some((List::Profiles, chosen));
+        }
+        if self.settings_modal.results.is_some() {
+            return None;
+        }
+        let page = self.settings_modal.page_in_focus(window)?;
+        Some((List::Pages, page == self.settings.read(cx).page))
     }
 
     #[cfg(test)]
@@ -520,8 +596,8 @@ impl AppModel {
                     .track_focus(&focus)
                     .size_full()
                     .flex()
-                    .on_key_down(cx.listener(|model, event: &KeyDownEvent, _, cx| {
-                        model.settings_modal_key_down(event, cx)
+                    .on_key_down(cx.listener(|model, event: &KeyDownEvent, window, cx| {
+                        model.settings_modal_key_down(event, window, cx)
                     }))
                     .child(nav)
                     .child(pane),
@@ -564,6 +640,28 @@ impl AppModel {
     }
 }
 
+/// The lists of Settings that Tab takes as one stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    Pages,
+    Profiles,
+}
+
+/// Gives the keyboard to a stop of the frame on screen, with its ring. GPUI takes the ring away
+/// when the focus is given by code, and only its own two steps bring it back.
+pub(crate) fn focus_seen(stop: &FocusHandle, window: &mut Window) {
+    stop.focus(window);
+    window.focus_next();
+    window.focus_prev();
+}
+
+fn page_index(page: SettingsPage) -> usize {
+    SettingsPage::ALL
+        .iter()
+        .position(|each| *each == page)
+        .unwrap_or(0)
+}
+
 /// Where a page stands among the rows of the list, the names of the groups included.
 fn nav_place(page: SettingsPage) -> usize {
     let mut place = 0;
@@ -591,6 +689,9 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(&model.settings_modal.nav_scroll)
+        .on_key_down(cx.listener(|model, event: &KeyDownEvent, window, cx| {
+            model.walk_settings_nav(event, window, cx)
+        }))
         .px(px(8.0))
         .pb(px(8.0))
         .flex()
@@ -617,7 +718,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                             .child(page.group().label()),
                     );
                 }
-                list = list.child(nav_item(page, current, cx));
+                list = list.child(nav_item(model, page, current, cx));
             }
         }
         Some(hits) if hits.is_empty() => {
@@ -637,7 +738,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
         }
         Some(hits) => {
             for hit in hits {
-                list = list.child(nav_item(hit.page, current, cx));
+                list = list.child(nav_item(model, hit.page, current, cx));
                 let more = hit.entries.len().saturating_sub(MAX_ENTRIES_PER_PAGE);
                 for entry in hit.entries.into_iter().take(MAX_ENTRIES_PER_PAGE) {
                     list = list.child(result_item(entry, cx));
@@ -695,6 +796,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                     div()
                         .id("settings-version-chip")
                         .debug_selector(|| "settings-version-chip".into())
+                        .tab_index(0)
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -706,6 +808,7 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                         .text_size(px(11.5))
                         .text_color(theme::text_subtle())
                         .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
+                        .focus_row(theme::surface_hover())
                         .on_click(cx.listener(|model, _, _, cx| {
                             model.select_settings_nav(SettingsPage::About, cx)
                         }))
@@ -724,8 +827,15 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
         .into_any_element()
 }
 
-fn nav_item(page: SettingsPage, current: SettingsPage, cx: &mut Context<AppModel>) -> AnyElement {
+fn nav_item(
+    model: &AppModel,
+    page: SettingsPage,
+    current: SettingsPage,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let selected = page == current;
+    let state = &model.settings_modal;
+    let focus = state.nav[page_index(page)].clone().tab_stop(true);
     let id = format!("settings-nav:{}", page.id());
     let selector = id.clone();
     let ink = if selected {
@@ -736,6 +846,7 @@ fn nav_item(page: SettingsPage, current: SettingsPage, cx: &mut Context<AppModel
     div()
         .id(SharedString::from(id))
         .debug_selector(move || selector.clone())
+        .track_focus(&focus)
         .flex_shrink_0()
         .h(px(28.0))
         .flex()
@@ -757,6 +868,11 @@ fn nav_item(page: SettingsPage, current: SettingsPage, cx: &mut Context<AppModel
         .when(!selected, |item| {
             item.hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
         })
+        .focus_row(if selected {
+            theme::accent_soft()
+        } else {
+            theme::surface_hover()
+        })
         .on_click(cx.listener(move |model, _, _, cx| model.select_settings_nav(page, cx)))
         .child(crate::widgets::icon(page.icon(), px(15.0), ink))
         .child(div().flex_1().min_w_0().truncate().child(page.label()))
@@ -770,6 +886,7 @@ fn result_item(entry: &'static SettingsEntry, cx: &mut Context<AppModel>) -> Any
         .id(SharedString::from(id))
         .debug_selector(move || selector.clone())
         .flex_shrink_0()
+        .tab_index(0)
         .pl(px(33.0))
         .pr(px(9.0))
         .py(px(4.0))
@@ -782,6 +899,7 @@ fn result_item(entry: &'static SettingsEntry, cx: &mut Context<AppModel>) -> Any
         .whitespace_nowrap()
         .text_ellipsis()
         .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
+        .focus_row(theme::surface_hover())
         .on_click(cx.listener(move |model, _, _, cx| model.open_settings_entry(entry, cx)))
         .child(entry.title)
         .into_any_element()

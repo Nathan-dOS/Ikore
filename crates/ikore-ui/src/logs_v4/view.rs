@@ -191,66 +191,20 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
 /// Which branch the logs are of. It filters; your branch does not change (`N196`).
 pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let chosen = model.logs_v4.filters.branch.clone();
-    let bounds = model.logs_v4.branch_anchor.clone();
-    let (measured, keyed) = (bounds.clone(), bounds.clone());
-    let ink = if chosen.is_some() {
-        theme::accent()
-    } else {
-        theme::text_muted()
-    };
-    div()
-        .id("logs-branch")
-        .debug_selector(|| "logs-branch".into())
-        .relative()
-        .flex_shrink_0()
-        .tab_index(0)
-        .h(px(24.0))
-        .px(px(8.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(if chosen.is_some() {
-            theme::accent()
-        } else {
-            theme::border_strong()
-        })
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(12.5))
-        .text_color(ink)
-        .cursor_pointer()
-        .hover(|style| style.bg(theme::surface_hover()))
-        .focus_visible(|style| style.border_color(theme::accent()))
-        .tooltip(crate::widgets::text_tooltip(
-            "Show only the logs of one branch. Your branch does not change.",
-        ))
-        .child(
-            canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
-                .absolute()
-                .size_full(),
-        )
-        .child(icon(Icon::GitBranch, px(12.0), ink))
-        .child(
-            div()
-                .max_w(px(180.0))
-                .truncate()
-                .child(chosen.unwrap_or_else(|| "Every branch".into())),
-        )
-        .child(icon(Icon::ChevronDown, px(11.0), ink))
-        .on_click(
-            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
-                if !crate::select_menu::released_key(event) {
-                    model.open_select("logs-branch", bounds.get(), window, cx);
-                }
-            }),
-        )
-        .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
-                model.open_select("logs-branch", keyed.get(), window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .into_any_element()
+    let narrowed = chosen.is_some();
+    crate::select_menu::scope_chip(
+        crate::select_menu::ScopeBefore::Branch,
+        "logs-branch",
+        Icon::GitBranch,
+        chosen.unwrap_or_else(|| "Every branch".into()),
+        narrowed,
+        &model.logs_v4.branch_anchor,
+        cx,
+    )
+    .tooltip(crate::widgets::text_tooltip(
+        "Show only the logs of one branch. Your branch does not change.",
+    ))
+    .into_any_element()
 }
 
 /// The search of the top line: the events of the explorer, or the blocks of the run.

@@ -1321,6 +1321,10 @@ impl AppModel {
         self.chat_backend = None;
         self.sky.backend = None;
         self.session_persistence = None;
+        // What was being read is of the place left behind.
+        self.home_v4.stop_reading();
+        self.needs_you.stop_reading();
+        self.projects_sidebar.stop_reading();
         self.core.take()
     }
 
@@ -2887,17 +2891,22 @@ impl AppModel {
                 .update(cx, |state, _| state.cleanup.busy = false);
             return;
         };
-        self.cleanup_mutation_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend.cleanup_files(request).await;
-            let _ = this.update(cx, |model, cx| {
+        self.cleanup_mutation_task =
+            Some(cx.spawn(async move |this, cx| {
+                let result = backend.cleanup_files(request).await;
+                let _ = this.update(cx, |model, cx| {
                 model.pulsations.update(cx, |state, _| state.cleanup.busy = false);
                 match result {
                     Ok(report) => {
                         let notice = format!(
-                            "{} file(s) removed, {} kept, {} staging dir(s) cleared. Kept files stay in the base review.",
-                            report.removed_files.len(),
+                            "{} removed, {} kept, {} cleared. Kept files stay in the base review.",
+                            crate::widgets::plural(report.removed_files.len(), "file", "files"),
                             report.kept_files,
-                            report.removed_candidate_dirs
+                            crate::widgets::plural(
+                                report.removed_candidate_dirs,
+                                "staging folder",
+                                "staging folders"
+                            )
                         );
                         model.pulsations.update(cx, |state, _| {
                             state.notice = Some(notice);
@@ -2916,7 +2925,7 @@ impl AppModel {
                 }
                 cx.notify();
             });
-        }));
+            }));
     }
 
     /// Writes the active pulsation's report and hands it to the system's
@@ -3677,8 +3686,10 @@ impl AppModel {
                         cx,
                     );
                     model.pulsations.update(cx, |pulsations, _| {
-                        pulsations.notice =
-                            Some(format!("{cancelled} job(s) marked for cancellation."));
+                        pulsations.notice = Some(format!(
+                            "{} marked for cancellation.",
+                            crate::widgets::plural(cancelled, "job", "jobs")
+                        ));
                     });
                     if let Some(active_id) = active_id {
                         model.refresh_pulsation_artifacts(active_id, cx);
@@ -7247,7 +7258,10 @@ impl AppModel {
         self.run_free_form_operation(
             Box::pin(async move {
                 let count = backend.clear_slot_history(slot.project_id, slot.id).await?;
-                Ok(format!("History removed: {count} execution(s)."))
+                Ok(format!(
+                    "History removed: {}.",
+                    crate::widgets::plural(count as usize, "execution", "executions")
+                ))
             }),
             cx,
         );
@@ -7338,7 +7352,8 @@ impl AppModel {
                             if generation == agents.generation {
                                 agents.busy = false;
                                 agents.notice = Some(format!(
-                                    "Pulse canceled; {cancelled} job(s) were interrupted."
+                                    "Pulse canceled; {} interrupted.",
+                                    crate::widgets::plural(cancelled, "job was", "jobs were")
                                 ));
                             }
                         });
@@ -7672,8 +7687,10 @@ impl AppModel {
                         model.agents.update(cx, |agents, _| {
                             if agents.generation == generation {
                                 agents.busy = false;
-                                agents.notice =
-                                    Some(format!("History removed: {count} execution(s)."));
+                                agents.notice = Some(format!(
+                                    "History removed: {}.",
+                                    crate::widgets::plural(count, "execution", "executions")
+                                ));
                             }
                         });
                         model.refresh_agents(cx);
@@ -12330,7 +12347,7 @@ mod tests {
         cx.read(|cx| {
             assert_eq!(
                 model.read(cx).pulsations.read(cx).notice.as_deref(),
-                Some("1 job(s) marked for cancellation.")
+                Some("1 job marked for cancellation.")
             );
         });
     }
@@ -12439,7 +12456,7 @@ mod tests {
             assert!(!state.cleanup.busy);
             assert_eq!(
                 state.notice.as_deref(),
-                Some("1 file(s) removed, 1 kept, 0 staging dir(s) cleared. Kept files stay in the base review.")
+                Some("1 file removed, 1 kept, 0 staging folders cleared. Kept files stay in the base review.")
             );
         });
         // The cleanup re-reads the preview so the card reflects the new disk state.
@@ -12630,7 +12647,7 @@ mod tests {
             assert_eq!(agents.pending_pipeline_cancel, None);
             assert_eq!(
                 agents.notice.as_deref(),
-                Some("Pulse canceled; 1 job(s) were interrupted.")
+                Some("Pulse canceled; 1 job was interrupted.")
             );
         });
     }

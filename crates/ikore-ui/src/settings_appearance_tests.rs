@@ -483,6 +483,7 @@ fn the_keyboard_walks_the_list_and_chooses_only_when_pressed(cx: &mut TestAppCon
         visual.simulate_keystrokes(key);
         visual.run_until_parked();
         assert_eq!(focused(visual), Some(place), "{key}");
+        assert!(visual.update(|window, _| window.focus_visible()), "{key}");
         assert_eq!(draft(&model, visual), default(), "walking chooses nothing");
     }
     press(visual, "enter");
@@ -1097,4 +1098,109 @@ fn appearance_normal_boot_shows_profiles_in_settings_and_persists_apply(cx: &mut
     cx.quit();
     cx.update(|cx| cx.remove_global::<Service>());
     runtime.block_on(core.shutdown());
+}
+
+/// The list of pages without a pointer: one stop for Tab, the arrows walk it and only a press
+/// opens; among the results of a search, Tab stops at each and Enter is of the one it is on.
+#[gpui::test]
+fn every_page_opens_without_a_pointer(cx: &mut TestAppContext) {
+    let (model, _store, visual) = editor(cx, &[]);
+    let page = |visual: &VisualTestContext| {
+        model.read_with(visual, |model, cx| model.settings.read(cx).page)
+    };
+    let on = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| model.read(cx).settings_modal.page_in_focus(window))
+    };
+    let key = |visual: &mut VisualTestContext, key: &str| {
+        visual.simulate_keystrokes(key);
+        visual.run_until_parked();
+    };
+    let ring = |visual: &mut VisualTestContext| visual.update(|window, _| window.focus_visible());
+    assert_eq!(page(visual), SettingsPage::General);
+    key(visual, "tab");
+    assert_eq!(on(visual), Some(SettingsPage::General), "the open page");
+    for (press, place) in [("down", 1), ("up", 0), ("up", 20), ("home", 0), ("end", 20)] {
+        key(visual, press);
+        assert_eq!(on(visual), Some(SettingsPage::ALL[place]), "{press}");
+        assert!(ring(visual), "{press}");
+        assert_eq!(page(visual), SettingsPage::General, "walking opens nothing");
+    }
+    // What has the keyboard is in sight.
+    let row = visual.debug_bounds("settings-nav:about").unwrap();
+    let list = visual.debug_bounds("settings-nav-list").unwrap();
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "{row:?} {list:?}"
+    );
+    press(visual, "enter");
+    assert_eq!(page(visual), SettingsPage::About);
+    assert_eq!(
+        on(visual),
+        Some(SettingsPage::About),
+        "it keeps the keyboard"
+    );
+    // One stop, from wherever the arrows left the keyboard, and back at the open page.
+    key(visual, "home");
+    key(visual, "tab");
+    assert_eq!(on(visual), None, "the list is one stop");
+    key(visual, "shift-tab");
+    assert_eq!(on(visual), Some(SettingsPage::About));
+    assert!(ring(visual));
+    key(visual, "up");
+    key(visual, "shift-tab");
+    assert_eq!(on(visual), None);
+
+    // The second page of a search, not the first, which is what Enter in the field opens.
+    model.update_in(visual, |model, window, cx| {
+        let search = model.settings_modal.search.clone();
+        search.update(cx, |input, cx| {
+            input.set_value("quota", cx);
+            gpui::Focusable::focus_handle(input, cx).focus(window);
+        });
+    });
+    visual.run_until_parked();
+    let second = model.read_with(visual, |model, _| {
+        model.settings_modal.results().unwrap()[1].page
+    });
+    for _ in 0..20 {
+        key(visual, "tab");
+        if on(visual) == Some(second) {
+            break;
+        }
+    }
+    assert_eq!(on(visual), Some(second));
+    press(visual, "enter");
+    assert_eq!(page(visual), second);
+    // Escape takes the results away, and the keyboard goes to the field they came from.
+    key(visual, "escape");
+    model.read_with(visual, |model, _| {
+        assert!(model.settings_modal.open);
+        assert!(model.settings_modal.results().is_none());
+    });
+    let search = model.read_with(visual, |model, cx| {
+        gpui::Focusable::focus_handle(model.settings_modal.search.read(cx), cx)
+    });
+    assert!(visual.update(|window, _| search.is_focused(window)));
+}
+
+/// The details scroll the page to where they are, and close with Settings: it opens again with
+/// the profiles in sight, not halfway down.
+#[gpui::test]
+fn settings_open_again_from_the_top_of_the_page(cx: &mut TestAppContext) {
+    let (model, _store, visual) = editor(cx, &[]);
+    let from_top = |visual: &VisualTestContext| {
+        model.read_with(visual, |model, _| {
+            model.settings_modal_scroll().offset().y == gpui::px(0.0)
+        })
+    };
+    click(visual, "appearance-details");
+    for _ in 0..4 {
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+    }
+    assert!(!from_top(visual), "the details came into view");
+    click(visual, "settings-close");
+    model.update(visual, |model, cx| model.open_settings(None, cx));
+    visual.run_until_parked();
+    assert!(from_top(visual));
 }

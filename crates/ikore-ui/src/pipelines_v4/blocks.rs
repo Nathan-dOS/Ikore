@@ -542,7 +542,6 @@ pub(crate) fn agent_block(
                             .rounded(s(4.0))
                             .border_1()
                             .border_color(theme::border())
-                            .frame()
                             .truncate()
                             .font_family(theme::code_font())
                             .text_size(t(10.5))

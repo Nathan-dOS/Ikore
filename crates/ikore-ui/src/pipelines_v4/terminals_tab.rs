@@ -7,6 +7,7 @@ use ikore_core::host::resources::ResourceBand;
 use super::canvas_view::state_of;
 use super::{PipelinesTab, TerminalTileEntry, TerminalsFilter, TileUrgency};
 use crate::app_model::AppModel;
+use crate::appearance::geometry::Surface;
 use crate::theme;
 use crate::widgets::{ButtonVariant, small_btn, state_mark};
 
@@ -52,7 +53,7 @@ pub(crate) fn capacity(
                     .w(px(160.0))
                     .h(px(6.0))
                     .rounded_full()
-                    .bg(theme::border())
+                    .track(theme::border())
                     .overflow_hidden()
                     .child(
                         div()

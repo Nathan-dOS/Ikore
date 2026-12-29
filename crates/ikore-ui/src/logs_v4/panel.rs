@@ -975,7 +975,7 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
                     .flex_1()
                     .h(px(8.0))
                     .rounded_full()
-                    .bg(theme::border())
+                    .track(theme::border())
                     .overflow_hidden()
                     .child(
                         div()

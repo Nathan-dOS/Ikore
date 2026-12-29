@@ -962,10 +962,10 @@ impl AppModel {
         for report in git_reports {
             if self.sky.seen_git_import_seqs.insert(report.generation_seq) {
                 let msg = format!(
-                    "{} Author: {}. {} Star(s) quarantined.",
+                    "{} Author: {}. {} quarantined.",
                     report.notice_message,
                     report.git_author,
-                    report.quarantined_stars.len()
+                    crate::widgets::plural(report.quarantined_stars.len(), "Star", "Stars")
                 );
                 self.notifications.queue.push_from(
                     "Sky".into(),
@@ -1047,16 +1047,30 @@ impl AppModel {
                     Ok(outcome) => {
                         let msg = match outcome.action {
                             ikore_core::sky_ui::SkyJournalAction::KeepCurrentFiles => format!(
-                                "Kept current files for journal {} and queued {} note(s) for validation.",
+                                "Kept current files for journal {} and queued {} for validation.",
                                 outcome.tx_id,
-                                outcome.validated_constellations.len()
+                                crate::widgets::plural(
+                                    outcome.validated_constellations.len(),
+                                    "note",
+                                    "notes"
+                                )
                             ),
-                            ikore_core::sky_ui::SkyJournalAction::RestorePreviousVersion => format!(
-                                "Preserved {} file(s) locally and restored {} target(s) for journal {}.",
-                                outcome.preserved_files.len(),
-                                outcome.restored_targets.len(),
-                                outcome.tx_id
-                            ),
+                            ikore_core::sky_ui::SkyJournalAction::RestorePreviousVersion => {
+                                format!(
+                                    "Preserved {} locally and restored {} for journal {}.",
+                                    crate::widgets::plural(
+                                        outcome.preserved_files.len(),
+                                        "file",
+                                        "files"
+                                    ),
+                                    crate::widgets::plural(
+                                        outcome.restored_targets.len(),
+                                        "target",
+                                        "targets"
+                                    ),
+                                    outcome.tx_id
+                                )
+                            }
                         };
                         model.sky.notice = Some(msg);
                         model.refresh_sky_overview(cx);
@@ -1152,7 +1166,7 @@ impl AppModel {
                 .git_import_reports
                 .retain(|r| r.generation_seq != generation_seq);
         }
-        self.sky.notice = Some("Kept imported Star(s) quarantined.".to_owned());
+        self.sky.notice = Some("Kept the imported Stars quarantined.".to_owned());
         if let Some(backend) = self.sky.backend.clone() {
             self.sky.action_task = Some(cx.spawn(async move |this, cx| {
                 let _ = backend
@@ -2080,8 +2094,8 @@ impl AppModel {
                     Ok(outcome) => {
                         model.sky.conflict_choices.remove(&path_copy);
                         model.sky.notice = Some(format!(
-                            "Resolved conflict in {path_copy} ({} path(s) staged).",
-                            outcome.staged_paths.len()
+                            "Resolved conflict in {path_copy} ({} staged).",
+                            crate::widgets::plural(outcome.staged_paths.len(), "path", "paths")
                         ));
                         model.refresh_sky_overview(cx);
                     }
@@ -2128,8 +2142,8 @@ impl AppModel {
                 match res {
                     Ok(outcome) => {
                         model.sky.notice = Some(format!(
-                            "Resolved metadata conflict for {id_copy} ({} path(s) staged).",
-                            outcome.staged_paths.len()
+                            "Resolved metadata conflict for {id_copy} ({} staged).",
+                            crate::widgets::plural(outcome.staged_paths.len(), "path", "paths")
                         ));
                         model.refresh_sky_overview(cx);
                     }

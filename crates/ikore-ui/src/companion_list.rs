@@ -112,6 +112,10 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                                 ),
                                 Icon::Plus,
                             )
+                            // The widest letters of the looks leave the title and this on one line.
+                            .when(!crate::appearance::profiles::active().is_v4(), |button| {
+                                button.button_space(5.0, 0.0).gap(px(4.0))
+                            })
                             .flex_shrink_0(),
                         ),
                 )
@@ -281,7 +285,7 @@ fn group_header(
                         .text_color(theme::text_muted())
                         .bg(theme::surface_hover())
                 })
-                .focus_visible(|header| header.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .on_click(cx.listener(|model, _, _, cx| model.toggle_companion_archive(cx)))
                 .child(icon(
                     if open {
@@ -354,7 +358,6 @@ fn project_tag(name: &str) -> gpui::Div {
         .bg(theme::surface_raised())
         .border_1()
         .border_color(theme::border())
-        .frame()
         .text_size(px(10.5))
         .line_height(px(15.0))
         .text_color(theme::text_muted())
@@ -421,7 +424,7 @@ fn conversation_row(
                 .when(!selected, |row| {
                     row.hover(|row| row.bg(theme::surface_hover()))
                 })
-                .focus_visible(|row| row.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .when(
                     archived && crate::appearance::profiles::active().is_v4(),
                     |row| row.opacity(0.72),
@@ -654,7 +657,7 @@ fn match_row(model: &AppModel, found: &MessageMatch, cx: &mut Context<AppModel>)
                     row.bg(theme::surface_raised()).child(open_mark())
                 })
                 .hover(|row| row.bg(theme::surface_hover()))
-                .focus_visible(|row| row.bg(theme::surface_hover()))
+                .focus_row(theme::surface_hover())
                 .on_click(cx.listener(move |model, _, _, cx| {
                     let index = model.companion.matches.as_ref().and_then(|matches| {
                         matches.iter().position(|item| {

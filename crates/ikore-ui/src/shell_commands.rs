@@ -623,8 +623,8 @@ impl AppModel {
             return (
                 false,
                 format!(
-                    "Domain command rejected ({} violation(s))",
-                    violations.len()
+                    "Domain command rejected ({})",
+                    crate::widgets::plural(violations.len(), "violation", "violations")
                 ),
             );
         }
