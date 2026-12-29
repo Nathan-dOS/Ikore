@@ -872,6 +872,7 @@ fn answers(
     let count = buttons.len();
     // A quiet entry shows its two first answers; the rest come when it opens.
     let shown = if lit { buttons.len() } else { 2 };
+    let v4 = crate::appearance::profiles::active().is_v4();
     div()
         .pt(px(if lit { 11.0 } else { 8.0 }))
         .flex()
@@ -906,9 +907,12 @@ fn answers(
                         .take(shown)
                         .map(|choice| answer_button(item, choice, lit, cx)),
                 )
-                .child(div().flex_1())
+                // An empty piece that pushes takes a gap of its own, and that was the room the last
+                // word needed.
+                .when(v4, |line| line.child(div().flex_1()))
                 .when(ask, |line| {
-                    line.child(ask_companion(item, lit && (count < 3 || !state.open), cx))
+                    let companion = ask_companion(item, lit && (count < 3 || !state.open), cx);
+                    line.child(div().when(!v4, |end| end.ml_auto()).child(companion))
                 }),
         )
         .into_any_element()

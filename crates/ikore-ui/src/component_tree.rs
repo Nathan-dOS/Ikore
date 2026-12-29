@@ -632,7 +632,9 @@ fn file_list(
                 .id(SharedString::from(format!("{path}:file:{index}")))
                 .tab_index(0)
                 .min_h(px(24.0))
-                .py(px(2.0))
+                .when(!crate::appearance::profiles::active().is_v4(), |row| {
+                    row.py(px(2.0))
+                })
                 .focus_row(theme::surface_hover())
                 .flex()
                 .items_center()
