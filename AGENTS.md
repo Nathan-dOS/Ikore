@@ -91,8 +91,10 @@ they are about five times slower.
   budget, and do not sleep to wait for an event; poll for the state instead.
   Each nextest test runs in a fresh process, so lazy statics (such as regexes)
   are cold in every test.
-- Tests in `crates/ikore-test-support/tests/` are the "large" group (at most 4
-  at a time). Put a new end-to-end test there, not in a unit-test module.
+- Put end-to-end tests in `ikore-test-support/tests/integration_large`
+  (4 workers), CLI executor probes in `cli_executor` (2), and short tests
+  without heavy subprocesses in `integration_fast` (default pool). Register
+  each module in its group's `main.rs`. All three skip the fast profile.
 - Filters must select real tests: check with `cargo nextest list --workspace -E '...'`.
 - After a complete run on an idle machine, run `scripts/update-slow-tests.ps1`
   and commit `.config/nextest.toml` if the slow list changed.
