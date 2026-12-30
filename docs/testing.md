@@ -41,7 +41,7 @@ with the head, base, crates and the duration of each step. The Stage 7 gate
 (`scripts/gate-stage7.ps1`) runs the same nextest suite and doctests, then the
 release build, the smoke test and the audits.
 
-The `fast` profile excludes the large integration tests (package
+The `fast` profile excludes all test-support integration tests (package
 `ikore-test-support`, kind `test`) and a generated list of tests measured at 5
 s or more. The list sits between the `BEGIN/END generated slow tests` markers.
 After a complete run on an idle machine, regenerate it with
@@ -76,13 +76,26 @@ Profiles in `.config/nextest.toml`:
 | Profile | Retries | Notes |
 |---|---|---|
 | `default` | 2 | Every test. A test is reported as slow after 60 s and killed after 5 min. JUnit: `target/nextest/default/junit.xml` |
-| `fast` | 2 | `default` minus the large integration tests and the generated slow list |
+| `fast` | 2 | `default` minus all test-support integration tests and the generated slow list |
 | `strict` | 0 | Stops at the first failure; use it to reproduce a `FLAKY` result |
 
-The `large` test group holds `ikore-test-support`'s `tests/` binaries (whole
-pulsations through the CLI fixtures, real cargo and git). At most 4 of them run
-at once. The `cli_executor` binary is the exception: its tests are in the
-`cli-executor` group, at most 2 at once (see [Flaky tests](#flaky-tests)).
+The three integration binaries in `ikore-test-support/tests/` run in the
+affected and full tiers. The fast profile excludes all three. Keep their
+modules in `main.rs` so Cargo does not link one executable per file.
+
+| Binary | Nextest group | Selection |
+|---|---|---|
+| `cli_executor` | `cli-executor` (2) | CLI version probes and execution |
+| `integration_large` | `large` (4) | Whole pipelines, heavy subprocesses, slow or opt-in tests |
+| `integration_fast` | Default pool | Short local tests without heavy processes |
+
+Select a module with `cargo nt -E 'binary_id(ikore-test-support::integration_fast) & test(/^canvas::/)'`.
+Check module selection with `cargo nextest list --locked --workspace --run-ignored all`
+before changing a group. When a test launches its own binary, pass the
+full module path to libtest's `--exact`. Run `isolated_home_and_hooks` and
+`formatter_all_or_none` to verify the child effects. A successful process
+exit alone can mean that zero tests matched. Compare the binary, module path, test name and
+ignore flag. Use list mode only for live tests unless separately authorized.
 
 ### Measurements (2026-12-02)
 
@@ -111,6 +124,20 @@ therefore copies a migrated template to the new `ikore.db` before
 `target/<profile>/ikore-test-db-template/<key>.sqlite`. The key hashes every
 embedded migration's version, name and checksum plus the SQLite version, so
 adding or editing a migration builds a new template. `cargo clean` removes it.
+
+After a successful publish, the test harness prunes only its own
+`target/{debug,release}/ikore-test-db-template` directory. It keeps the
+published key and the newest other template with their WAL and SHM files.
+Other recognized files, including abandoned PID/UUID builds, are eligible
+only after ten minutes. Missing metadata, future timestamps and sharing
+violations must not prevent seeding. A cache hit does no scanning.
+
+Run `cargo nt --profile strict -E 'test(test_db_template::tests::)'` for
+the controlled timestamp boundary, missing and foreign directories, many
+recent keys, abandoned builds, sidecars and read-only orphan tests. On
+Windows an exclusive handle forces a deletion failure during publication.
+Check the copy and migration history as well as the existing database
+and service initialization tests. No test waits for a file to expire.
 
 - `initialize` then follows its ordinary path (checksum reconciliation, the
   foreign-key check, project-deletion recovery, legacy adaptation, built-in
@@ -387,8 +414,8 @@ page-size cases, snapshot isolation, rollback, reopen and integrity checks.
 
 ```powershell
 cargo test --locked -p ikore-core --lib orchestration::composition::recovery -- --test-threads=2
-cargo test --locked -p ikore-test-support --test composition_recovery_context -- --test-threads=2
-cargo test --locked -p ikore-test-support --test serial_upgrade v65_to_v66 -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large composition_recovery_context:: -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large serial_upgrade::v65_to_v66 -- --test-threads=2
 cargo test --locked -p ikore-ui --lib validation_failure_evidence -- --test-threads=2
 ```
 
@@ -618,7 +645,7 @@ for which checks have actually run. Focused selections are:
 cargo test --locked -p ikore-core --lib feature_forge::batch_budget -- --test-threads=2
 cargo test --locked -p ikore-core --lib feature_forge::destinations -- --test-threads=2
 cargo test --locked -p ikore-core --lib feature_forge::tests -- --test-threads=2
-cargo test --locked -p ikore-test-support --test composition_validation -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large composition_validation:: -- --test-threads=2
 cargo test --locked -p ikore-ui forge::tests -- --test-threads=2
 ```
 
@@ -629,7 +656,7 @@ controlled loopback providers. Opt-in tests requiring authenticated CLIs,
 external services or paid quota retain their documented manual prerequisites.
 Do not run ignored tests merely to increase the passing count.
 
-- `ikore-test-support::unified_admission::f28_q2_measure_real_cli_idle_memory`
+- `ikore-test-support::integration_large unified_admission::f28_q2_measure_real_cli_idle_memory`
   (`#[ignore]`, Windows): measures zero-token idle Job-Object memory for installed
   CLIs marked Ready (Claude Code, Codex, OpenCode) under `N140` pipeline hardening
   with open stdin and zero bytes written (report in
@@ -910,12 +937,12 @@ the complete desktop application's memory.
 evidence gaps, `REVIEW.md` and revision rounds. Pure rules are tested next to
 `review_boundary`, `review_policy`, `line_diff`, `settings` and the recipes;
 publication protection and base capture in `serial_tests`; the full pipeline in
-`ikore-test-support/tests/composition_review.rs`, which also runs the reviewer
+`ikore-test-support/tests/integration_large/composition_review.rs`, which also runs the reviewer
 through an official CLI fixture and a Custom adapter; V51 in `serial_upgrade`;
 the Review tab in the `hitl` and layout tests. Every run is hermetic:
 
 ```powershell
-cargo test --locked -p ikore-test-support --test composition_review -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large composition_review:: -- --test-threads=2
 ```
 
 ## Tool policy, risk, pre-flight and documentation drift
@@ -924,7 +951,7 @@ ADR-034 tests sit next to their rules: the scope table in `ikore-contracts`
 `contracts`, the declared policies in `composition::policy`, the CLI refusal
 in `ikore-terminal` `terminals::tests`; risk and coverage in
 `composition::risk`, `review_boundary`, `review_policy` and
-`ikore-test-support/tests/composition_review.rs`; the Forge pre-flight in
+`ikore-test-support/tests/integration_large/composition_review.rs`; the Forge pre-flight in
 `feature_forge::preflight` (reading Sky decisions via the `host_internal` API
 plus `PROJECT_AGENT.md`) and the Forge tests (`persistence_service::forge_batches`);
 V52, V53 and the V84-to-V85 legacy retirement in `serial_upgrade`; the screens in
@@ -949,14 +976,14 @@ canonical digests, the write, transport, executor and check checks, and a
 generated-envelope property test) and its host transactions in
 `persistence_service::mandate_persistence` (acceptance and publication refusals,
 receipts, the preview, the transport amendment, the frozen budget). The full v4
-pipeline runs in `ikore-test-support/tests/execution_mandate.rs`; V59 is in
+pipeline runs in `ikore-test-support/tests/integration_large/execution_mandate.rs`; V59 is in
 `serial_upgrade`; the grants card in the layout tests. The receipts of the CLI
 fallback, clarification and path-confirmation decisions are asserted in those
 flows' own tests, and the project-deletion test covers the V59 rows:
 
 ```powershell
 cargo test --locked -p ikore-core --lib mandate -- --test-threads=2
-cargo test --locked -p ikore-test-support --test execution_mandate -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large execution_mandate:: -- --test-threads=2
 ```
 
 ## Trust layers
@@ -965,7 +992,7 @@ ADR-035 M2 keeps the state rules in `orchestration::layers` (one table test per
 trigger and threshold edge, legacy and new pulsations, order independence, the
 50-item cut) and the reader in `persistence_service::layers_persistence` (a
 composed pulsation's mandate, writes and refusals, a tampered mandate, the
-detail read under a concurrent writer). `ikore-test-support/tests/trust_layers.rs`
+detail read under a concurrent writer). `ikore-test-support/tests/integration_large/trust_layers.rs`
 follows a v4 pulsation from the Specification to the end and provokes a model
 other than the one requested, a spent repair budget and a failed required
 check. The panel, the brief card and the header dot are in the layout tests,
@@ -974,7 +1001,7 @@ a pulsation at the batch limits and times reading and deriving the layers:
 
 ```powershell
 cargo test --locked -p ikore-core --lib layers -- --test-threads=2
-cargo test --locked -p ikore-test-support --test trust_layers -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large trust_layers:: -- --test-threads=2
 cargo run --locked --release -p ikore-core --example layers_benchmark
 ```
 
@@ -984,7 +1011,7 @@ ADR-035 M4 keeps the derivation in `orchestration::mandate::scope` (one table
 test per refusal rule, a mixed request, the path, request and budget limits,
 the risk with the granted files, a Test unit's roles, the amendment of the
 mandate) and the host in `persistence_service::scope_persistence`.
-`ikore-test-support/tests/scope_escalation.rs` runs a v4 pulsation whose Code
+`ikore-test-support/tests/integration_large/scope_escalation.rs` runs a v4 pulsation whose Code
 unit asks for a file it only reads: the grant, the new mandate revision and
 receipt, the shared budget and the publication; a file changed after the
 request; another decision declining it; a Test unit asking for a production
@@ -994,7 +1021,7 @@ and the button are in the layout tests:
 
 ```powershell
 cargo test --locked -p ikore-core --lib scope -- --test-threads=2
-cargo test --locked -p ikore-test-support --test scope_escalation -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large scope_escalation:: -- --test-threads=2
 ```
 
 ## Attestations
@@ -1007,7 +1034,7 @@ publications settle, outcomes, the sealing switch, an unavailable, missing or
 replaced key, rotation, the immutability trigger, the size cap, a failed
 derivation and its retry, a restart before the seal, tampered rows, envelope
 and files, export and import, and a scan of every table for the private key).
-`ikore-test-support/tests/attestation.rs` seals a v4 pulsation that finishes and
+`ikore-test-support/tests/integration_large/attestation.rs` seals a v4 pulsation that finishes and
 one aborted after writing, and checks the report's Provenance section. V60 is
 in `serial_upgrade`; the card, the list mark and the Security page are in the
 layout tests; the report's golden file carries the Provenance section.
@@ -1021,8 +1048,8 @@ the entry afterwards. Run it only when you want to check the real store:
 
 ```powershell
 cargo test --locked -p ikore-core --lib attestation -- --test-threads=2
-cargo test --locked -p ikore-test-support --test attestation -- --test-threads=2
-cargo test --locked -p ikore-test-support --test attestation -- --ignored --test-threads=1
+cargo test --locked -p ikore-test-support --test integration_large attestation:: -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large attestation:: -- --ignored --test-threads=1
 ```
 
 To check a real bundle with OpenSSL as [attestation.md](attestation.md)
@@ -1094,7 +1121,7 @@ plus a runtime check cancelled mid-run:
 
 ```powershell
 cargo test --locked -p ikore-core --lib workspace_service::tests -- --test-threads=2
-cargo test --locked -p ikore-test-support --test composition_validation -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large composition_validation:: -- --test-threads=2
 cargo test --locked -p ikore-terminal --lib quota::http -- --test-threads=2
 cargo test-voice
 ```
@@ -1141,7 +1168,7 @@ Focused selections are:
 ```powershell
 cargo test --locked -p ikore-core --lib companion_drawings:: -- --test-threads=2
 cargo test --locked -p ikore-core --lib chat_service::canvas_authoring::tests -- --test-threads=2
-cargo test --locked -p ikore-test-support --test canvas_semantics -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_fast canvas_semantics:: -- --test-threads=2
 cargo test --locked -p ikore-test-support --test cli_executor canvas_cli_offer_requires_consent -- --test-threads=2
 cargo test --locked -p ikore-terminal --lib companion_extracts_canvas_offer -- --test-threads=2
 cargo test --locked -p ikore-ui canvas -- --test-threads=2
@@ -1205,8 +1232,8 @@ not completion evidence.
 
 ```powershell
 cargo test --locked -p ikore-terminal --lib terminals::process_tree:: -- --test-threads=2
-cargo test --locked -p ikore-test-support --test composition_validation -- --test-threads=2
-cargo test --locked -p ikore-test-support --test composition_checks -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large composition_validation:: -- --test-threads=2
+cargo test --locked -p ikore-test-support --test integration_large composition_checks:: -- --test-threads=2
 ```
 
 The integrations retain timeout, cancellation, inherited pipes, bounded logs,
@@ -1251,7 +1278,7 @@ exhaustion or provider login is needed.
 
 ```powershell
 $env:NEXTEST_TEST_THREADS = '4'
-cargo nt --profile strict -E 'binary_id(ikore-test-support::host_lifecycle) | test(history::tests) | test(sqlite_runtime_tests) | test(rebuilds_corrupt_index) | test(backup_before_upgrade) | test(awake::tests) | test(agent_timeout::tests) | test(host::disk::) | test(host::close::) | test(host::cleanup::)'
+cargo nt --profile strict -E '(binary_id(ikore-test-support::integration_large) & test(/^host_lifecycle::/)) | test(history::tests) | test(sqlite_runtime_tests) | test(rebuilds_corrupt_index) | test(backup_before_upgrade) | test(awake::tests) | test(agent_timeout::tests) | test(host::disk::) | test(host::close::) | test(host::cleanup::)'
 ```
 
 Run the full tier and workspace doctests for migration or process changes.
@@ -1261,7 +1288,7 @@ Run the disk and awake deadline regressions with `cargo nt --profile strict --no
 
 ## Feature 28 private CLI launches and host commands
 
-Run `cargo nt --profile strict -E 'binary_id(ikore-test-support::host_toolbox) | test(host_tools::) | test(process_tree::) | test(isolation::) | test(toolbox::) | test(toolbox_has_its_own_admission) | test(host_safety_interruptions) | test(full_mode_uses_the_host_queue)'` for the focused regressions. The full Windows tier and workspace doctests remain the publication gates.
+Run `cargo nt --profile strict -E '(binary_id(ikore-test-support::integration_large) & test(/^host_toolbox::/)) | test(host_tools::) | test(process_tree::) | test(isolation::) | test(toolbox::) | test(toolbox_has_its_own_admission) | test(host_safety_interruptions) | test(full_mode_uses_the_host_queue)'` for the focused regressions. The full Windows tier and workspace doctests remain the publication gates.
 
 - `isolated_home_and_hooks` runs a positive control per backend with a fake login and planted hooks, servers and plugins. It checks that a child can still read the login, the original bytes survive and no copy appears. The child interprets the actual launch settings. This models the CLI contract without executing untrusted configuration. `f6_primary_keeps_login_locators_and_per_run_configuration` and `f8_agy_keeps_login_and_isolates_gemini_dir` cover each adapter's environment and flags. Only extra accounts use `cli-accounts/<UUID>/<backend>`. A per-run lock protects temporary files.
 - `official_adapters_capture_and_resume_the_exact_native_session` requires the simulated Claude CLI to persist the manual session and reopen it using the supplied ID. Pipeline turns still disable persistence. `f9_approval_does_not_hold_command_permits` verifies that two concurrent approval prompts leave capacity for an approved command.
@@ -1285,7 +1312,7 @@ Run `cargo nt --profile strict --no-fail-fast -E 'test(review_queue::) | test(re
 | F4 | SQLite statement tracing bounds one scheduler cycle behind a ticket. Cancelling the waiter permits the next write, cleanup and deletion. An unsuccessful formatter leaves no ticket. |
 | F5 | A custom run retains reservations while waiting for a decision and through recovery. Completion and cancellation clear owners, tickets, command reservations and checkout pins together. |
 
-Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::mediated_writes) | test(mediated_writes::) | test(bridge_read_write) | test(last_edit_wins) | test(sqlite_runtime_tests::) | test(running_legacy_instance) | test(orchestration::serial_tests::) | test(orchestration::cleanup::tests::) | test(project_deletion::tests::) | test(host::cleanup::tests::) | binary_id(ikore-test-support::host_lifecycle)'` for the focused tests. Use the full tier and doctests before publication. All files and databases live in disposable directories.
+Run `cargo nt --profile strict --no-fail-fast -E '(binary_id(ikore-test-support::integration_large) & test(/^mediated_writes::/)) | test(mediated_writes::) | test(bridge_read_write) | test(last_edit_wins) | test(sqlite_runtime_tests::) | test(running_legacy_instance) | test(orchestration::serial_tests::) | test(orchestration::cleanup::tests::) | test(project_deletion::tests::) | test(host::cleanup::tests::) | (binary_id(ikore-test-support::integration_large) & test(/^host_lifecycle::/))'` for the focused tests. Use the full tier and doctests before publication. All files and databases live in disposable directories.
 
 | Risk | Evidence |
 | --- | --- |
@@ -1299,7 +1326,7 @@ A read receipt binds the host's original bytes to one project, execution, writer
 
 ## Feature 28 workspace events and Git
 
-Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::git_host) | test(git_tool::) | test(workspace_watcher) | test(f21_) | test(sky_host::branch::tests::) | test(sky_host::head_watcher::tests::) | test(a_branch_switch_revokes_tokens_of_that_branch_and_keeps_other_branches)'` in disposable repositories. Include the full Windows tier and workspace doctests for publication.
+Run `cargo nt --profile strict --no-fail-fast -E '(binary_id(ikore-test-support::integration_large) & test(/^git_host::/)) | test(git_tool::) | test(workspace_watcher) | test(f21_) | test(sky_host::branch::tests::) | test(sky_host::head_watcher::tests::) | test(a_branch_switch_revokes_tokens_of_that_branch_and_keeps_other_branches)'` in disposable repositories. Include the full Windows tier and workspace doctests for publication.
 
 | Risk | Evidence |
 | --- | --- |
@@ -1321,15 +1348,15 @@ The lock matcher and backoff follow the MIT-licensed Orca implementation. The li
 
 See [runtime evidence](../quality/f28-3a-3e-runtime-2026-12-20.md) and [offline limits](../quality/f28-3a-3e-limits-2026-12-20.md). Use an isolated checkout fixture and a temporary database. Never run these migrations on a developer profile. An ordinary test uses local CLI fixtures and loopback services only.
 
-- Reproduce I59 with `cargo nextest run --locked --workspace --test f28_implementation_loop --profile strict -E 'test(quota_fallback_in_code_and_test_)'`. Check the process arguments and account directory, attempt generations and reservations, then both files delivered. The OpenCode author resumes. The Claude author uses a fresh repairer. Both recover from the simulated quota through an approved, fresh Gemini repairer.
+- Reproduce I59 with `cargo nextest run --locked --workspace --test integration_large --profile strict -E 'test(quota_fallback_in_code_and_test_)'`. Check the process arguments and account directory, attempt generations and reservations, then both files delivered. The OpenCode author resumes. The Claude author uses a fresh repairer. Both recover from the simulated quota through an approved, fresh Gemini repairer.
 - Exercise delivery with `f28_pipeline_calls_e2e`, `f28_pipeline_files_e2e`, `f28_pipeline_schedule_e2e` and `f28_default_pipelines_e2e`. The external stdio fixture is reached through the authenticated host bridge on Windows. An unexpected destination is denied before launch. Path C tool results are scoped to their originating turn. A waiting call requires a resumable native session.
-- To test a private typed consultation (N72), run `cargo nextest run --locked --workspace --lib --test f28_pipeline_calls_e2e --profile strict -E 'test(n72_)'`. Authorize a target with `permissions.consultAgents` and declare the response in `artifactTypes`. The caller ends its turn with, for example, `CALL {"agent":"specialist","artifact":"risk","question":"Is the risk low?"}`. The host starts only the target in a separate execution with no tools, validates the artifact and returns it to the original session. No ordinary exporter or graph edge participates in that round trip.
+- To test a private typed consultation (N72), run `cargo nextest run --locked --workspace --lib --test integration_large --profile strict -E 'test(n72_)'`. Authorize a target with `permissions.consultAgents` and declare the response in `artifactTypes`. The caller ends its turn with, for example, `CALL {"agent":"specialist","artifact":"risk","question":"Is the risk low?"}`. The host starts only the target in a separate execution with no tools, validates the artifact and returns it to the original session. No ordinary exporter or graph edge participates in that round trip.
 - In the core library, select `test(pipeline_schedules::) | test(pipeline_calls::) | test(pipeline_engine::) | test(external_mcp_) | test(star_repair::)`. These tests cover replay, lost responses, isolation, precheck revocation, admission and termination under contention, and conflict retention across correction rounds.
-- For migration V114 use `f28_create_feature_stories_upgrade`. For boundary measurements use `--lib --test f28_offline_limits --profile strict --success-output immediate -E 'test(q49_)'` with one nextest worker. Record sizes and elapsed times separately. Bench ledgers use distinct rehearsal and measured identities. The Q49 selectors cover incomplete reservations, attributed receipts and recovery without an external call. Provider work requires separate authorization.
+- For migration V114 use `f28_create_feature_stories_upgrade`. For boundary measurements use `--lib --test integration_large --profile strict --success-output immediate -E 'test(q49_)'` with one nextest worker. Record sizes and elapsed times separately. Bench ledgers use distinct rehearsal and measured identities. The Q49 selectors cover incomplete reservations, attributed receipts and recovery without an external call. Provider work requires separate authorization.
 
 ## Feature 28 repository pipelines and the return loop
 
-Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_files::) | test(pipeline_engine::) | test(pipeline_edits::) | test(pipeline_generics::) | test(pipeline_legacy::) | test(pipeline_loops::) | binary_id(ikore-test-support::f28_pipeline_files_e2e) | binary_id(ikore-test-support::f28_pipeline_loop_e2e) | binary_id(ikore-test-support::f28_layer3_upgrade)'` for the focused tests. The full Windows tier and workspace doctests remain the publication gates.
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_files::) | test(pipeline_engine::) | test(pipeline_edits::) | test(pipeline_generics::) | test(pipeline_legacy::) | test(pipeline_loops::) | (binary_id(ikore-test-support::integration_large) & test(/^f28_pipeline_files_e2e::/)) | (binary_id(ikore-test-support::integration_large) & test(/^f28_pipeline_loop_e2e::/)) | (binary_id(ikore-test-support::integration_large) & test(/^f28_layer3_upgrade::/))'` for the focused tests. The full Windows tier and workspace doctests remain the publication gates.
 
 - The end-to-end files run the supervisor's automation lane with the official CLIs played by `cli_fixture` on PATH. An agent's instructions pick the fixture's answer with `pipeline-step-fixture:<kind>`. The loop kinds (`loop-artifact`, `loop-author`, `loop-reviewer`, `loop-fix`) answer differently once the prompt carries `## Your previous attempt was sent back`, which is how the host's excerpt reaches a return round.
 - `checker` is another copy of `cli_fixture`. As a repository check command it passes only when `src/fixed.txt` exists in the workspace and otherwise prints a failing cargo-style test report. The test approves it for the project first, as the developer would (`N100`).
@@ -1398,9 +1425,9 @@ Run `cargo nt --profile strict --no-fail-fast -E 'test(forge_creation::) | test(
 
 ```powershell
 $env:NEXTEST_TEST_THREADS = '4'
-$f = 'test(forge_creation::) | test(forge::tests::) | binary(~f28_create_feature) | test(approve_feature) | test(apply_approval_is_idempotent) | test(triage_analysis_never_recreates_tasks) | test(f28_bench::forge::) | test(architecture_rules::tests::) | test(architecture_graph::tests::) | test(project_portrait::tests::) | test(preflight) | test(legacy_finding)'
-cargo nextest list --locked --workspace --lib --test f28_create_feature_e2e --test f28_create_feature_upgrade --test f28_create_feature_prumo_upgrade --test f28_create_feature_stories_upgrade -E $f
-cargo nextest run --locked --workspace --lib --test f28_create_feature_e2e --test f28_create_feature_upgrade --test f28_create_feature_prumo_upgrade --test f28_create_feature_stories_upgrade --profile strict --no-fail-fast -E $f
+$f = 'test(forge_creation::) | test(forge::tests::) | test(/^f28_create_feature/) | test(approve_feature) | test(apply_approval_is_idempotent) | test(triage_analysis_never_recreates_tasks) | test(f28_bench::forge::) | test(architecture_rules::tests::) | test(architecture_graph::tests::) | test(project_portrait::tests::) | test(preflight) | test(legacy_finding)'
+cargo nextest list --locked --workspace --lib --test integration_large -E $f
+cargo nextest run --locked --workspace --lib --test integration_large --profile strict --no-fail-fast -E $f
 ```
 
 - `forge_creation::tests::architecture_tests` builds temporary checkouts with accepted rules, only Stars, or no indexing permission. It uses a manual clock, the production graph, real project databases, two writers racing at a barrier, interrupted turns, an interrupted Sky publication and a new service instance to verify recovery.
@@ -1456,14 +1483,14 @@ Run `cargo nextest run --locked --workspace -E 'package(ikore-ui)' --retries 0` 
 
 ## Feature 28 Layer 4B unified Pipelines screen, editor, Skills Chest, and F28-Q56/Q58
 
-Run `cargo nextest run --locked --workspace -E 'package(ikore-ui) and (test(pipelines_v4) or test(agents_strings_are_english) or test(ui_source_contains_no_unapproved_portuguese_literals))' --retries 0`, `cargo nextest run --locked --workspace --test f28_edit_and_approve --profile strict`, and `cargo nextest run --locked --workspace --test f28_4b_usage_proof --profile strict` for focused 4B regressions.
+Run `cargo nextest run --locked --workspace -E 'package(ikore-ui) and (test(pipelines_v4) or test(agents_strings_are_english) or test(ui_source_contains_no_unapproved_portuguese_literals))' --retries 0`, `cargo nextest run --locked --workspace --test integration_large --profile strict -E 'test(/^f28_edit_and_approve::/)'`, and `cargo nextest run --locked --workspace --test integration_large --profile strict -E 'test(/^f28_4b_usage_proof::/)'` for focused 4B regressions.
 
 - **`Pipelines` on a real core (`pipelines_v4_core_tests`)**: Opens the screen on a real `AppCore` in a temporary folder, with no provider: the canvas shows the stages of the pulsations, the pipeline files and the links the project has; a clicked drawing opens itself; `+ Pipeline` and `+ Agent` write a file the registry accepts; two runs take two cases while the file stays the same; and the core keeps the session of every screen and every panel tab. Add a case here when a screen shows something a fixture could invent.
 - **Canvas geometry (`pipelines_v4::world`)**: Checks the camera, the flights, the placement of blocks, links and labels, and that no label sits on a block or on another label.
 - **Unified `Pipelines` UI suite (`pipelines_v4`, `pipelines_v4_tests`)**: Covers `N303`/`R146` icon thumbnails (zero status inside thumbnails `R2`), drag-snap-swap grid layout (`R3`) and local-only coordinate persistence (`N182`), 2-level zoom flight (`N175`) + `Esc` zoom-out + architecture drawings on the same grid (`N184`), 3-level agent blocks (`N161`), `WillRunInParallel` vs `MayRunInParallel` + `round X of Y` (`N220`), write-scope overlap blocking, multiline UTF-8 `Instructions` editor + non-truncating byte-limit validation + draft preservation across accumulated tabs (`N174`), personal local Skills Chest CRUD + Undo + independence from inserted copies, simultaneous `Terminals` tab + bottom dock filtering (`N164`), per-owner `Resources` tab without a summed grand total (`N119`, `I39`, `UF7`), `F28-Q56` `WouldReformat` confirmation, and `F28-Q58` staged edit-and-approve flow.
-- **Layer 3 Offline Usage Proof (`crates/ikore-test-support/tests/f28_4b_usage_proof.rs`)**: Boots the real `PersistenceService` + `TerminalService` + `cli_fixture` against a disposable workspace and isolated `data_dir` (zero real providers/credentials), executing a 3-stage pipeline (`analyst -> observer -> verifier`) across independent runs (`Case Report Alpha` / `Beta` / `Gamma`) to prove fixed `AgentBlockV1.instructions` delivery (once per invocation), visible context for non-hidden agents (`observer`) vs hidden initial input (`hiddenFrom: [verifier]`), authorized `triage_summary` artifact handoff, zero cross-run leakage, zero Skills Chest leakage into CLI prompts or repo YAML, clean-profile execution after deleting the Skills Chest, `ResourceView` subscriber lifecycle (`I39`), `F28-Q56` `WouldReformat` preservation of hand-formatted YAML comments, and multiline UTF-8 persistence across service reopen.
+- **Layer 3 Offline Usage Proof (`crates/ikore-test-support/tests/integration_large/f28_4b_usage_proof.rs`)**: Boots the real `PersistenceService` + `TerminalService` + `cli_fixture` against a disposable workspace and isolated `data_dir` (zero real providers/credentials), executing a 3-stage pipeline (`analyst -> observer -> verifier`) across independent runs (`Case Report Alpha` / `Beta` / `Gamma`) to prove fixed `AgentBlockV1.instructions` delivery (once per invocation), visible context for non-hidden agents (`observer`) vs hidden initial input (`hiddenFrom: [verifier]`), authorized `triage_summary` artifact handoff, zero cross-run leakage, zero Skills Chest leakage into CLI prompts or repo YAML, clean-profile execution after deleting the Skills Chest, `ResourceView` subscriber lifecycle (`I39`), `F28-Q56` `WouldReformat` preservation of hand-formatted YAML comments, and multiline UTF-8 persistence across service reopen.
 - **A pipeline on its own and the menu of branches (`pipelines_v4_focus_tests`)**: Checks that a link says its name only under the pointer, that a pipeline in focus is alone on its canvas and neither the wheel nor a drag loses it or leaves it, and that the menu of branches finds a branch, names a new one, takes the keyboard and gives it back.
-- **Edit and approve (`crates/ikore-test-support/tests/f28_edit_and_approve.rs`)**: Drives a real pulsation with fake CLIs until a stage pauses, then approves the developer's version. The host runs its own checks on it, no model is called for that stage, and the run goes on to the next stages. The other cases refuse an edit without touching the pause, pause again when the base of the edit changed in the workspace, and prove that "One more round" calls the agent exactly once after the automatic rounds.
+- **Edit and approve (`crates/ikore-test-support/tests/integration_large/f28_edit_and_approve.rs`)**: Drives a real pulsation with fake CLIs until a stage pauses, then approves the developer's version. The host runs its own checks on it, no model is called for that stage, and the run goes on to the next stages. The other cases refuse an edit without touching the pause, pause again when the base of the edit changed in the workspace, and prove that "One more round" calls the agent exactly once after the automatic rounds.
 - **`ADR-039` 4B Scale Benchmark (`pipelines-v4-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario pipelines-v4-scale -WindowSize 1440x900 -OutputPath <abs-path>/ui-latency-4b-scale.json` (15 pipelines × 8 agents = 120 blocks + inter-pipeline arrows + animated zoom flights) alongside `-Scenario idle`.
 - **Visual QA (`4B`)**: `scripts/capture-ui-visual.ps1` takes the `4a-*` scenarios above and `4b-overview`, `4b-inside`, `4b-agent-editor`, `4b-terminals`, `4b-resources`, `4b-edit-approve`, `4b-branch`, `4b-drawing`, `4b-empty`, `4b-run-form` and `4b-far`, a pipeline from as far as it may be seen. `4a-branches`, `4a-branch-switch`, `4a-usage` and `4a-notices` open the menus of the top line. The demonstration puts the core and its backends aside, so it reads and writes nothing. `-Scenarios 4b-project -Workspace <folder>` opens a real folder with the real core in a disposable data folder: use it for every change of this screen, because a demonstration hides what the core refuses. `-PointerAt x,y` rests the pointer on a pixel of the capture, for cards and tooltips. Call the script with `powershell -Command "& ..."` when a parameter takes a list.
 - **Looking at it by hand**: `scripts/open-visual-demo.ps1` opens the release build on the same demonstration in its own data folder, and with `-Workspace <folder>` on a real one.
@@ -1561,7 +1588,7 @@ Run `cargo nextest run --locked --workspace -E 'test(workspace_v4) or test(works
 
 - **Readers (`ikore-editor`)**: Pages with callouts, tasks, tables, badges and Mermaid; code colors and symbols; JSON, YAML and TOML trees; CSV; diffs and merges; ZIP listings; Word, PowerPoint and Excel files; the letters of a font; and documents made to be endless.
 - **Audio, video and PDF (`ikore-media`)**: The files of `crates/ikore-ui/assets/demo` are opened, played and drawn by Windows without sound, and an open file can still be written and deleted. A machine without the media pieces of Windows gets an error, which the tests accept. `cargo run -p ikore-media --example make_demo` makes the two files again.
-- **Reading and saving (`workspace_reading`, `ikore-test-support/tests/workspace_reading.rs`)**: Over a real Git repository: ignored files, another branch without touching the checkout, history, and a save refused when the file changed on disk or an execution holds it.
+- **Reading and saving (`workspace_reading`, `ikore-test-support/tests/integration_large/workspace_reading.rs`)**: Over a real Git repository: ignored files, another branch without touching the checkout, history, and a save refused when the file changed on disk or an execution holds it.
 - **The screen (`workspace_v4_tests`)**: Every state opens; tabs, links, Coordinates and the way back; the search of files, symbols, words and lines; a note in another language refused; the caret while writing; an unreadable project; and rows that stay under the pointer when a file appears above them. Also tabs of one width that close under a pointer that does not move, a tree that never climbs by itself, the writer's name that slides once, tasks ticked in the page, a drawing seen closely, words picked, copied and found, and the keys left to a field that has the keyboard.
 - **`ADR-039` 4D4 benchmark (`workspace-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario workspace-scale -EnforceThresholds -Samples 720` on a release build: 12,000 files and a source of 20,000 lines in acts of 45 frames (the tree under the wheel, the long source with authorship, the search, tabs and back, a page, an agent writing, another branch with the panel, the changes, a video that plays for two acts, and a PDF with a workbook). A full turn is 495 frames.
 - **Visual QA (`4D4`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D4` takes the scenarios of `workspace_v4/shots.rs` (`demo-4d4`, then `4d4-*`). `4d4-project` with `-Workspace` opens a folder with the real core. `scripts/open-visual-demo.ps1 -Scenario demo-4d4` opens the demonstration to use by hand.

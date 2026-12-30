@@ -45,7 +45,8 @@ test-group = "cli-executor"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.default.overrides]]
-filter = "package(ikore-test-support) & kind(test)"
+# Short integration tests use the default worker pool.
+filter = "binary_id(ikore-test-support::integration_large)"
 test-group = "large"
 # Large tests legitimately take a minute or more when the machine is busy.
 slow-timeout = { period = "60s", terminate-after = 5 }

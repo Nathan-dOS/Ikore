@@ -19,6 +19,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 
@@ -39,11 +40,16 @@ pub(super) fn seed_if_absent(db_path: &Path) {
     let Some(template) = template_path() else {
         return;
     };
-    if ensure_template(&template).is_err() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    seed_from_template(db_path, &template, &workspace);
+}
+
+fn seed_from_template(db_path: &Path, template: &Path, workspace: &Path) {
+    if ensure_template(template, workspace).is_err() {
         return;
     }
     let partial = db_path.with_extension("template-copy");
-    let copied = fs::copy(&template, &partial).and_then(|_| {
+    let copied = fs::copy(template, &partial).and_then(|_| {
         if db_path.exists() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
@@ -76,7 +82,7 @@ fn template_path() -> Option<PathBuf> {
     Some(base.join(TEMPLATE_DIRECTORY).join(file_name))
 }
 
-fn ensure_template(template: &Path) -> io::Result<()> {
+fn ensure_template(template: &Path, workspace: &Path) -> io::Result<()> {
     if template.exists() {
         return Ok(());
     }
@@ -92,13 +98,89 @@ fn ensure_template(template: &Path) -> io::Result<()> {
     ));
     let built = migrate_into(&building);
     let published = built.and_then(|()| match fs::rename(&building, template) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            prune_stale_templates(template, workspace, SystemTime::now());
+            Ok(())
+        }
         // Another process published the same template first.
         Err(_) if template.exists() => Ok(()),
         Err(error) => Err(error),
     });
     let _ = fs::remove_file(&building);
     published
+}
+
+// Only prune this checkout's private test cache, never a shared target,
+// redirected directory or the temporary fallback.
+fn prune_stale_templates(template: &Path, workspace: &Path, now: SystemTime) {
+    let Some(directory) = template.parent() else {
+        return;
+    };
+    let (Ok(root), Ok(cache)) = (workspace.canonicalize(), directory.canonicalize()) else {
+        return;
+    };
+    if !["debug", "release"]
+        .iter()
+        .any(|profile| cache == root.join("target").join(profile).join(TEMPLATE_DIRECTORY))
+        || !template.is_file()
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut stale = Vec::new();
+    let mut previous = None;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let expired = now
+            .duration_since(modified)
+            .is_ok_and(|age| age > Duration::from_secs(600));
+        if let Some(build) = name.strip_suffix(".building") {
+            if expired
+                && build.split_once('.').is_some_and(|(pid, id)| {
+                    pid.parse::<u32>().is_ok() && uuid::Uuid::try_parse(id).is_ok()
+                })
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+            continue;
+        }
+        let base = name
+            .strip_suffix("-wal")
+            .or_else(|| name.strip_suffix("-shm"))
+            .unwrap_or(&name);
+        let Some(key) = base.strip_suffix(".sqlite") else {
+            continue;
+        };
+        if key.len() != 16 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let database = directory.join(base);
+        if database == template {
+            continue;
+        }
+        if base == name {
+            previous = previous.max(Some((modified, database.clone())));
+        }
+        if expired {
+            stale.push((entry.path(), database));
+        }
+    }
+    for (path, database) in stale {
+        if previous.as_ref().is_none_or(|(_, kept)| *kept != database) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// The same migration step `initialize_with_dependencies` performs on a new
@@ -119,6 +201,119 @@ fn migrate_into(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn aged(directory: &Path, name: &str, modified: SystemTime) -> PathBuf {
+        let path = directory.join(name);
+        fs::File::create(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn prune_retains_current_previous_and_recent_files_only_in_this_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("target/debug").join(TEMPLATE_DIRECTORY);
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let old = now - Duration::from_secs(900);
+        let current = dir.join("0000000000000000.sqlite");
+        prune_stale_templates(&current, root.path(), now);
+        fs::create_dir_all(&dir).unwrap();
+        let mut keep = vec![
+            aged(root.path(), "0000000000000001.sqlite", old),
+            aged(&dir, "unrelated.sqlite", old),
+            aged(&dir, "notes.building", old),
+        ];
+        let mut remove = vec![];
+        for key in 0..=5 {
+            for suffix in ["", "-wal", "-shm"] {
+                let path = aged(
+                    &dir,
+                    &format!("{key:016x}.sqlite{suffix}"),
+                    old + Duration::from_secs(key),
+                );
+                if key == 0 || key == 5 {
+                    keep.push(path);
+                } else {
+                    remove.push(path);
+                }
+            }
+        }
+        for (pid, seconds) in [(1, 601), (2, 3600), (3, 12), (4, 600), (5, 0)] {
+            let path = aged(
+                &dir,
+                &format!("{pid}.{}.building", uuid::Uuid::nil()),
+                now - Duration::from_secs(seconds),
+            );
+            if seconds > 600 {
+                remove.push(path);
+            } else {
+                keep.push(path);
+            }
+        }
+        remove.push(aged(&dir, "aaaaaaaaaaaaaaaa.sqlite-wal", old));
+        keep.push(aged(&dir, "bbbbbbbbbbbbbbbb.sqlite-shm", now));
+        keep.push(aged(
+            &dir,
+            "cccccccccccccccc.sqlite-shm",
+            now + Duration::from_secs(1),
+        ));
+        let outside = tempfile::tempdir().unwrap();
+        prune_stale_templates(&current, outside.path(), now);
+        assert!(remove.iter().all(|path| path.exists()));
+        prune_stale_templates(&current, root.path(), now);
+        for path in keep {
+            assert!(path.exists(), "missing {path:?}");
+        }
+        for path in remove {
+            assert!(!path.exists(), "left {path:?}");
+        }
+        for key in 10..110 {
+            aged(&dir, &format!("{key:016x}.sqlite"), now);
+        }
+        prune_stale_templates(&current, root.path(), now);
+        assert!(dir.join("000000000000000a.sqlite").exists());
+        assert!(!dir.join("0000000000000005.sqlite").exists());
+    }
+
+    #[test]
+    fn a_read_only_or_locked_orphan_does_not_block_publication_or_seeding() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("target/debug").join(TEMPLATE_DIRECTORY);
+        fs::create_dir_all(&dir).unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let orphan = aged(&dir, &format!("1.{}.building", uuid::Uuid::nil()), old);
+        let other = aged(&dir, &format!("2.{}.building", uuid::Uuid::nil()), old);
+        let original = fs::metadata(&orphan).unwrap().permissions();
+        let mut permissions = original.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&orphan, permissions).unwrap();
+        #[cfg(windows)]
+        let lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&orphan)
+                .unwrap()
+        };
+        let template = dir.join(format!("{}.sqlite", template_key()));
+        let db = root.path().join("copy.db");
+        seed_from_template(&db, &template, root.path());
+        #[cfg(windows)]
+        {
+            drop(lock);
+            assert!(orphan.exists());
+        }
+        // POSIX permits unlinking a read-only file in a writable directory.
+        if orphan.exists() {
+            fs::set_permissions(&orphan, original).unwrap();
+        }
+        assert!(!other.exists());
+        assert_eq!(fs::read(&db).unwrap(), fs::read(&template).unwrap());
+        assert!(!history(&db).is_empty());
+    }
 
     fn schema(path: &Path) -> Vec<(String, String, Option<String>)> {
         let connection = Connection::open(path).unwrap();
