@@ -6,7 +6,7 @@
 
 ### It doesn't code for you. It codes with you.
 
-I'm building Ikore, a native desktop app for making software with AI agents.<br>
+I'm building Ikore as my own workbench: a native desktop app for making software with AI agents.<br>
 I think, plan and decide. The agents write the code.<br>
 The app makes sure that what I approved is what really happens.
 
@@ -15,7 +15,7 @@ The app makes sure that what I approved is what really happens.
 ![Interface in GPUI](https://img.shields.io/badge/interface-GPUI-A78BFA?labelColor=0D1117)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-73B7FF?labelColor=0D1117)
 
-[The screens](#the-screens) · [Why I'm building it](#why-im-building-it) · [How it works](#how-it-works) · [Documentation](#documentation)
+[The screens](#the-screens) · [Why I'm building it](#why-im-building-it) · [How it works](#how-it-works) · [Documentation](#documentation) · [Contributing](#contributing)
 
 </div>
 
@@ -102,6 +102,14 @@ a feature. Speech is turned into text on my own machine.
 
 ## Why I'm building it
 
+**This is my workbench.** I build Ikore only for my own use. While I work, I
+notice what is missing and add it to the app. So it has what I need, which is not
+always what other people need. If it can help you too, you're welcome to use it
+and to [add what you need](#contributing).
+
+**It's also how I learn.** I use Ikore a lot to learn how to work with LLMs and
+agents, hands-on and in real use.
+
 **I don't want my work to depend on the most expensive model.** A handful of
 companies control the most capable models, and the price of their plans can go
 up at any time. A large part of what I would pay for is reasoning. If I do the
@@ -118,11 +126,10 @@ Markdown file and then do something else. In Ikore, the plan I approve becomes a
 set of limits that the app enforces, and what was not proven is shown as not
 proven.
 
-**I want to change the engine without feeling it.** I think of Ikore as a car: the
-pipeline is the car, the project is the road and the model is the engine. A
-better engine still goes further. But the process should bring a small model
-closer to a large one, and a beginner closer to an experienced developer, without
-making the trip slower.
+**I want to change the engine without feeling it.** To me, the pipeline is a car,
+the project is the road and the model is the engine. A better engine still goes
+further. But the process should bring a small model closer to a large one, and a
+beginner closer to an experienced developer, without making the trip slower.
 
 ## How it works
 
@@ -180,7 +187,15 @@ only goes on when I answer.
 
 ## Contributing
 
-I welcome bug fixes, tests, documentation and new CLI adapters.
+I build what I need, so I can't cover what everyone needs. What I don't use gets
+less of my attention. For example, I don't use API keys for now, so I don't keep
+the API providers as up to date as I could.
+
+**That is why the best contribution is something you need yourself.** If you use
+Ikore and something is missing or out of date, add it and open a pull request. If
+the change is large, open an issue first, so you and I can agree on the design.
+Bug fixes, tests and documentation are always welcome too.
+
 [How to contribute](docs/how-to-contribute.md) goes from an idea to a merged pull
 request, and shows how to build Ikore and open the demo project of this page.
 [CONTRIBUTING.md](CONTRIBUTING.md) has the complete rules, and everyone follows the
