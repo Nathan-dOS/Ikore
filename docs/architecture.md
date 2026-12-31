@@ -11,6 +11,9 @@ The terminal and shared-contract boundaries were separated in ADR-031 (2026-10-2
 | [ikore-terminal](../crates/ikore-terminal/src/lib.rs) | CLI services, repository, adapters, process isolation, discovery and subscription quota |
 | [ikore-voice](../crates/ikore-voice/src/lib.rs) | Pinned speech runtime install, microphone capture, global push-to-talk and earcons |
 | [ikore-media](../crates/ikore-media/src/lib.rs) | Audio, video and PDF by the player, decoders and renderer of Windows; other systems answer with an error the reader shows as a card |
+| [ikore-sky](../crates/ikore-sky/src/lib.rs) | The Observatory: its Markdown format, code coordinates, index, search and human edits |
+| [ikore-text-policy](../crates/ikore-text-policy/src/lib.rs) | The English output policy, secret redaction and sensitive paths, shared by core and Sky |
+| [ikore-mcp](../crates/ikore-mcp/src/main.rs) | Console bridge that carries the MCP frames of a CLI to the app, with the standard library only |
 | [ikore-core](../crates/ikore-core/src/lib.rs) | Domain, migrations, workspace, provider routing, orchestration and terminal host integration |
 | [ikore-ui](../crates/ikore-ui/src/lib.rs) | Native views, review controls and design system |
 | [ikore-editor](../crates/ikore-editor/src/lib.rs) | Text model, selection, undo, diff and Markdown support |
@@ -19,12 +22,17 @@ The terminal and shared-contract boundaries were separated in ADR-031 (2026-10-2
 `ikore-core` does not depend on GPUI. The vendored GPUI package and its local
 changes are documented in [IKORE-PATCHES.md](../third_party/gpui/IKORE-PATCHES.md).
 
+Outside `crates/`, `scripts/` has the test tiers, the quality gate and the audits,
+`quality/` the dated reports, `third_party/gpui` the vendored framework and
+`parity/` the map from the tests of the retired frontend to the Rust ones.
+
 The dependency direction is `ikore-core -> ikore-terminal -> ikore-contracts`, with
 core also using contracts directly. Terminal has no dependency on core, UI or
 the integration harness, including development dependencies. Shared values are
 reexported through their established core paths. Core service facades retain
 the existing constructors and adapt application requests to the CLI subsystem.
-Core also depends on `ikore-voice`, a leaf with no local dependency at all. The
+Core also depends on `ikore-voice`, a leaf with no local dependency at all, and on
+`ikore-sky`, whose only local dependency is `ikore-text-policy`. The
 [boundary check](../scripts/check-crate-boundaries.ps1) validates the Cargo
 graph, including optional features and build/development edges.
 
@@ -34,6 +42,46 @@ input proof is not authority: core checks its concrete type and exact prompt
 before returning a validated projection. Privileged range authorization remains
 private to core. SQLite migrations remain core-owned; the terminal repository
 uses that same migrated database. See [ADR-031](adr/031-terminal-boundary.md).
+
+## Pipelines
+
+A change runs through the main pipeline, the six stages of a pulsation, described
+in [Execution and review](#execution-and-review). Its stages belong to the app and
+its models are chosen in Settings. Around it a project has two other kinds:
+
+- the [defaults](../crates/ikore-core/src/pipeline_files/defaults.rs) of the app:
+  `star-repair` and `sky-chart` keep the Observatory up to date, `Notes` structures
+  a captured note, and "Create feature" is the journey of the Forge;
+- the ones a developer draws, one file each in `.ikore/pipelines/<id>.yaml`, on the
+  branch where they are used.
+
+[pipeline_files](../crates/ikore-core/src/pipeline_files/mod.rs) reads a file
+strictly: limits of size and nesting apply while it is parsed, any problem refuses
+the whole file, and each problem names its line. Finding a file never starts it. The
+developer activates one revision, and the app keeps
+[what that revision may reach](../crates/ikore-core/src/pipeline_files/access.rs):
+files, commands, Sky, other agents, the internet and the models its content is sent
+to. A later revision that reaches further waits for a confirmation, wherever the
+change came from.
+
+An execution pins the revision it began with and runs it as a
+[graph](../crates/ikore-core/src/pipeline_files/engine.rs). An agent starts when
+every agent linked into it has finished, and hands its answer only to the agents its
+links name. Two agents may write at the same time only when their folders cannot
+overlap.
+
+| Part | What the host does |
+|---|---|
+| [Return loop](../crates/ikore-core/src/pipeline_files/loops.rs) | Judges each delivery: its format, its checks and its reviewer. A failed one sends the agent back with only the part that failed, twice by default and three times at most, and then pauses for the developer |
+| [Checkpoints](../crates/ikore-core/src/pipeline_files/checkpoints.rs) | Records a review, a question or a loop that ran out in the transaction of the delivery, so it survives a crash. Meanwhile the execution keeps its files, nothing after the agent runs, and the first answer wins |
+| [Links between pipelines](../crates/ikore-core/src/pipeline_files/calls.rs) | Starts a pipeline with the message another one exports, or lets an agent call a pipeline and wait for its answer without holding a CLI slot |
+| [Schedules](../crates/ikore-core/src/pipeline_files/schedules.rs) | Runs a pipeline at a time of day. An occurrence missed while the app was closed runs once if it is not too late, never in a burst, and a check may skip it before any quota is spent |
+| [Actions](../crates/ikore-core/src/pipeline_files/actions.rs) | Commits, opens a pull request and waits for its checks, without a model. A commit hook that fails is never skipped |
+
+Agents do not write to the checkout. The CLIs run with their own write tools off, and
+a write goes through [mediated_writes](../crates/ikore-core/src/mediated_writes/mod.rs),
+where the host compares it with the scope of the agent, with who holds the file and
+with the version the agent read, and then records the author of each line.
 
 ## Execution and review
 
