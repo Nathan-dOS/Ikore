@@ -63,9 +63,9 @@ already present in the pinned graph. No distribution policy was changed.
 
 Evidence: [gate timings](canvas-refinement-stage7-run-2026-10-27.json),
 [test results](canvas-refinement-test-results-2026-10-27.json),
-[qualification and binary hashes](canvas-refinement-qualification-2026-10-27.json),
-[supply chain](canvas-refinement-supply-chain-2026-10-27.json) and
-[advisories](canvas-refinement-advisories-2026-10-27.json).
+[qualification and binary hashes](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-refinement-qualification-2026-10-27.json),
+[supply chain](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-refinement-supply-chain-2026-10-27.json) and
+[advisories](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-refinement-advisories-2026-10-27.json).
 
 One full gate run stopped at the unrelated CLI integration test
 `companion_cli_uses_existing_cli_auth_without_hvc_credentials_and_persists_only_text`:
@@ -103,7 +103,7 @@ unchanged language audit. The final gate repeated the complete UI and workspace
 successfully on that same fixed source.
 
 Raw local logs: `target/canvas-refinement-2026-10-27/`.
-[Source fingerprints](canvas-refinement-source-fingerprint-2026-10-27.json) identify
+[Source fingerprints](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-refinement-source-fingerprint-2026-10-27.json) identify
 the 28 source/asset files in this revision. Final hash checks found no drift in
 those files or the six raw measurement reports. Pre-existing Whisper work remains
 unstaged and was checked independently against its preserved manifest/backups.

@@ -6,7 +6,7 @@
 pub use ikore_terminal::http_client;
 pub use ikore_text_policy::agent_output_language;
 pub mod agent_runtime;
-pub mod agent_timeout;
+pub use ikore_terminal::agent_timeout;
 pub mod app_core;
 pub mod app_names;
 pub mod app_sounds;
@@ -32,7 +32,7 @@ pub mod orchestration;
 pub mod persistence_service;
 pub mod pipeline_files;
 pub mod project_deletion;
-pub mod quota;
+pub use ikore_terminal::quota;
 pub mod reports;
 pub mod repository_context;
 pub mod sanitization;

@@ -16,8 +16,6 @@ use gpui::{AssetSource, SharedString};
 
 pub struct IkoreAssets;
 
-pub type HvcAssets = IkoreAssets;
-
 macro_rules! icon_asset {
     ($name:literal) => {
         (

@@ -585,7 +585,7 @@ SHA-256 `6ef4e9d5d5b8fe3fd0d0efcee7a602e49ae49fdea8fe4abe4f99ef31e5fb519f`.
 The original and copied drafts survived restart unchanged. The profile retained
 three QA conversations and six messages, with zero QA model/tool calls. Both
 app runs and the stopped fixture exited zero; app stderr was empty.
-The [native result](companion-qualification-2026-11-09/native-paragraph-ba9bf15-2026-11-10/result.json)
+The [native result](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/native-paragraph-ba9bf15-2026-11-10/result.json)
 records the checks and 17 byte-exact artifacts.
 
 The initial release preflight passed with p50/p95/p99 of
@@ -598,9 +598,9 @@ was 3,916.8588 seconds (65 min 16.86 s). The required final three-stream run
 passed with p50/p95/p99 6.21/7.4188/8.8826 ms, against unchanged p95/p99 limits
 8.33/16.67 ms. Both streaming runs retained 120 measured samples plus 20 warmup,
 141 fixture frames, 423 conversation updates, 1440×900 and reported 164 Hz.
-The [speed result](companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/result.json)
+The [speed result](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/result.json)
 indexes 512 byte-exact artifacts, including raw samples and
-[the complete report](companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/gate-speed/report.json).
+[the complete report](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/gate-speed/report.json).
 
 Freeze checks before measurement, after preflight and after the gate verified
 966 source files, all 20 actual composition JSON inputs per checkout and six
@@ -617,7 +617,7 @@ Native coverage used one physical Windows display scale and current fonts.
 Fractional DPI geometry is covered by the separate test-window scales;
 physical IME, live-provider streaming and approval/submit were not exercised
 in this latest native pass. Pinned history was readable with its
-blocked-connection notice. The [independent audit](companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/independent-audit.json)
+blocked-connection notice. The [independent audit](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/independent-audit.json)
 passed with no blocking findings. It recalculated all eight metrics and checked
 the 82-sample order, 80-observation parity, six executable identities and 966
 source files. The median-delta/A/A-noise rule passed; this does not establish
@@ -642,6 +642,6 @@ checkout, so no candidate worktree required removal. Local branches
 `perf/companion-paragraph-layout` and `docs/companion-paragraph-qualification`
 were deleted; remote checks confirmed neither branch remained. Preexisting
 branches and both preexisting Cérebro user files were preserved. Both primary
-checkouts remain on `main`. The [integration receipt](companion-qualification-2026-11-09/integration-2026-11-10/receipt.json)
+checkouts remain on `main`. The [integration receipt](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/integration-2026-11-10/receipt.json)
 records authorization, source identity, pushes and cleanup evidence.
 External binary distribution remains legally blocked.

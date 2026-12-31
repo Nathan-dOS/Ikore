@@ -2015,11 +2015,13 @@ async fn git_tool_commit_on_watched_project_keeps_generation_and_preserves_token
         .expect("active generation after step check");
     assert_eq!(gen_after_step_check.seq, gen_before.seq);
 
-    // Stop watcher cleanly before TempDir teardown.
+    // Stop watcher and drain Sky background workers cleanly before TempDir teardown.
     core.persistence()
         .archive_project(ArchiveProjectRequest {
             project_id: project.id.clone(),
         })
         .unwrap();
     assert!(!app.is_head_watcher_active(&project.id));
+    drop(app);
+    core.shutdown().await;
 }

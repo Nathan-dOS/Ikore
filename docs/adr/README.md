@@ -124,25 +124,15 @@ Integration evidence: [2026-10-17 report](../../quality/main-merge-validation-20
 ## ADR-028: plan-quota meter
 
 The host shows how much of each subscription CLI's 5-hour and weekly windows is
-left. Sources are tried in order: official or local channels first (Codex
-`app-server`, Codex rollout records, Claude run events, Antigravity `/usage`).
-For Claude and Codex the host may also read the CLI's own access token from the
-CLI's default credential file and query the provider's usage endpoint. This is a
-narrow exception to the keyring-only secret rule: the token stays in memory, is
-sent only to fixed provider hosts, is never refreshed or written back, and never
-reaches agents, logs, events or the database. Responses are validated and the
-meter fails closed; it never shows a guessed number. A one-time notice
-names the file read and the host contacted, and a kill switch
-(`IKORE_DISABLE_QUOTA_ENDPOINTS=1`, or legacy `HVC_DISABLE_QUOTA_ENDPOINTS=1`) and a per-CLI setting turn the credential read
-off; a build without the `quota-credential-collectors` feature has no credential
-reader at all. A pre-flight check before each stage is advisory and uses the
-existing human checkpoint; it never switches provider by itself.
+left. Codex uses the app server and local rollout records. Claude uses the
+official usage request and local run events. Antigravity supplies usage during
+discovery. The meter never guesses a number. Pre-flight warnings use the
+existing human checkpoint and never switch providers automatically.
 
-Since 2026-11-10 that feature is off by default (G10). Anthropic's Claude Code
-terms do not allow other applications to collect or use Claude sign-in tokens,
-and OpenAI's terms do not allow programmatic extraction of ChatGPT data outside
-the API. Default builds therefore use only the official and local sources; the
-Claude bar fills from the events of the developer's own Claude Code runs.
+The optional sign-in token readers were disabled by default on 2026-11-10
+and removed on 2026-12-31. No build reads CLI credentials for this meter.
+Stored endpoint source IDs and preferences remain readable. Replaying an
+old setting cannot enable a reader.
 
 Amended on 2026-12-26 (Feature 28, 4F). Claude has a first source that reads no
 credential: the host opens the developer's own Claude Code, sends it one
@@ -160,7 +150,7 @@ says nothing about an application that starts the user's installed CLI. That
 this is allowed is the project's reading, not a written permission.
 
 See the [threat model](../../quality/cli-threat-model.md) and the
-[quota module](../../crates/ikore-core/src/quota/mod.rs).
+[quota module](../../crates/ikore-terminal/src/quota/mod.rs).
 
 ## ADR-029: Companion notes
 

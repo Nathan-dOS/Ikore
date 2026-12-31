@@ -1,7 +1,6 @@
 //! Plan-quota meter (ADR-028): how much of each subscription CLI's 5-hour, weekly and other
-//! windows is used. Official and local sources come first; the credential-reading collectors
-//! (Claude and Codex usage endpoints) exist only with the `quota-credential-collectors`
-//! feature and obey guardrails G1–G10.
+//! windows is used. Only official CLI requests, local records and run events are read.
+//! Historical source IDs and preferences remain readable for existing databases.
 
 pub mod model;
 pub mod pace;
@@ -10,13 +9,6 @@ pub mod store;
 
 #[cfg(test)]
 mod meter_tests;
-
-#[cfg(feature = "quota-credential-collectors")]
-pub mod credentials;
-#[cfg(feature = "quota-credential-collectors")]
-pub(crate) mod endpoints;
-#[cfg(feature = "quota-credential-collectors")]
-pub mod http;
 
 /// A synthetic reply from `fixtures/quota`.
 #[cfg(test)]
@@ -66,31 +58,9 @@ pub const METERED_BACKENDS: [CliBackend; 3] = [
     CliBackend::Antigravity,
 ];
 
-/// Turns off every credential-reading collector and nothing else (G7).
-pub const KILL_SWITCH: &str = "IKORE_DISABLE_QUOTA_ENDPOINTS";
-pub const LEGACY_KILL_SWITCH: &str = "HVC_DISABLE_QUOTA_ENDPOINTS";
-
-/// Spike S1 (2026-10-21): the Codex usage endpoint answered `200` to the app's honest
-/// `User-Agent` and no `originator` header. Were it `false`, that collector would stay off;
-/// impersonating the official client requires an explicit, recorded maintainer acceptance
-/// (ADR-028 G9) and is not implemented.
-pub const CODEX_ENDPOINT_ACCEPTS_HONEST_IDENTITY: bool = true;
-
-/// `1`, `true`, `yes` or `on` (trimmed, any case), like the other local kill switches.
-pub fn env_flag(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| flag_enabled(&value))
-}
-
-pub(crate) fn flag_enabled(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
-
-/// Whether this build contains the credential-reading collectors (G10).
+/// Compatibility query for callers that display build capabilities.
 pub const fn credential_collectors_compiled() -> bool {
-    cfg!(feature = "quota-credential-collectors")
+    false
 }
 
 /// What one collector returned.
@@ -147,38 +117,17 @@ pub(crate) trait QuotaCollectors: Send + Sync {
         &self,
         executable: PathBuf,
     ) -> BoxFuture<'static, Result<QuotaReading, SourceError>>;
-    /// The credential file a credential collector would read, for the disclosure.
-    fn credential_file(&self, backend: CliBackend) -> Option<PathBuf>;
-    /// The provider usage endpoint with the CLI's own token (feature builds only).
-    fn endpoint(
-        &self,
-        backend: CliBackend,
-    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>>;
 }
 
 /// The real collectors. Paths are resolved once, from the CLIs' own directory variables.
 pub(crate) struct LiveCollectors {
-    #[cfg(feature = "quota-credential-collectors")]
-    pub(crate) http: Arc<http::QuotaHttp>,
-    pub(crate) codex_sessions: Option<PathBuf>,
-    pub(crate) claude_file: Option<PathBuf>,
-    pub(crate) codex_file: Option<PathBuf>,
+    codex_sessions: Option<PathBuf>,
 }
 
 impl LiveCollectors {
     fn from_environment() -> Self {
         Self {
-            #[cfg(feature = "quota-credential-collectors")]
-            http: Arc::new(http::QuotaHttp::new()),
             codex_sessions: sources::codex_sessions_root(),
-            #[cfg(feature = "quota-credential-collectors")]
-            claude_file: credentials::claude_credentials_path(),
-            #[cfg(feature = "quota-credential-collectors")]
-            codex_file: credentials::codex_auth_path(),
-            #[cfg(not(feature = "quota-credential-collectors"))]
-            claude_file: None,
-            #[cfg(not(feature = "quota-credential-collectors"))]
-            codex_file: None,
         }
     }
 }
@@ -213,33 +162,6 @@ impl QuotaCollectors for LiveCollectors {
                 .map_err(SourceError::from)
         })
     }
-
-    fn credential_file(&self, backend: CliBackend) -> Option<PathBuf> {
-        match backend {
-            CliBackend::Claude => self.claude_file.clone(),
-            CliBackend::Codex => self.codex_file.clone(),
-            _ => None,
-        }
-    }
-
-    fn endpoint(
-        &self,
-        backend: CliBackend,
-    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
-        #[cfg(feature = "quota-credential-collectors")]
-        {
-            let http = self.http.clone();
-            let file = self.credential_file(backend);
-            Box::pin(
-                async move { endpoints::read(&http, backend, file.as_deref(), Utc::now()).await },
-            )
-        }
-        #[cfg(not(feature = "quota-credential-collectors"))]
-        {
-            let _ = backend;
-            Box::pin(async { Err(SourceError::from(UnavailableReason::Disabled)) })
-        }
-    }
 }
 
 /// Collectors that never read host CLI profiles, rollout files, or network endpoints.
@@ -261,17 +183,6 @@ impl QuotaCollectors for OfflineCollectors {
     fn claude_usage(
         &self,
         _executable: PathBuf,
-    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
-        Box::pin(async { Err(SourceError::from(UnavailableReason::Disabled)) })
-    }
-
-    fn credential_file(&self, _backend: CliBackend) -> Option<PathBuf> {
-        None
-    }
-
-    fn endpoint(
-        &self,
-        _backend: CliBackend,
     ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
         Box::pin(async { Err(SourceError::from(UnavailableReason::Disabled)) })
     }
@@ -316,7 +227,7 @@ impl Backoff {
     }
 }
 
-/// The disclosure shown once, the first time a credential collector runs (G7).
+/// Historical disclosure shape retained for the settings view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialDisclosure {
     pub backend: CliBackend,
@@ -327,7 +238,7 @@ pub struct CredentialDisclosure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceStatus {
     pub source: QuotaSource,
-    /// Compiled in and not turned off (kill switch, Settings switch, G9).
+    /// Only official and local sources can collect new data.
     pub enabled: bool,
     /// The source the shown data came from.
     pub active: bool,
@@ -348,7 +259,7 @@ pub struct BackendQuota {
     pub model_limits: Vec<QuotaWindow>,
     pub sources: Vec<SourceStatus>,
     pub disclosure: Option<CredentialDisclosure>,
-    /// Whether the Settings switch for the credential collector is on.
+    /// Stored preference, retained for compatibility with historical settings.
     pub endpoint_switch: Option<bool>,
 }
 
@@ -363,7 +274,7 @@ impl BackendQuota {
 pub struct QuotaOverview {
     pub backends: Vec<BackendQuota>,
     pub checked_at: DateTime<Utc>,
-    /// Kill switch set or feature compiled out: say so in Settings.
+    /// Reason shown in Settings for unavailable sign-in readers.
     pub credential_collectors_off: Option<&'static str>,
 }
 
@@ -421,7 +332,6 @@ struct BackendState {
     errors: HashMap<QuotaSource, UnavailableReason>,
     backoff: HashMap<QuotaSource, Backoff>,
     last_success: HashMap<QuotaSource, Instant>,
-    credential_used: bool,
     /// Loaded from history at startup and not collected since: shown as stale.
     reloaded: bool,
 }
@@ -461,7 +371,6 @@ const fn min_interval(source: QuotaSource) -> Duration {
 pub struct QuotaMeter {
     store: QuotaStore,
     collectors: Arc<dyn QuotaCollectors>,
-    endpoints_killed: bool,
     foreground: AtomicBool,
     state: Mutex<HashMap<CliBackend, BackendState>>,
     last_prune: Mutex<Option<Instant>>,
@@ -480,13 +389,6 @@ fn endpoint_key(backend: CliBackend) -> String {
 
 fn disclosure_key(backend: CliBackend) -> String {
     format!("quota.endpoint.{}.disclosure_seen_at", backend.as_str())
-}
-
-const fn endpoint_host(backend: CliBackend) -> &'static str {
-    match backend {
-        CliBackend::Codex => "chatgpt.com",
-        _ => "api.anthropic.com",
-    }
 }
 
 const fn endpoint_source(backend: CliBackend) -> Option<QuotaSource> {
@@ -532,22 +434,17 @@ fn cli_reason(availability: Option<&CliAvailability>) -> Option<UnavailableReaso
 
 impl QuotaMeter {
     pub fn new(db_path: impl Into<PathBuf>) -> Self {
-        Self::with_collectors(
-            db_path,
-            Arc::new(LiveCollectors::from_environment()),
-            ikore_contracts::env_flag_with_legacy("DISABLE_QUOTA_ENDPOINTS"),
-        )
+        Self::with_collectors(db_path, Arc::new(LiveCollectors::from_environment()))
     }
 
     /// A quota meter with every host-reading collector turned off, for isolated tests.
     pub fn offline(db_path: impl Into<PathBuf>) -> Self {
-        Self::with_collectors(db_path, Arc::new(OfflineCollectors), true)
+        Self::with_collectors(db_path, Arc::new(OfflineCollectors))
     }
 
     pub(crate) fn with_collectors(
         db_path: impl Into<PathBuf>,
         collectors: Arc<dyn QuotaCollectors>,
-        endpoints_killed: bool,
     ) -> Self {
         let store = QuotaStore::new(db_path);
         let mut state = HashMap::new();
@@ -571,7 +468,6 @@ impl QuotaMeter {
         Self {
             store,
             collectors,
-            endpoints_killed,
             foreground: AtomicBool::new(false),
             state: Mutex::new(state),
             last_prune: Mutex::new(None),
@@ -594,7 +490,7 @@ impl QuotaMeter {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The Settings switch of a CLI's credential collector; on unless turned off (G7).
+    /// Historical preference. It cannot enable a credential reader.
     pub fn endpoint_switch(&self, backend: CliBackend) -> bool {
         self.store
             .setting(&endpoint_key(backend))
@@ -628,30 +524,8 @@ impl QuotaMeter {
             .set_setting(&disclosure_key(backend), &Utc::now().to_rfc3339())
     }
 
-    fn source_enabled(&self, backend: CliBackend, source: QuotaSource) -> bool {
-        if !source.reads_credential() {
-            return true;
-        }
-        credential_collectors_compiled()
-            && !self.endpoints_killed
-            && (source != QuotaSource::CodexEndpoint || CODEX_ENDPOINT_ACCEPTS_HONEST_IDENTITY)
-            && self.endpoint_switch(backend)
-    }
-
-    fn credential_collectors_off(&self) -> Option<&'static str> {
-        if !credential_collectors_compiled() {
-            Some("This build does not include the sign-in usage readers.")
-        } else if self.endpoints_killed {
-            Some("Sign-in usage readers are turned off by IKORE_DISABLE_QUOTA_ENDPOINTS.")
-        } else {
-            None
-        }
-    }
-
-    /// Collects every metered CLI that is signed in, honoring the cache and backoff, then
-    /// returns what the UI shows. `force` skips the cache and backoff of local sources only;
-    /// credential sources keep their 55 s cache and provider throttling is always honored.
-    /// `discovered_at` is when `discovery` was probed; Antigravity's windows date from then.
+    /// Collect signed-in CLIs, respecting the cache and backoff unless forced.
+    /// Antigravity windows date from the discovery probe.
     pub async fn refresh(
         &self,
         discovery: &[CliAvailability],
@@ -691,7 +565,7 @@ impl QuotaMeter {
         }
         let foreground = self.foreground.load(Ordering::Relaxed);
         for &source in source_chain(backend) {
-            if !self.source_enabled(backend, source) {
+            if source.reads_credential() {
                 self.lock()
                     .entry(backend)
                     .or_default()
@@ -704,9 +578,7 @@ impl QuotaMeter {
                 continue;
             }
             // The usage request starts a CLI, so it waits for the window too; Refresh insists.
-            let waits =
-                source.reads_credential() || (source == QuotaSource::ClaudeUsageRequest && !force);
-            if waits && !foreground {
+            if source == QuotaSource::ClaudeUsageRequest && !force && !foreground {
                 continue;
             }
             let now = Instant::now();
@@ -722,12 +594,10 @@ impl QuotaMeter {
                         .is_some_and(|at| now.duration_since(*at) < min_interval(source)),
                 )
             };
-            // A credential source keeps its 55 s cache even on a forced refresh (G6).
-            if recent && (!force || source.reads_credential()) {
-                // This source's last read still stands; lower-priority sources are not needed.
+            if !force && recent {
                 return;
             }
-            if !ready && !(force && !source.reads_credential()) {
+            if !force && !ready {
                 continue;
             }
             let result = match source {
@@ -744,10 +614,7 @@ impl QuotaMeter {
                         None => Err(UnavailableReason::CliMissing.into()),
                     }
                 }
-                QuotaSource::CodexEndpoint | QuotaSource::ClaudeEndpoint => {
-                    self.lock().entry(backend).or_default().credential_used = true;
-                    self.collectors.endpoint(backend).await
-                }
+                QuotaSource::CodexEndpoint | QuotaSource::ClaudeEndpoint => continue,
                 QuotaSource::AntigravityUsage => match availability {
                     Some(item) if !item.quota.is_empty() => {
                         sources::antigravity_reading(&item.quota, Some(discovered_at))
@@ -901,31 +768,13 @@ impl QuotaMeter {
                 .iter()
                 .map(|&source| SourceStatus {
                     source,
-                    enabled: self.source_enabled(backend, source),
+                    enabled: !source.reads_credential(),
                     active: snapshot
                         .as_ref()
                         .is_some_and(|snapshot| snapshot.source == source),
                     last_error: entry.errors.get(&source).copied(),
                 })
                 .collect();
-            let disclosure = (entry.credential_used
-                && endpoint_source(backend)
-                    .is_some_and(|source| self.source_enabled(backend, source))
-                && self
-                    .store
-                    .setting(&disclosure_key(backend))
-                    .ok()
-                    .flatten()
-                    .is_none())
-            .then(|| CredentialDisclosure {
-                backend,
-                file: self
-                    .collectors
-                    .credential_file(backend)
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-                host: endpoint_host(backend),
-            });
             let model_limits = entry
                 .model_limits
                 .iter()
@@ -939,14 +788,16 @@ impl QuotaMeter {
                 snapshot,
                 projections,
                 sources,
-                disclosure,
+                disclosure: None,
                 endpoint_switch: endpoint_source(backend).map(|_| self.endpoint_switch(backend)),
             });
         }
         QuotaOverview {
             backends,
             checked_at: now,
-            credential_collectors_off: self.credential_collectors_off(),
+            credential_collectors_off: Some(
+                "This build does not include the sign-in usage readers.",
+            ),
         }
     }
 

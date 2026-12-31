@@ -15,8 +15,8 @@ cleanup after reviewing the completed Canvas validation.
   executable sources, dependencies or migrations that passed validation.
 
 The [validation report](canvas-basic-validation-2026-10-27.md),
-[qualification record](canvas-qualification-2026-10-27.json) and
-[complete gate record](canvas-stage7-run-2026-10-27.json) retain the evidence:
+[qualification record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-qualification-2026-10-27.json) and
+[complete gate record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-stage7-run-2026-10-27.json) retain the evidence:
 1,655 tests passed, zero failed, 16 existing ignored; two additional fixture tests
 passed. All nine gate steps passed, including release, Windows smoke and technical
 audits. Cargo audit reported zero vulnerabilities.
@@ -25,7 +25,7 @@ Release callback p95/p99 were 6.7732/7.1737 ms for 100 elements and
 13.2121/14.8072 ms for 500. The larger scene did not meet the probe's stricter
 8.33 ms p95 target; four of its 1,000 intervals exceeded 16.7 ms. These are GPUI
 callback observations, not compositor FPS or input latency. See the
-[performance record](canvas-performance-2026-10-27.json).
+[performance record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-performance-2026-10-27.json).
 
 ## Preexisting local work
 

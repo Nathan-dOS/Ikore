@@ -6,7 +6,7 @@
 //! Consultative Learning uses the bounded background executor.
 
 pub mod brownfield;
-pub mod catalog;
+pub use ikore_contracts::stages as catalog;
 mod code_context;
 pub mod composition;
 mod context;

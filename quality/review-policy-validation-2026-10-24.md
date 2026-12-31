@@ -116,7 +116,7 @@ the gate. After `cargo-audit` 0.22.2 was installed under
 files and `Cargo.lock` are unchanged from `66beac0`. One informational
 `unsound` warning is new since 2026-10-22: RUSTSEC-2026-0386 in the already
 resolved `tokio 1.53.1`. The
-[dated advisory evidence](review-policy-advisories-2026-10-24.json) lists each
+[dated advisory evidence](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/review-policy-advisories-2026-10-24.json) lists each
 advisory and the warning counts. The existing GPUI binary-distribution policy is
 unchanged. Neither blocker is waived.
 

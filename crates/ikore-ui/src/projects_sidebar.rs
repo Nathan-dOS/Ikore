@@ -1435,13 +1435,6 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Switches to another project while preserving the current project's place (`UF8`).
-    #[allow(dead_code)]
-    pub(crate) fn open_sidebar_project(&mut self, workspace_path: String, cx: &mut Context<Self>) {
-        self.capture_current_project_place(cx);
-        self.open_selected_workspace(workspace_path, cx);
-    }
-
     /// Goes to a session of the open project, synchronizing selection across views (`UF5`).
     pub(crate) fn open_sidebar_session(
         &mut self,

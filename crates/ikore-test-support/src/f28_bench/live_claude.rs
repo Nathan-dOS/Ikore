@@ -19,7 +19,7 @@ use ikore_contracts::architecture::{
 };
 use ikore_contracts::forge::ArchitectureBaseV1;
 use ikore_core::persistence_service::{ChargeStartOutcome, ChargeState};
-use ikore_core::terminals::{CliBackend, SAFE_ENVIRONMENT, ThinkingLevel};
+use ikore_core::terminals::{CliBackend, SAFE_ENVIRONMENT};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -365,6 +365,9 @@ fn recover(run: &ClaudeRun, allowance: &mut Allowance) -> Result<(), String> {
 /// Checks everything a cell needs without calling a model. The lock lives as long as
 /// the returned file.
 fn prepare(run: &ClaudeRun) -> Result<(Allowance, std::fs::File), String> {
+    if !cfg!(feature = "bench-overrides") {
+        return Err("Rebuild the single-profile runner with --features bench-overrides.".into());
+    }
     let lock = lock_series(&run.state_dir)?;
     check_candidate(run)?;
     let version = cli_version(&run.claude)?;
@@ -380,7 +383,8 @@ fn prepare(run: &ClaudeRun) -> Result<(Allowance, std::fs::File), String> {
         return Err(reason);
     }
     // Every role: the default pipelines fix their effort and offer no setting.
-    ikore_core::terminals::set_bench_claude_effort(ThinkingLevel::Medium);
+    #[cfg(feature = "bench-overrides")]
+    ikore_core::terminals::set_bench_claude_effort(ikore_core::terminals::ThinkingLevel::Medium);
     Ok((allowance, lock))
 }
 

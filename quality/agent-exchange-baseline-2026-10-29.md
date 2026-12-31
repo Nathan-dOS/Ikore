@@ -56,7 +56,7 @@ on the same fixtures.
 Simulated v4 input tokens grew since 2026-09-13 (arm B development 121,316 to
 151,526, +24.9%; arm C 126,162 to 176,814, +40.1%), so this report, not the
 earlier one, is the M1 reference. Per-call data is in
-[stage-composition-benchmark-2026-10-29.json](stage-composition-benchmark-2026-10-29.json),
+[stage-composition-benchmark-2026-10-29.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/stage-composition-benchmark-2026-10-29.json),
 field `prompt_calls`.
 
 With the accepted line format and legend, M1 is estimated to add about 935

@@ -985,13 +985,16 @@ impl AppCore {
             self.terminals.cancel_all();
             let _ = self.terminals.wait_for_idle(Duration::from_secs(30)).await;
         }
-        // The last Sky owner joins watcher threads and drops the embedding
-        // provider's private Tokio runtime. Neither can run in an async context.
+        // Stop and join Sky watchers and open-rebuild workers before dropping the last owner
+        // and the embedding provider's private Tokio runtime. Neither can run in an async context.
         // Await teardown before the final checkpoint and data-directory unlock.
         if let Some(sky) = crate::sky_host::app::close_sky_app(self.persistence.database_path()) {
-            tokio::task::spawn_blocking(move || drop(sky))
-                .await
-                .expect("Sky teardown must complete before shutdown");
+            tokio::task::spawn_blocking(move || {
+                sky.shutdown();
+                drop(sky);
+            })
+            .await
+            .expect("Sky teardown must complete before shutdown");
         }
         if let Err(e) = self.persistence.flush_history() {
             eprintln!("Final history flush: {e}");
@@ -1124,6 +1127,79 @@ mod tests {
             owner.upgrade().is_none(),
             "shutdown returned before Sky teardown"
         );
+    }
+
+    #[test]
+    fn shutdown_drains_opened_git_project_watchers_and_open_rebuild_before_returning() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join("observatory")).unwrap();
+        fs::write(
+            workspace.path().join("observatory/sky.toml"),
+            "format_version = 1\n",
+        )
+        .unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(workspace.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.name", "Test User"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "initial observatory"]);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let core = AppCore::initialize(
+            AppPaths::from_data_dir(data.path()),
+            runtime.handle().clone(),
+        )
+        .unwrap();
+        let project = core
+            .persistence()
+            .create_project(crate::persistence_service::CreateProjectRequest {
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                name: Some("Shutdown Sky Git Project".into()),
+            })
+            .unwrap()
+            .project;
+        core.persistence()
+            .open_project(crate::persistence_service::OpenProjectRequest {
+                project_id: project.id.clone(),
+            })
+            .unwrap();
+        let path = core.persistence().database_path().to_path_buf();
+        let sky = crate::sky_host::app::sky_app(&path);
+        assert!(sky.is_head_watcher_active(&project.id));
+        assert!(sky.is_human_edit_watcher_active(&project.id));
+        assert!(sky.is_head_worker_running());
+        assert!(sky.is_human_edit_worker_running());
+        let owner = Arc::downgrade(&sky);
+        drop(sky);
+
+        runtime.block_on(core.shutdown());
+
+        assert!(crate::sky_host::app::existing_sky_app(&path).is_none());
+        assert!(
+            owner.upgrade().is_none(),
+            "shutdown must join HEAD watcher, human-edit watcher and open-rebuild workers before returning"
+        );
+        drop(core);
+        runtime.shutdown_timeout(Duration::from_secs(1));
     }
 
     #[test]

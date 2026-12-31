@@ -1663,6 +1663,9 @@ Calculates bills cleanly.
             .unwrap()
             .expect("queued writing pipeline step must be claimed after switch ends");
         assert_eq!(claimed_step.run_id, run_a);
+        assert!(crate::sky_host::app::shutdown_sky_app(
+            service.database_path()
+        ));
     }
 
     #[test]

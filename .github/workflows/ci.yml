@@ -68,11 +68,10 @@ jobs:
       - name: Workspace Clippy
         if: ${{ needs.dependency-preflight.result != 'success' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Run each package in isolation because workspace features enable collectors.
-      - name: Desktop without credential collectors
+      - name: Check desktop binary without default features
         run: cargo check --locked -p ikore-app --no-default-features --bins
-      - name: Terminal without credential collectors
-        run: cargo test --locked -p ikore-terminal --lib --no-default-features -- --test-threads=2
+      - name: Rehearse the opt-in effort override with the offline CLI fixture
+        run: cargo test --locked -p ikore-test-support --features bench-overrides --test integration_large f28_bench_claude_rehearsal::a_rehearsed_cell_runs_every_role_on_the_one_profile_without_session_variables -- --exact
 
   windows-tests:
     name: Windows unit, integration and doctests (${{ matrix.shard }}/${{ strategy.job-total }})

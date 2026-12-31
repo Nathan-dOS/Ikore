@@ -50,7 +50,7 @@ Logs are under this checkout's `target/guided-test-recovery-*.log`. They are loc
 execution artifacts, not source-controlled fixtures. The final command was
 `cargo test --locked --workspace -j 2 -- --test-threads=2`.
 
-The [machine-readable record](guided-test-recovery-i1-2026-11-11.json) binds the
+The [machine-readable record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/guided-test-recovery-i1-2026-11-11.json) binds the
 final result to 15 changed Rust/SQL source and test files, with zero drift during
 the gate. Their sorted `path NUL SHA256(file bytes) NUL` manifest is
 `988282cf08dd7d87e419466a56e6544cb9676751d369e6373fcc95a503336dcc`.

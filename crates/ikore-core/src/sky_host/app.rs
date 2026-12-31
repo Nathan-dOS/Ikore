@@ -9,7 +9,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::persistence_service::{PersistenceService, PersistenceServiceError};
@@ -75,6 +77,8 @@ pub struct SkyApp {
     git_runner: OnceLock<Result<super::git_runner::CoreGitRunner, String>>,
     head_watcher_runtime: Arc<super::head_watcher::HeadWatcherRuntime>,
     human_edit_watcher_runtime: Arc<super::human_edit_watcher::HumanEditWatcherRuntime>,
+    shutting_down: AtomicBool,
+    open_rebuild_workers: Mutex<Vec<JoinHandle<()>>>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -121,8 +125,10 @@ impl Drop for BranchSwitchSignalGuard<'_> {
 
 impl Drop for SkyApp {
     fn drop(&mut self) {
+        self.shutting_down.store(true, Ordering::Release);
         self.head_watcher_runtime.shutdown();
         self.human_edit_watcher_runtime.shutdown();
+        self.join_open_rebuild_workers();
     }
 }
 
@@ -175,11 +181,21 @@ pub(crate) fn close_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
         .remove(db_path)
 }
 
+/// Removes the Sky runtime for `db_path` from the process registry and synchronously stops
+/// and joins its background watchers and asynchronous project-open rebuild workers.
+pub(crate) fn shutdown_sky_app(db_path: &Path) -> bool {
+    let Some(app) = close_sky_app(db_path) else {
+        return false;
+    };
+    app.shutdown();
+    drop(app);
+    true
+}
+
 /// Restarts the host-owned Sky runtime for `db_path` by closing the previous instance and
 /// creating a fresh one attached to `service` (`I40`, `N120`).
 pub(crate) fn restart_sky_app(db_path: &Path, service: PersistenceService) -> Arc<SkyApp> {
-    let previous = close_sky_app(db_path);
-    drop(previous);
+    let _ = shutdown_sky_app(db_path);
     let fresh = sky_app(db_path);
     fresh.attach_persistence(service);
     fresh
@@ -375,6 +391,8 @@ impl SkyApp {
             human_edit_watcher_runtime: Arc::new(
                 super::human_edit_watcher::HumanEditWatcherRuntime::new(),
             ),
+            shutting_down: AtomicBool::new(false),
+            open_rebuild_workers: Mutex::new(Vec::new()),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
@@ -387,6 +405,41 @@ impl SkyApp {
 
     pub(crate) fn index_dir(&self) -> &Path {
         &self.index_dir
+    }
+
+    /// Returns `true` once [`Self::shutdown`] has been requested.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    /// Stops and joins all Sky background workers (HEAD watcher, human-edit watcher, and
+    /// asynchronous project-open rebuild threads) before releasing the attached persistence
+    /// handle and shutting down the audit writer.
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.head_watcher_runtime.shutdown();
+        self.human_edit_watcher_runtime.shutdown();
+        self.join_open_rebuild_workers();
+        *self
+            .persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.writer.shutdown();
+    }
+
+    fn join_open_rebuild_workers(&self) {
+        let handles = std::mem::take(
+            &mut *self
+                .open_rebuild_workers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let current = std::thread::current().id();
+        for handle in handles {
+            if handle.thread().id() != current {
+                let _ = handle.join();
+            }
+        }
     }
 
     /// Attaches the owning [`PersistenceService`] so branch reconciliation, pause requests
@@ -540,10 +593,16 @@ impl SkyApp {
     /// `observatory/` directory complete synchronously in sub-millisecond time without showing
     /// `"Sky: indexing"`.
     pub fn activate_project_on_open(self: &Arc<Self>, project_id: &str, workspace_root: &Path) {
+        if self.is_shutting_down() {
+            return;
+        }
         // 4-Q83: run the 5-step crash/event recovery order synchronously BEFORE any async rebuild
         // or generation pruning can run.
         if let Err(error) = self.open_project_sky(project_id, workspace_root) {
             eprintln!("Sky project open recovery failed: {}", error.message);
+        }
+        if self.is_shutting_down() {
+            return;
         }
         // Start lightweight HEAD and human-edit watchers synchronously on open (`4-Q94`, `4-Q97`)
         // so project open immediately observes Git and Observatory changes and background rebuild
@@ -562,6 +621,17 @@ impl SkyApp {
             return;
         }
         let _ = self.attach_existing_generation_if_present(project_id, workspace_root);
+
+        let mut workers = self
+            .open_rebuild_workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        workers.retain(|handle| !handle.is_finished());
+        if self.is_shutting_down() {
+            drop(workers);
+            self.set_project_indexing(project_id, false);
+            return;
+        }
 
         let app = Arc::clone(self);
         let project = project_id.to_owned();
@@ -582,23 +652,36 @@ impl SkyApp {
                     app: Arc::clone(&app),
                     project: project.clone(),
                 };
+                if app.is_shutting_down() {
+                    return;
+                }
                 if workspace.join("observatory").is_dir()
                     && app.ensure_project(&project, &workspace).is_err()
+                    && !app.is_shutting_down()
+                    && workspace.join("observatory").is_dir()
                 {
                     let (branch_ref, head_oid, _) =
                         super::human_edit_watcher::current_checkout_identity(&app, &workspace);
-                    app.rebuild_index_after_human_edit(
-                        &project,
-                        &workspace,
-                        &branch_ref,
-                        &head_oid,
-                        "",
-                    );
+                    if !app.is_shutting_down() {
+                        app.rebuild_index_after_human_edit(
+                            &project,
+                            &workspace,
+                            &branch_ref,
+                            &head_oid,
+                            "",
+                        );
+                    }
                 }
-                app.bump_project_revision(&project);
+                if !app.is_shutting_down() {
+                    app.bump_project_revision(&project);
+                }
             });
-        if spawn.is_err() {
-            self.set_project_indexing(project_id, false);
+        match spawn {
+            Ok(handle) => workers.push(handle),
+            Err(_) => {
+                drop(workers);
+                self.set_project_indexing(project_id, false);
+            }
         }
     }
 
@@ -658,6 +741,18 @@ impl SkyApp {
             .copied()
             .unwrap_or(0)
             > 0
+    }
+
+    /// Snapshots all project IDs with an active branch switch so background watcher loops can
+    /// release `Arc<SkyApp>` before acquiring their own mutex or blocking on a condvar.
+    pub(crate) fn active_branch_switch_projects(&self) -> BTreeSet<String> {
+        self.branch_switch_active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(project_id, _)| project_id.clone())
+            .collect()
     }
 
     /// Resolves `git` and initializes `SecretRedactor` once per `SkyApp` and reuses the same
@@ -1925,6 +2020,7 @@ mod tests {
         );
         service.open_project(request()).unwrap();
         assert_eq!(project_event_rows(&app, &project), events);
+        assert!(shutdown_sky_app(service.database_path()));
     }
 
     #[test]
@@ -2264,5 +2360,35 @@ mod tests {
             texts(&found).contains(&"Discounts never exceed the order subtotal.".to_owned()),
             "{found}"
         );
+    }
+
+    #[test]
+    fn shutdown_is_idempotent_and_blocks_post_shutdown_watchers_and_open_rebuild() {
+        let workspace = workspace_with_two_verified_stars();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let project_id = project(&service, workspace.path());
+        let app = Arc::new(SkyApp::new_with(service.database_path(), None, false));
+        app.attach_persistence(service.clone());
+
+        app.shutdown();
+        app.shutdown();
+
+        assert!(app.is_shutting_down());
+        app.activate_project_on_open(&project_id, workspace.path());
+        assert!(
+            !app.start_head_watcher(&project_id, workspace.path())
+                .unwrap()
+        );
+        assert!(!app.start_human_edit_watcher(&project_id, workspace.path()));
+        assert!(
+            app.record_observatory_file_change(&project_id, workspace.path(), "billing/order.md",)
+                .is_empty()
+        );
+        assert!(!app.is_project_indexing(&project_id));
+        assert!(!app.is_head_watcher_active(&project_id));
+        assert!(!app.is_human_edit_watcher_active(&project_id));
+        assert!(!app.is_head_worker_running());
+        assert!(!app.is_human_edit_worker_running());
     }
 }

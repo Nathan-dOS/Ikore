@@ -41,8 +41,8 @@ O probe GPUI coletou 120 intervalos após 20 frames de warmup: P95 de 18,2096 ms
 
 Evidências versionadas:
 
-- [`reports/stage6-windows-comparison-2026-08-26.json`](reports/stage6-windows-comparison-2026-08-26.json)
-- [`reports/stage6-ui-latency-2026-08-26.json`](reports/stage6-ui-latency-2026-08-26.json)
+- [`reports/stage6-windows-comparison-2026-08-26.json`](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/reports/stage6-windows-comparison-2026-08-26.json)
+- [`reports/stage6-ui-latency-2026-08-26.json`](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/reports/stage6-ui-latency-2026-08-26.json)
 
 ## Supply chain
 
@@ -54,8 +54,8 @@ O grafo Windows fixado em `gpui 0.2.2` não contém `sum_tree`, `ztracing` ou `z
 
 Evidências versionadas:
 
-- [`reports/stage6-supply-chain-2026-08-26.json`](reports/stage6-supply-chain-2026-08-26.json)
-- [`reports/stage6-advisories-2026-08-26/summary.json`](reports/stage6-advisories-2026-08-26/summary.json)
+- [`reports/stage6-supply-chain-2026-08-26.json`](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/reports/stage6-supply-chain-2026-08-26.json)
+- [`reports/stage6-advisories-2026-08-26/summary.json`](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/reports/stage6-advisories-2026-08-26/summary.json)
 - [`distribution-policy.json`](distribution-policy.json)
 
 ## Como reproduzir
