@@ -876,14 +876,28 @@ policy.
 | Linux headless Docker | Build the CI image and compile all supported targets. Run Nextest and the headless doctests as an unprivileged user. |
 | RustSec, licenses and sources | Audit the lockfile for advisories and check licenses and registry sources in the Windows dependency graph. RustSec also runs weekly in [Security](../.github/workflows/security.yml). |
 
-`CI Required` succeeds only when every job reports success, including all
-three Windows slices. The
-[gate tests](../scripts/tests/ci-required-tests.ps1) exercise a passing
-run and rejection of failures, cancellations, skips, and invalid results.
-Branch protection uses the `CI Required` check. Run the gate tests locally
-with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`. The
+Branch protection on `main` uses `CI Required`. This check validates the
+direct dependencies of the `required` job.
+Its [validator](../scripts/check-ci-results.ps1) requires exactly one entry
+for each of `windows-quality`, `windows-tests`, `windows-release`, `sky`,
+`linux`, `advisories` and `supply-chain`. Each must have a single string
+`result` equal to `success`. Names and outcomes are case-sensitive.
+Missing, renamed, duplicate and extra jobs fail the check, as do failures,
+cancellations, skips and malformed results. The Dependabot preflight is
+an indirect dependency, so it does not belong in this map.
+
+GitHub sends one aggregate result for `windows-tests`. The
+[gate tests](../scripts/tests/ci-required-tests.ps1) exercise the environment
+input and invalid payloads. They also check the workflow's inline `needs`
+list, the handoff to the validator and the three Windows slices. The
 [partition tests](../scripts/tests/test-tier-partition-tests.ps1) verify
-selection of all three slices and a single doctest run.
+the selected Nextest slices and a single doctest run. Run both with PowerShell 7
+when changing CI. Keep both tests in sync with any intentional matrix change.
+
+```powershell
+pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1
+pwsh -NoProfile -File scripts/tests/test-tier-partition-tests.ps1
+```
 
 The Windows and Linux test jobs fail when nextest reports a test that passed only on
 retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
