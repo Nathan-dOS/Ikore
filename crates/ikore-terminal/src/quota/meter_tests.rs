@@ -1,7 +1,7 @@
-//! Meter behavior with scripted collectors: source order, cache, backoff, kill switch,
+//! Meter behavior with scripted collectors: source order, cache, backoff, saved preferences,
 //! disclosure, persistence and pre-flight.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,7 +20,6 @@ struct Scripted {
     app_server: Mutex<Script>,
     rollout: Mutex<Script>,
     claude_usage: Mutex<Script>,
-    endpoint: Mutex<HashMap<CliBackend, Script>>,
     calls: Mutex<Vec<QuotaSource>>,
 }
 
@@ -62,31 +61,6 @@ impl QuotaCollectors for Scripted {
             .unwrap()
             .push(QuotaSource::ClaudeUsageRequest);
         let result = Self::next(&self.claude_usage);
-        Box::pin(async move { result })
-    }
-
-    fn credential_file(&self, backend: CliBackend) -> Option<PathBuf> {
-        Some(PathBuf::from(format!(
-            "D:/fixture/{}/credentials.json",
-            backend.as_str()
-        )))
-    }
-
-    fn endpoint(
-        &self,
-        backend: CliBackend,
-    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
-        self.calls.lock().unwrap().push(match backend {
-            CliBackend::Codex => QuotaSource::CodexEndpoint,
-            _ => QuotaSource::ClaudeEndpoint,
-        });
-        let result = self
-            .endpoint
-            .lock()
-            .unwrap()
-            .get_mut(&backend)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| Err(UnavailableReason::SourceFailed.into()));
         Box::pin(async move { result })
     }
 }
@@ -161,9 +135,9 @@ fn database() -> (tempfile::TempDir, PathBuf) {
     (data, path)
 }
 
-fn meter(collectors: Arc<Scripted>, killed: bool) -> (QuotaMeter, tempfile::TempDir) {
+fn meter(collectors: Arc<Scripted>) -> (QuotaMeter, tempfile::TempDir) {
     let (data, path) = database();
-    let meter = QuotaMeter::with_collectors(path, collectors, killed);
+    let meter = QuotaMeter::with_collectors(path, collectors);
     meter.set_foreground(true);
     (meter, data)
 }
@@ -176,26 +150,17 @@ fn quota(overview: &QuotaOverview, backend: CliBackend) -> &BackendQuota {
     overview.backend(backend).unwrap()
 }
 
-#[cfg(feature = "quota-credential-collectors")]
 #[tokio::test]
 async fn sources_run_in_priority_order_and_the_cache_spares_repeat_reads() {
     let collectors = Arc::new(Scripted {
         app_server: script([Ok(reading(40.0, 2)), Ok(reading(41.0, 2))]),
-        endpoint: Mutex::new(HashMap::from([(
-            CliBackend::Claude,
-            [Ok(reading(12.0, 3))].into_iter().collect(),
-        )])),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors.clone(), false);
+    let (meter, _data) = meter(collectors.clone());
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     assert_eq!(
         collectors.calls(),
-        [
-            QuotaSource::CodexAppServer,
-            QuotaSource::ClaudeUsageRequest,
-            QuotaSource::ClaudeEndpoint
-        ]
+        [QuotaSource::CodexAppServer, QuotaSource::ClaudeUsageRequest,]
     );
     let codex = quota(&overview, CliBackend::Codex);
     assert_eq!(codex.state, QuotaState::Fresh);
@@ -207,8 +172,7 @@ async fn sources_run_in_priority_order_and_the_cache_spares_repeat_reads() {
         QuotaState::Unavailable(UnavailableReason::NoChannel)
     );
 
-    // Inside the cache nothing is read again; a forced refresh rereads local sources only:
-    // the credential source keeps its 55 s cache (G6).
+    // A forced refresh bypasses the cache for local sources.
     meter.refresh(&discovery(), Utc::now(), false).await;
     assert!(collectors.calls().is_empty());
     let overview = meter.refresh(&discovery(), Utc::now(), true).await;
@@ -225,36 +189,30 @@ async fn sources_run_in_priority_order_and_the_cache_spares_repeat_reads() {
     );
 }
 
-#[cfg(feature = "quota-credential-collectors")]
 #[tokio::test]
-async fn failing_sources_fall_through_and_a_stale_record_does_not_stop_the_chain() {
+async fn stale_rollout_is_preserved_when_the_server_fails() {
     let mut old = reading(70.0, 2);
     old.observed_at = Some(Utc::now() - chrono::Duration::hours(2));
     let collectors = Arc::new(Scripted {
         app_server: script([Err(UnavailableReason::SourceFailed.into())]),
         rollout: script([Ok(old)]),
-        endpoint: Mutex::new(HashMap::from([(
-            CliBackend::Codex,
-            [Ok(reading(72.0, 2))].into_iter().collect(),
-        )])),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors.clone(), false);
+    let (meter, _data) = meter(collectors.clone());
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     assert_eq!(
         collectors.calls(),
         [
             QuotaSource::CodexAppServer,
             QuotaSource::CodexRollout,
-            QuotaSource::CodexEndpoint,
             QuotaSource::ClaudeUsageRequest,
-            QuotaSource::ClaudeEndpoint,
         ]
     );
     let codex = quota(&overview, CliBackend::Codex);
+    assert_eq!(codex.state, QuotaState::Stale);
     assert_eq!(
         codex.snapshot.as_ref().unwrap().source,
-        QuotaSource::CodexEndpoint
+        QuotaSource::CodexRollout
     );
     assert_eq!(
         codex.sources[0].last_error,
@@ -302,49 +260,35 @@ fn quota_backoff_doubles_to_the_cap_and_honors_429() {
     );
 }
 
-#[cfg(feature = "quota-credential-collectors")]
-#[tokio::test]
-async fn provider_throttling_is_honored_even_by_a_forced_refresh() {
-    let collectors = Arc::new(Scripted {
-        endpoint: Mutex::new(HashMap::from([(
-            CliBackend::Claude,
-            [Err(SourceError {
-                reason: UnavailableReason::RateLimited,
-                retry_after: Some(Duration::from_secs(600)),
-                throttled: true,
-            })]
-            .into_iter()
-            .collect(),
-        )])),
-        app_server: script([Ok(reading(1.0, 2)), Ok(reading(1.0, 2))]),
-        ..Scripted::default()
-    });
-    let (meter, _data) = meter(collectors.clone(), false);
-    let overview = meter.refresh(&discovery(), Utc::now(), false).await;
-    assert_eq!(
-        quota(&overview, CliBackend::Claude).sources[1].last_error,
-        Some(UnavailableReason::RateLimited)
-    );
-    collectors.calls();
-    meter.refresh(&discovery(), Utc::now(), true).await;
-    assert_eq!(
-        collectors.calls(),
-        [QuotaSource::CodexAppServer, QuotaSource::ClaudeUsageRequest]
-    );
+#[test]
+fn saved_endpoint_preferences_cannot_enable_collection() {
+    for backend in [CliBackend::Claude, CliBackend::Codex] {
+        let (meter, _data) = meter(Arc::new(Scripted::default()));
+        meter.set_endpoint_switch(backend, true).unwrap();
+        let overview = meter.overview();
+        let item = quota(&overview, backend);
+        assert_eq!(item.endpoint_switch, Some(true));
+        assert!(item.disclosure.is_none());
+        let old = item
+            .sources
+            .iter()
+            .find(|s| s.source.reads_credential())
+            .unwrap();
+        assert!(!old.enabled);
+        assert_eq!(QuotaSource::parse(old.source.as_str()), Some(old.source));
+        assert!(!credential_collectors_compiled());
+        assert!(overview.credential_collectors_off.is_some());
+    }
 }
 
 #[tokio::test]
-async fn quota_kill_switch_disables_credential_collectors_only() {
-    assert!(flag_enabled(" ON "));
-    assert!(flag_enabled("1") && flag_enabled("true") && flag_enabled("Yes"));
-    assert!(!flag_enabled("0") && !flag_enabled("") && !flag_enabled("off"));
-
+async fn missing_server_falls_back_to_rollout_and_keeps_claude_run_events() {
     let collectors = Arc::new(Scripted {
         app_server: script([Err(UnavailableReason::SourceFailed.into())]),
         rollout: script([Ok(reading(30.0, 2))]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors.clone(), true);
+    let (meter, _data) = meter(collectors.clone());
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     // Local sources still run; neither endpoint is ever called.
     assert_eq!(
@@ -373,81 +317,13 @@ async fn quota_kill_switch_disables_credential_collectors_only() {
     assert!(meter.observe_claude_frame(&claude_frame_with_reset_windows(Utc::now())));
 }
 
-#[cfg(feature = "quota-credential-collectors")]
-#[tokio::test]
-async fn credential_collectors_wait_for_the_foreground() {
-    let collectors = Arc::new(Scripted {
-        endpoint: Mutex::new(HashMap::from([(
-            CliBackend::Claude,
-            [Ok(reading(5.0, 2))].into_iter().collect(),
-        )])),
-        ..Scripted::default()
-    });
-    let (meter, _data) = meter(collectors.clone(), false);
-    meter.set_foreground(false);
-    meter.refresh(&discovery(), Utc::now(), true).await;
-    assert!(!collectors.calls().contains(&QuotaSource::ClaudeEndpoint));
-    meter.set_foreground(true);
-    meter.refresh(&discovery(), Utc::now(), true).await;
-    assert!(collectors.calls().contains(&QuotaSource::ClaudeEndpoint));
-}
-
-#[cfg(feature = "quota-credential-collectors")]
-#[tokio::test]
-async fn quota_first_use_disclosure_names_the_file_and_host_and_can_turn_it_off() {
-    let collectors = Arc::new(Scripted {
-        endpoint: Mutex::new(HashMap::from([(
-            CliBackend::Claude,
-            [Ok(reading(5.0, 2))].into_iter().collect(),
-        )])),
-        ..Scripted::default()
-    });
-    let (data, path) = database();
-    let meter = QuotaMeter::with_collectors(path.clone(), collectors.clone(), false);
-    // Nothing to disclose before the collector has run.
-    assert!(
-        quota(&meter.overview(), CliBackend::Claude)
-            .disclosure
-            .is_none()
-    );
-    meter.set_foreground(true);
-    let overview = meter.refresh(&discovery(), Utc::now(), false).await;
-    let disclosure = quota(&overview, CliBackend::Claude)
-        .disclosure
-        .clone()
-        .unwrap();
-    assert_eq!(disclosure.file, "D:/fixture/claude/credentials.json");
-    assert_eq!(disclosure.host, "api.anthropic.com");
-    meter.acknowledge_disclosure(CliBackend::Claude).unwrap();
-    assert!(
-        quota(&meter.overview(), CliBackend::Claude)
-            .disclosure
-            .is_none()
-    );
-
-    // "Turn off" persists across restarts and stops the collector.
-    meter
-        .set_endpoint_switch(CliBackend::Claude, false)
-        .unwrap();
-    let restarted = QuotaMeter::with_collectors(path, collectors.clone(), false);
-    restarted.set_foreground(true);
-    collectors.calls();
-    let overview = restarted.refresh(&discovery(), Utc::now(), true).await;
-    assert!(!collectors.calls().contains(&QuotaSource::ClaudeEndpoint));
-    let claude = quota(&overview, CliBackend::Claude);
-    assert_eq!(claude.endpoint_switch, Some(false));
-    assert!(!claude.sources[1].enabled);
-    assert!(claude.disclosure.is_none());
-    drop(data);
-}
-
 #[tokio::test]
 async fn signed_out_or_missing_clis_show_their_state_and_are_not_read() {
     let collectors = Arc::new(Scripted {
         app_server: script([Ok(reading(10.0, 2))]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors.clone(), false);
+    let (meter, _data) = meter(collectors.clone());
     meter.refresh(&discovery(), Utc::now(), false).await;
     collectors.calls();
     let signed_out = vec![
@@ -479,10 +355,10 @@ async fn the_last_snapshot_survives_a_restart_as_stale() {
         ..Scripted::default()
     });
     let (data, path) = database();
-    let meter = QuotaMeter::with_collectors(path.clone(), collectors.clone(), false);
+    let meter = QuotaMeter::with_collectors(path.clone(), collectors.clone());
     meter.refresh(&discovery(), Utc::now(), false).await;
     drop(meter);
-    let restarted = QuotaMeter::with_collectors(path, collectors, false);
+    let restarted = QuotaMeter::with_collectors(path, collectors);
     let codex = restarted.overview();
     let codex = quota(&codex, CliBackend::Codex);
     assert_eq!(codex.state, QuotaState::Stale);
@@ -498,7 +374,7 @@ async fn preflight_warns_only_on_fresh_low_windows() {
         app_server: script([Ok(reading(92.0, 2)), Ok(reading(50.0, 2))]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors, false);
+    let (meter, _data) = meter(collectors);
     meter.refresh(&discovery(), Utc::now(), false).await;
     let finding = meter.preflight(CliBackend::Codex, None).unwrap();
     assert_eq!(finding.window.used_percent, 92.0);
@@ -511,7 +387,7 @@ async fn preflight_warns_only_on_fresh_low_windows() {
 #[tokio::test]
 async fn claude_run_events_fill_the_bar_and_are_kept_in_history() {
     let collectors = Arc::new(Scripted::default());
-    let (meter, _data) = meter(collectors, true);
+    let (meter, _data) = meter(collectors);
     meter.refresh(&discovery(), Utc::now(), false).await;
     assert!(meter.observe_claude_frame(&claude_frame_with_reset_windows(Utc::now())));
     assert!(!meter.observe_claude_frame(br#"{"type":"assistant"}"#));
@@ -532,7 +408,7 @@ async fn claude_run_events_fill_the_bar_and_are_kept_in_history() {
 #[tokio::test]
 async fn claude_run_events_keep_expired_windows_out_of_the_live_meter() {
     let collectors = Arc::new(Scripted::default());
-    let (meter, _data) = meter(collectors, true);
+    let (meter, _data) = meter(collectors);
     let now = Utc::now();
     meter.refresh(&discovery(), now, false).await;
     let expired = claude_frame_with_reset_windows(now - chrono::Duration::days(8));
@@ -582,7 +458,7 @@ async fn run_boundaries_attribute_the_change_and_flag_overlaps() {
         ]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors, true);
+    let (meter, _data) = meter(collectors);
     meter.refresh(&discovery(), Utc::now(), true).await;
     assert!(meter.record_run_boundary(
         CliBackend::Codex,
@@ -685,205 +561,13 @@ fn store_path(store: &QuotaStore) -> PathBuf {
     store.db_path().to_path_buf()
 }
 
-#[cfg(feature = "quota-credential-collectors")]
-mod credential_flow {
-    use super::*;
-    use crate::quota::http::QuotaHttp;
-    use crate::quota::http::test_server::{reply, serve};
-
-    const TOKEN: &str =
-        "eyJhbGciOiJub25lIn0.eyJzdWIiOiJxdW90YS1maXh0dXJlIn0.c2lnbmF0dXJlLWZpeHR1cmU";
-    const ACCOUNT: &str = "acct-0000-fixture-identifier";
-
-    async fn live_meter(replies: Vec<String>) -> (QuotaMeter, tempfile::TempDir, PathBuf) {
-        let server = serve(replies).await;
-        let (data, path) = database();
-        let claude = data.path().join(".credentials.json");
-        let codex = data.path().join("auth.json");
-        std::fs::write(
-            &claude,
-            format!(r#"{{"claudeAiOauth":{{"accessToken":"{TOKEN}","refreshToken":"refresh-{TOKEN}"}}}}"#),
-        )
-        .unwrap();
-        std::fs::write(
-            &codex,
-            format!(r#"{{"tokens":{{"access_token":"{TOKEN}","refresh_token":"r","account_id":"{ACCOUNT}"}}}}"#),
-        )
-        .unwrap();
-        let collectors = LiveCollectors {
-            http: Arc::new(QuotaHttp::for_test(server.origin.clone())),
-            codex_sessions: None,
-            claude_file: Some(claude),
-            codex_file: Some(codex),
-        };
-        let meter = QuotaMeter::with_collectors(path.clone(), Arc::new(collectors), false);
-        meter.set_foreground(true);
-        (meter, data, path)
-    }
-
-    fn database_text(path: &std::path::Path) -> String {
-        let connection = rusqlite::Connection::open(path).unwrap();
-        let mut text = String::new();
-        for table in ["quota_snapshots", "runtime_settings"] {
-            let mut statement = connection
-                .prepare(&format!("SELECT * FROM {table}"))
-                .unwrap();
-            let columns = statement.column_count();
-            let mut rows = statement.query([]).unwrap();
-            while let Some(row) = rows.next().unwrap() {
-                for column in 0..columns {
-                    let value: rusqlite::types::Value = row.get(column).unwrap();
-                    text.push_str(&format!("{value:?}|"));
-                }
-                text.push('\n');
-            }
-        }
-        text
-    }
-
-    fn assert_clean(text: &str) {
-        for secret in [
-            TOKEN,
-            "eyJzdWIi",
-            ACCOUNT,
-            "dev@example.test",
-            "user-fixture",
-        ] {
-            assert!(!text.contains(secret), "{secret} leaked into: {text}");
-        }
-    }
-
-    /// The Codex app-server fixture path does not exist, so Codex reaches its endpoint.
-    fn codex_endpoint_discovery() -> Vec<CliAvailability> {
-        discovery()
-    }
-
-    #[tokio::test]
-    async fn quota_snapshots_store_no_secrets_or_account_identifiers() {
-        let codex_body = fixture("codex/usage-endpoint.json")
-            .replace("00000000-0000-4000-8000-000000000000", ACCOUNT)
-            .replace("\"promo\":null", &format!("\"promo\":\"{TOKEN}\""));
-        let (meter, _data, path) = live_meter(vec![
-            reply("200 OK", &[], &codex_body),
-            reply("200 OK", &[], &fixture("claude/usage-endpoint.json")),
-        ])
-        .await;
-        let overview = meter
-            .refresh(&codex_endpoint_discovery(), Utc::now(), false)
-            .await;
-        assert_eq!(
-            quota(&overview, CliBackend::Codex)
-                .snapshot
-                .as_ref()
-                .unwrap()
-                .source,
-            QuotaSource::CodexEndpoint
-        );
-        assert_eq!(
-            quota(&overview, CliBackend::Claude)
-                .snapshot
-                .as_ref()
-                .unwrap()
-                .source,
-            QuotaSource::ClaudeEndpoint
-        );
-        let stored = database_text(&path);
-        assert!(stored.contains("codex_endpoint") && stored.contains("claude_endpoint"));
-        assert_clean(&stored);
-        assert_clean(&format!("{overview:?}"));
-        let columns: Vec<String> = rusqlite::Connection::open(&path)
-            .unwrap()
-            .prepare("SELECT name FROM pragma_table_info('quota_snapshots')")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            columns,
-            [
-                "id",
-                "backend",
-                "scope",
-                "window_minutes",
-                "used_percent",
-                "resets_at",
-                "source",
-                "plan",
-                "observed_at",
-                "kind",
-                "run_id",
-                "pulsation_id"
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn quota_token_never_reaches_logs_events_database_or_errors() {
-        // Hostile replies echo the token back; none of it may surface anywhere.
-        let echo = format!(r#"{{"error":"invalid token {TOKEN}","account":"{ACCOUNT}"}}"#);
-        let (meter, _data, path) = live_meter(vec![
-            reply("401 Unauthorized", &[], &echo),
-            reply("500 Internal Server Error", &[], &echo),
-        ])
-        .await;
-        let overview = meter
-            .refresh(&codex_endpoint_discovery(), Utc::now(), false)
-            .await;
-        assert_eq!(
-            quota(&overview, CliBackend::Codex).state,
-            QuotaState::Unavailable(UnavailableReason::SourceFailed)
-        );
-        assert_eq!(
-            quota(&overview, CliBackend::Codex).sources[2].last_error,
-            Some(UnavailableReason::SignInExpired)
-        );
-        assert_eq!(
-            quota(&overview, CliBackend::Claude).state,
-            QuotaState::Unavailable(UnavailableReason::SourceFailed)
-        );
-        assert_clean(&format!("{overview:?}"));
-        for backend in METERED_BACKENDS {
-            let quota = quota(&overview, backend);
-            for status in &quota.sources {
-                if let Some(error) = status.last_error {
-                    assert_clean(error.message());
-                }
-            }
-            if let QuotaState::Unavailable(reason) = quota.state {
-                assert_clean(reason.message());
-            }
-        }
-        assert_clean(&database_text(&path));
-        // The meter emits no events and writes no logs: its only outputs are the overview and
-        // the database, both checked above.
-    }
-
-    #[test]
-    fn quota_token_is_absent_from_cli_environment_and_argv() {
-        // CLI launches build their environment from an allow-list and their argv from the
-        // adapter; neither has a channel for a quota token. A token planted in this process's
-        // own environment variables would still be filtered by the allow-list.
-        for name in crate::terminals::SAFE_ENVIRONMENT {
-            let upper = name.to_ascii_uppercase();
-            assert!(
-                !upper.contains("TOKEN")
-                    && !upper.contains("CREDENTIAL")
-                    && !upper.contains("OAUTH"),
-                "{name} would forward a credential to a CLI"
-            );
-        }
-    }
-}
-
-#[cfg(not(feature = "quota-credential-collectors"))]
 #[tokio::test]
-async fn collectors_disabled_build_uses_local_sources_without_credentials_or_disclosure() {
+async fn forced_refresh_uses_local_sources_without_credentials_or_disclosure() {
     let collectors = Arc::new(Scripted {
         app_server: script([Ok(reading(33.0, 2)), Ok(reading(34.0, 2))]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors.clone(), false);
+    let (meter, _data) = meter(collectors.clone());
     meter.set_foreground(true);
     let overview = meter.refresh(&discovery(), Utc::now(), true).await;
     let local = [QuotaSource::CodexAppServer, QuotaSource::ClaudeUsageRequest];
@@ -925,7 +609,7 @@ async fn the_usage_request_fills_claude_before_any_run_and_is_spared() {
         ]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors.clone(), true);
+    let (meter, _data) = meter(collectors.clone());
     let asked = || {
         let calls = collectors.calls();
         calls
@@ -966,7 +650,7 @@ async fn the_limit_of_one_model_informs_and_holds_nothing_back() {
         claude_usage: script([Ok(claude_reading(40.0, 100.0))]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors, true);
+    let (meter, _data) = meter(collectors);
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(
@@ -985,7 +669,7 @@ async fn a_run_event_keeps_the_limits_of_the_models_and_the_name_of_the_plan() {
         claude_usage: script([Ok(claude_reading(10.0, 45.0))]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors, true);
+    let (meter, _data) = meter(collectors);
     meter.refresh(&discovery(), Utc::now(), false).await;
     assert!(meter.observe_claude_frame(&claude_frame_with_reset_windows(Utc::now())));
     let overview = meter.overview();
@@ -1008,7 +692,7 @@ async fn a_failed_usage_request_leaves_the_run_events_in_charge() {
         claude_usage: script([Err(UnavailableReason::UnexpectedResponse.into())]),
         ..Scripted::default()
     });
-    let (meter, _data) = meter(collectors, true);
+    let (meter, _data) = meter(collectors);
     let overview = meter.refresh(&discovery(), Utc::now(), false).await;
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(
@@ -1036,7 +720,7 @@ async fn the_usage_request_has_a_history_like_every_other_source() {
         ..Scripted::default()
     });
     let (data, path) = database();
-    let meter = QuotaMeter::with_collectors(path.clone(), collectors.clone(), true);
+    let meter = QuotaMeter::with_collectors(path.clone(), collectors.clone());
     meter.set_foreground(true);
     meter.refresh(&discovery(), Utc::now(), false).await;
     assert!(meter.record_run_boundary(CliBackend::Claude, "run", None, SampleKind::RunStart));
@@ -1076,7 +760,7 @@ async fn the_usage_request_has_a_history_like_every_other_source() {
 
     // It survives a restart, without the limits of the models among the account's windows.
     drop(meter);
-    let restarted = QuotaMeter::with_collectors(path, collectors, true);
+    let restarted = QuotaMeter::with_collectors(path, collectors);
     let overview = restarted.overview();
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(claude.state, QuotaState::Stale);
@@ -1105,7 +789,7 @@ fn a_window_of_one_model_kept_before_the_split_does_not_come_back_as_the_account
             None,
         )
         .unwrap();
-    let meter = QuotaMeter::with_collectors(path, Arc::new(Scripted::default()), true);
+    let meter = QuotaMeter::with_collectors(path, Arc::new(Scripted::default()));
     let overview = meter.overview();
     let claude = quota(&overview, CliBackend::Claude);
     assert_eq!(claude.snapshot.as_ref().unwrap().windows.len(), 1);

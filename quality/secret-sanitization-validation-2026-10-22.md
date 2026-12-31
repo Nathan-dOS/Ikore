@@ -122,7 +122,7 @@ materialization, and the 32 MiB case probes scanner/response size, not HTTP late
 
 The final mandatory Stage 7 gate ran from `2026-10-22T23:12:35.6467792Z` to
 `2026-10-22T23:30:58.6938031Z` against the frozen
-[source fingerprint](secret-sanitization-source-fingerprint-2026-10-22.json) (53 changed/added crate files).
+[source fingerprint](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/secret-sanitization-source-fingerprint-2026-10-22.json) (53 changed/added crate files).
 It executed the repository script without skipping advisories. Formatting,
 strict Clippy, all Rust tests, release build and the isolated Windows GPUI smoke
 test passed. The full run recorded **1,362 passed, 0 failed and
@@ -145,14 +145,14 @@ The **overall gate is not approved** because RustSec reports
 `Cargo.lock` remain unchanged from `e395b04`. The audit used database commit
 `640bf5a9f06e66d8721e8772766531fe77c8630d`; the affected existing packages are
 `quinn-proto`, `rustls`, `rustls-webpki` and `webpki-roots`. The
-[dated advisory evidence](secret-sanitization-advisories-2026-10-22.json)
+[dated advisory evidence](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/secret-sanitization-advisories-2026-10-22.json)
 records individual advisories and informational warnings separately.
 
 The license/source audit passed technically for 551 resolved packages.
 Repository policy still blocks binary distribution pending the existing GPUI
 upstream/legal disposition (`zed-55470`). Neither existing blocker is waived.
 
-The [machine-readable checks](secret-sanitization-checks-2026-10-22.json)
+The [machine-readable checks](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/secret-sanitization-checks-2026-10-22.json)
 record per-target test counts, gate results and durations, the release binary's
 complete-file checksum and the qualified source fingerprint. Raw traces remain
 in ignored local `target/` files; these aggregate artifacts are retained in

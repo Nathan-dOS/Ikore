@@ -102,7 +102,7 @@ Uma retomada após expiração pode usar `--resume`, mas o auxiliar recusa qualq
 
 ### Resultados medidos
 
-[Dados brutos e metadados](../quality/pulsation-benchmark-m5.json), código `ed369428a8042f8ec55dfdb20f05d90a7692c088`, working diff de código vazio, Rust 1.98.0 / LLVM 22.1.8, release. **78 execuções**: seis aquecimentos excluídos + 72 medidas. Hash único dos 128 arquivos: `afeee15ddae5cd9ed914050bd92c209e2a931520c2724463d7464afcd6ca02cf`. Nenhuma compilação ou outra instância HVC estava concorrendo com a medição; o desktop e seus serviços não foram isolados como um laboratório.
+[Dados brutos e metadados](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/pulsation-benchmark-m5.json), código `ed369428a8042f8ec55dfdb20f05d90a7692c088`, working diff de código vazio, Rust 1.98.0 / LLVM 22.1.8, release. **78 execuções**: seis aquecimentos excluídos + 72 medidas. Hash único dos 128 arquivos: `afeee15ddae5cd9ed914050bd92c209e2a931520c2724463d7464afcd6ca02cf`. Nenhuma compilação ou outra instância HVC estava concorrendo com a medição; o desktop e seus serviços não foram isolados como um laboratório.
 
 Tempos em milissegundos, base observada → Specification aceita; 12 observações por célula/posição:
 

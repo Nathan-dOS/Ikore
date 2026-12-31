@@ -319,7 +319,7 @@ The default `shadow` configuration above remains the **product baseline**. To me
 - At `N = 1,000`, even a single refresh exceeded the 1,500 ms deadline (`3,770.94 ms` isolated in Part A; `3,942.0 ms` Native / `3,992.0 ms` Question in `scale-1000-off`; index time 573.14 s, SQLite 13.89 MiB), yielding **0/15 (0.00%)** vector samples (15/15 `timeout` in both modes).
 - **`N = 10,000` was not run under `off`:** Part A directly measured a single warm `get_context_candidates` refresh at `N = 10,000` as **276,205.64 ms** p50 (p95 **281,960.19 ms**), roughly **184×** the 1,500 ms deadline. Because `off` still executes that single refresh before invoking Ollama, it is structurally guaranteed to produce 0/15 vector samples and ~4+ minutes per query.
 
-Raw outputs for Parts A, B, and C, the flaky-test runs, and the 10 validation gates are preserved in [sky-baseline-layer2-ablation-2026-11-30.json](sky-baseline-layer2-ablation-2026-11-30.json).
+Raw outputs for Parts A, B, and C, the flaky-test runs, and the 10 validation gates are preserved in [sky-baseline-layer2-ablation-2026-11-30.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/sky-baseline-layer2-ablation-2026-11-30.json).
 
 ### Second-correction validation gates (10/10 passed)
 
@@ -506,7 +506,7 @@ In `retrieval-ablation` on v2, `AdaptiveContextMode::Off` achieved **720/720 (10
 
 Across all 144 v2 questions and 2,000 synthetic stars with the ratified prefixes `search_query: ` and `search_document: ` (2-Q2), batch-vs-individual equivalence passed at batch sizes 15 and 32 with minimum cosine **0.9999999999999998** (model digest `0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`). Measured p50 latencies (5 rounds after 1 discarded warmup): `warm` **67.2 ms**, `cold` **375.9 ms**, `batch_15` **871.8 ms**, `parallel_15` **914.6 ms**, `reindex_16` **4,896.4 ms**, and `reindex_32` **4,834.3 ms**.
 
-Raw v2 outputs, per-condition opening-fact audits, coverage checks, and validation gate results are preserved in [sky-baseline-layer2-questions-v2-2026-12-01.json](sky-baseline-layer2-questions-v2-2026-12-01.json). Under decision 2-Q7, **the Layer 5 comparison uses v2**.
+Raw v2 outputs, per-condition opening-fact audits, coverage checks, and validation gate results are preserved in [sky-baseline-layer2-questions-v2-2026-12-01.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/sky-baseline-layer2-questions-v2-2026-12-01.json). Under decision 2-Q7, **the Layer 5 comparison uses v2**.
 
 ### Third-correction validation gates (10/10 passed on `63a596e`)
 

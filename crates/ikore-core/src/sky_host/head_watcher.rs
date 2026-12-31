@@ -239,6 +239,14 @@ impl HeadWatcherRuntime {
         if slot.is_some() {
             return;
         }
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shutdown
+        {
+            return;
+        }
         let runtime = Arc::clone(self);
         if let Ok(handle) = thread::Builder::new()
             .name("sky-head-watcher".to_owned())
@@ -260,7 +268,11 @@ impl HeadWatcherRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(handle) = handle {
+        // The worker can release the last reference to SkyApp. It exits on the
+        // shutdown flag above in that case; joining itself would panic.
+        if let Some(handle) = handle
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
     }
@@ -287,27 +299,38 @@ struct ReadyWatchedProject {
 
 fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
     loop {
-        let app = super::app::existing_sky_app(&db_path);
+        // Snapshot active branch switches without keeping `Arc<SkyApp>` alive across
+        // condvar waits so `close_sky_app` + `shutdown` can never stall on this thread.
+        let active_switches = super::app::existing_sky_app(&db_path)
+            .filter(|sky| Arc::ptr_eq(sky.head_watcher_runtime(), &runtime))
+            .filter(|sky| !sky.is_shutting_down())
+            .map(|sky| sky.active_branch_switch_projects());
         let ready: Vec<ReadyWatchedProject> = {
             let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.shutdown {
                 break;
             }
             if state.watchers.is_empty() {
-                drop(app);
                 let _guard = runtime
                     .wakeup
                     .wait(state)
                     .unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
+            let Some(active_switches) = active_switches else {
+                let (next_state, _) = runtime
+                    .wakeup
+                    .wait_timeout(state, HEAD_WATCHER_POLL_INTERVAL)
+                    .unwrap_or_else(PoisonError::into_inner);
+                if next_state.shutdown {
+                    break;
+                }
+                continue;
+            };
             let now_ms = current_epoch_ms();
             let mut batch_ready = Vec::new();
             for (project_id, entry) in &state.watchers {
-                if app
-                    .as_ref()
-                    .is_some_and(|sky| sky.is_branch_switch_active(project_id))
-                {
+                if active_switches.contains(project_id) {
                     continue;
                 }
                 if let Some(batch) = entry.watcher.poll_ready_or_mark_idle(now_ms) {
@@ -333,14 +356,33 @@ fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
             batch_ready
         };
 
-        let Some(app) = app else {
+        let Some(app) = super::app::existing_sky_app(&db_path)
+            .filter(|sky| Arc::ptr_eq(sky.head_watcher_runtime(), &runtime))
+        else {
             continue;
         };
+        if app.is_shutting_down() {
+            break;
+        }
         let Ok(git) = app.shared_git_runner() else {
             continue;
         };
 
         for item in ready {
+            if app.is_shutting_down() {
+                return;
+            }
+            let still_current = {
+                let state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+                !state.shutdown
+                    && state
+                        .watchers
+                        .get(&item.project_id)
+                        .is_some_and(|entry| entry.token == item.token)
+            };
+            if !still_current {
+                continue;
+            }
             if app.is_branch_switch_active(&item.project_id) {
                 continue;
             }
@@ -352,6 +394,9 @@ fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
             };
             let Some((last_branch, last_oid)) = ({
                 let state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if state.shutdown {
+                    return;
+                }
                 state
                     .watchers
                     .get(&item.project_id)
@@ -467,6 +512,9 @@ impl SkyApp {
         project_id: &str,
         workspace_root: &Path,
     ) -> Result<bool, BranchSwitchError> {
+        if self.is_shutting_down() {
+            return Ok(false);
+        }
         if !has_git_entry_in_ancestors(workspace_root) {
             self.stop_head_watcher(project_id);
             return Ok(false);
@@ -483,6 +531,9 @@ impl SkyApp {
         let runtime = self.head_watcher_runtime();
         {
             let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.shutdown {
+                return Ok(false);
+            }
             state.next_token = state.next_token.saturating_add(1);
             let token = state.next_token;
             state.watchers.insert(
@@ -499,6 +550,15 @@ impl SkyApp {
         }
         runtime.ensure_worker_started(self.db_path().to_path_buf());
         Ok(true)
+    }
+
+    /// Returns `true` if the shared `sky-head-watcher` worker thread is currently spawned.
+    pub fn is_head_worker_running(&self) -> bool {
+        self.head_watcher_runtime()
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     /// Stops and drops the live Git HEAD watcher for `project_id` (`4-Q94`).
@@ -2307,6 +2367,9 @@ Calculates bills cleanly.
             "read-only pipeline step error={:?}",
             finished_ro.error
         );
+        assert!(crate::sky_host::app::shutdown_sky_app(
+            service.database_path()
+        ));
     }
 
     #[test]
@@ -2433,6 +2496,9 @@ Calculates bills cleanly.
             !app.is_head_watcher_active(&project_id),
             "archiving a project must stop its HEAD watcher"
         );
+        assert!(crate::sky_host::app::shutdown_sky_app(
+            service.database_path()
+        ));
     }
 
     /// 5-Q12 (1) & (2): when the app crashes between requesting a `base_changed` pause and the
@@ -2615,8 +2681,10 @@ Calculates bills cleanly.
         assert_eq!(outcome.paused_pipeline_runs, vec![writer_run_id.clone()]);
 
         // 4. Simulate an immediate crash BEFORE either engine can run its parking transaction:
-        //    evict the in-memory `SkyApp` and drop `service` so zero process memory survives.
-        let _ = crate::sky_host::app::close_sky_app(service.database_path());
+        //    stop and evict the in-memory `SkyApp` and drop `service` so zero process memory survives.
+        assert!(crate::sky_host::app::shutdown_sky_app(
+            service.database_path()
+        ));
         drop(app);
         drop(service);
 

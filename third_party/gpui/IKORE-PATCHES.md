@@ -269,6 +269,15 @@ or missing); `scripts/test-tier.ps1 -Tier full` passed (`4,723/4,723` tests,
 `7/7` doctests). See [`quality/stage7-report.md`](../../quality/stage7-report.md)
 and [`quality/f28-4g-reading-validation-2026-12-27.md`](../../quality/f28-4g-reading-validation-2026-12-27.md).
 
+## HVC-GPUI-012 - Remove upstream development artifacts (2026-12-31)
+
+The workspace uses GPUI as a library. Remove the standalone examples, tests,
+docs, nested lockfile, original manifest and registry metadata, together with
+their explicit example and test targets. Keep the library, build script,
+resources, license, README, features and dependency tables unchanged.
+Upstream examples and standalone tests now require the original gpui 0.2.2
+package or the preceding revision. See [the validation record](../../quality/stage7-report.md).
+
 ## Integridade
 
 - Versão-base: `gpui` 0.2.2.

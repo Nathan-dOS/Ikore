@@ -8,9 +8,7 @@ license.workspace = true
 description = "CLI agent execution, durable terminal sessions and subscription quota"
 
 [features]
-# ADR-028 G10: off by default since 2026-11-10; see the ikore-core manifest.
 default = []
-quota-credential-collectors = ["dep:zeroize"]
 # Benchmarks only: lets the measurement runner fix one Claude effort for every
 # role. Nothing changes until it calls the setter; the application never does.
 bench-overrides = []
@@ -32,7 +30,6 @@ tokio-util.workspace = true
 toml = "1.1.4"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
-zeroize = { version = "1.9", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_Globalization", "Win32_System_Registry"] }

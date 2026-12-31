@@ -31,6 +31,7 @@ Design references: [public summaries](../docs/adr/README.md); [historical archiv
 | HVC-GPUI-003 | Lazy init de DirectWrite, shaders e pipelines internos | Adiada | alteração extensa do backend gráfico, sem segurança suficiente para o corte; requer matriz própria de GPUs/drivers |
 | HVC-GPUI-004 | Chave de cache da medição de texto inclui a largura de truncamento (2026-09-24) | Aceita | corrige a reticência de texto em linha única, que nunca aparecia; texto sem `text_overflow` mantém o comportamento anterior |
 | HVC-GPUI-005 | Foco por teclado visível: `Window::focus_visible`, estilo `focus_visible` e tooltip aberto no foco por Tab (2026-09-25) | Aceita | permite navegar pelo Tab com anel de foco só pelo teclado e ler as dicas "i" sem mouse; `.focus()` mantém o comportamento anterior |
+| HVC-GPUI-012 | Remove upstream development files and target declarations (2026-12-31) | Pending review | Library and dependencies preserved. See [validation](opt-f0c-repo-cleanup-2026-12-31.md). |
 
 O GPUI vendorizado e o patch efetivamente adotado estão documentados em
 [`../third_party/gpui/IKORE-PATCHES.md`](../third_party/gpui/IKORE-PATCHES.md). Não
@@ -50,7 +51,7 @@ A primeira execução GPUI chegou a 802,638 ms, evidenciando a influência de
 cache, GPU/driver e warmup do sistema. Por isso o resultado demonstra que a meta
 de 40% foi atingida nessa rodada e máquina, mas não constitui garantia universal.
 O relatório bruto está em
-[`reports/stage7-pre-cut-comparison-2026-08-26.json`](reports/stage7-pre-cut-comparison-2026-08-26.json).
+[`reports/stage7-pre-cut-comparison-2026-08-26.json`](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/reports/stage7-pre-cut-comparison-2026-08-26.json).
 
 ## Gate técnico
 
@@ -282,7 +283,7 @@ exact native SelectAll/copy/paste of the complete 534-character projection.
 Original and copied drafts survived restart unchanged. Three QA conversations,
 six messages and zero QA model/tool calls were retained; both app runs and
 the stopped fixture exited zero, with empty app stderr. The
-[native result](companion-qualification-2026-11-09/native-paragraph-ba9bf15-2026-11-10/result.json)
+[native result](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/native-paragraph-ba9bf15-2026-11-10/result.json)
 indexes 17 byte-exact artifacts.
 
 The release preflight passed at p50/p95/p99 6.1899/7.6257/8.1624 ms. The full
@@ -291,7 +292,7 @@ metrics in 3,916.8588 seconds. Its 80 complete composition observations retained
 identical calls/checkpoints/correctness. The required final three-stream run
 passed at p50/p95/p99 6.21/7.4188/8.8826 ms, preserving the 8.33/16.67 ms limits,
 120 measured plus 20 warmup samples, 141 frames, 423 updates, 1440×900 and 164 Hz.
-The [speed result](companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/result.json)
+The [speed result](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/result.json)
 indexes 512 byte-exact artifacts. All 966 source files, 20 actual JSON inputs per
 checkout and six executables stayed frozen through preflight and the gate,
 with HEAD unchanged. Historical failures, including `2531a81`, remain unchanged.
@@ -304,7 +305,7 @@ window-size variable; its 61 legacy idle reports do not prove observed viewport.
 The existing `-AllowLegacyUi` compatibility path permits these reports. Native inspection
 used one physical scale; IME, live-provider streaming and approval/submit were
 not exercised in this latest pass, and pinned history retained its blocked-
-connection notice. The [independent audit](companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/independent-audit.json)
+connection notice. The [independent audit](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/speed-ba9bf15-2026-11-10/independent-audit.json)
 passed without blocking findings: all eight metrics were recalculated, with
 82-sample order, 80-observation parity, six executable identities and 966 source
 files checked. Passing the median-delta/A/A-noise rule establishes neither
@@ -317,7 +318,7 @@ source hashes unchanged after integration. Both primary checkouts are on `main`;
 the detached baseline worktree and the delivery's two local branches were
 removed, and remote checks confirmed those branches were absent. Preexisting
 branches and Cérebro user files were preserved. The
-[integration receipt](companion-qualification-2026-11-09/integration-2026-11-10/receipt.json)
+[integration receipt](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/companion-qualification-2026-11-09/integration-2026-11-10/receipt.json)
 records both repository integration milestones and cleanup evidence.
 
 ## RustSec D-Bus dependency update — 2026-12-27

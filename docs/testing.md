@@ -350,9 +350,9 @@ cargo build --release --locked --workspace --features ikore-test-support/sky-bas
 Copy-Item -LiteralPath target\release\ikore-mcp.exe -Destination target\release\examples\ikore-mcp.exe -Force
 # Run 1-2 first (or --phase all for 3 runs), then --phase run3-and-finalize:
 .\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json "$env:TEMP\ikore-l5c\runs12.json" --phase runs12
-.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json quality\sky-layer5-reservationsystem-correction-2026-12-07.json --phase run3-and-finalize
+.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json "$env:TEMP\ikore-l5c\correction.json" --phase run3-and-finalize
 # Re-run replay/coverage/questions deterministically with zero extra CLI calls:
-.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json quality\sky-layer5-reservationsystem-correction-2026-12-07.json --phase finalize-only
+.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json "$env:TEMP\ikore-l5c\correction.json" --phase finalize-only
 ```
 
 The 2026-12-07 Layer 5 correction also added default-suite regression tests for
@@ -362,6 +362,15 @@ cleanup of orphaned `.sky-tmp-<ULID>` / `recovery/.sky-stage-<ULID>` staging
 files and human-edit watcher filtering in real Git repositories without editing
 user `.gitignore` (`5-Q24`), and under-sampled `not_exercised` acceptance
 verdicts (`5-Q22`).
+
+The Git staging recovery test and `AppCore::shutdown` Sky lifecycle tests reopen
+projects with a real Git Observatory. Before releasing a temporary checkout,
+`SkyApp::shutdown` (`shutdown_sky_app` / `AppCore::shutdown`) must stop and join
+both watcher worker threads and all in-flight asynchronous project-open rebuild
+workers, release the Sky registry entry and keep post-shutdown watcher/rebuild
+calls inert so no late Git branch query can outlive the test process. Run
+`cargo nt --profile strict -E 'test(=sky_host::human_edit_watcher::tests::open_project_cleans_orphaned_staging_temps_and_watcher_ignores_them_in_git_repo) | test(=app_core::tests::shutdown_drains_opened_git_project_watchers_and_open_rebuild_before_returning)'`
+and check for both failed tests and leaked child processes.
 
 Forward-only migration `V86__sky_layer5_state.sql` (`5-Q12`, covered by
 `serial_upgrade::v85_to_v86_*`, latest migration = 86) persists durable
@@ -869,7 +878,7 @@ policy.
 
 | Parallel job | Coverage |
 | --- | --- |
-| Windows quality and feature isolation | Formatting, GPUI/Rust structure, crate boundaries, strict workspace Clippy, and the separate app and terminal collector-disabled checks. |
+| Windows quality and feature isolation | Formatting, GPUI/Rust structure, crate boundaries, strict workspace Clippy, and the desktop check without default features and an isolated single-profile rehearsal with the CLI fixture. |
 | Windows unit, integration and doctests | Three Nextest slices on separate runners with two concurrent tests each. Together they cover every default workspace target, including GPUI, migrations, and the UI fixture. The first slice runs all workspace doctests. |
 | Windows release build and smoke | The locked release build and the GPUI smoke that starts the app, initializes an isolated database, and observes a clean shutdown. |
 | Sky contracts and benchmark fixtures | The frozen Sky suite with all Layer 4 slices green, static checks, and Clippy and fixture tests with the `sky-baseline` feature. |
@@ -1129,14 +1138,12 @@ so a same-size, same-mtime external edit is a conflict. `workspace_service`
 tests cover that edit, another file or root with identical content, a change
 while the temporary file is written, a concurrent creation and a deleted file.
 The runner fixture `exit-leaving-child` exits while a child keeps its output
-open; the receipt must end within the drain bounds and never pass. Quota HTTP
-and voice setup tests use loopback servers that never answer or stall the body,
+open; the receipt must end within the drain bounds and never pass. Voice setup tests use loopback servers that never answer or stall the body,
 plus a runtime check cancelled mid-run:
 
 ```powershell
 cargo test --locked -p ikore-core --lib workspace_service::tests -- --test-threads=2
 cargo test --locked -p ikore-test-support --test integration_large composition_validation:: -- --test-threads=2
-cargo test --locked -p ikore-terminal --lib quota::http -- --test-threads=2
 cargo test-voice
 ```
 
@@ -1149,18 +1156,21 @@ Run `scripts/check-crate-boundaries.ps1` to inspect all Cargo edges. Pure
 terminal tests do not depend on core or test-support. Integration tests retain
 the real host policies and migrations.
 
-The integration harness enables credential collectors. Check the disabled
-production graph independently of development targets:
+The quota meter uses official CLI requests, local records and run events.
+The workspace tests exercise fallback, empty data, persisted preferences,
+forced refresh, cache and offline isolation. Historical endpoint source IDs
+remain readable. The terminal has no direct dependency on zeroize. Other
+crates still need it. Check the desktop independently and inspect the resolved
+features in both graphs.
 
-```powershell
+~~~powershell
 cargo check --locked -p ikore-app --no-default-features --bins
-cargo tree -p ikore-app --no-default-features -e normal,build,features
-cargo test --locked -p ikore-terminal --lib --no-default-features -- --test-threads=2
-```
+cargo tree --locked --workspace -e features -i ikore-terminal
+cargo tree --locked -p ikore-test-support --features bench-overrides -e features -i ikore-terminal
+~~~
 
-Check the terminal-to-zeroize optional edge, not global absence of zeroize:
-other libraries can use zeroize independently. The full workspace tests exercise
-the default collector configuration. See [ADR-031](adr/031-terminal-boundary.md).
+The default graph must exclude the effort override. Only the explicit benchmark
+graph forwards it through core to terminal. See [ADR-031](adr/031-terminal-boundary.md).
 
 ## Canvas AI authoring candidate
 
@@ -1470,10 +1480,16 @@ a failed cell back.
   receipt from its telemetry at the next start. A model divergence, or a base A or
   B cell that never reached the Sky over MCP, halts the series until a `redo`.
   After a new commit, name the candidate with `--candidate`.
-- The effort override is the `bench-overrides` feature of `ikore-terminal`, enabled
-  only by this crate; the application never calls it.
-- `--rehearsal --claude <fixture> --state-dir <dir>` runs the same path on
-  `cli_fixture`; `tests/f28_bench_claude_rehearsal.rs` does this in every run.
+- Build the single-profile runner with
+  `cargo build --locked -p ikore-test-support --features bench-overrides --bin f28_bench`.
+  The default binary rejects a single-profile run before opening its state or
+  starting a CLI. Status remains available. The desktop never sets the override.
+- Run the offline rehearsal with
+  `cargo test --locked -p ikore-test-support --features bench-overrides --test integration_large f28_bench_claude_rehearsal::`.
+  The child process searches the fixture directory first for every built-in
+  CLI. This keeps the initial discovery probes off installed provider tools.
+  The test checks medium effort for all roles, session isolation, receipts
+  and resumption. The default suite checks refusal without the feature.
 
 ### Opt-in bounded live benchmark runner, Codex provenance, and passive telemetry
 

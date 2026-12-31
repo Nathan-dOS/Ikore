@@ -11,6 +11,9 @@ The terminal and shared-contract boundaries were separated in ADR-031 (2026-10-2
 | [ikore-terminal](../crates/ikore-terminal/src/lib.rs) | CLI services, repository, adapters, process isolation, discovery and subscription quota |
 | [ikore-voice](../crates/ikore-voice/src/lib.rs) | Pinned speech runtime install, microphone capture, global push-to-talk and earcons |
 | [ikore-media](../crates/ikore-media/src/lib.rs) | Audio, video and PDF by the player, decoders and renderer of Windows; other systems answer with an error the reader shows as a card |
+| [ikore-sky](../crates/ikore-sky/src/lib.rs) | The Observatory: its Markdown format, code coordinates, index, search and human edits |
+| [ikore-text-policy](../crates/ikore-text-policy/src/lib.rs) | The English output policy, secret redaction and sensitive paths, shared by core and Sky |
+| [ikore-mcp](../crates/ikore-mcp/src/main.rs) | Console bridge that carries the MCP frames of a CLI to the app, with the standard library only |
 | [ikore-core](../crates/ikore-core/src/lib.rs) | Domain, migrations, workspace, provider routing, orchestration and terminal host integration |
 | [ikore-ui](../crates/ikore-ui/src/lib.rs) | Native views, review controls and design system |
 | [ikore-editor](../crates/ikore-editor/src/lib.rs) | Text model, selection, undo, diff and Markdown support |
@@ -24,7 +27,8 @@ core also using contracts directly. Terminal has no dependency on core, UI or
 the integration harness, including development dependencies. Shared values are
 reexported through their established core paths. Core service facades retain
 the existing constructors and adapt application requests to the CLI subsystem.
-Core also depends on `ikore-voice`, a leaf with no local dependency at all. The
+Core also depends on `ikore-voice`, a leaf with no local dependency at all, and on
+`ikore-sky`, whose only local dependency is `ikore-text-policy`. The
 [boundary check](../scripts/check-crate-boundaries.ps1) validates the Cargo
 graph, including optional features and build/development edges.
 

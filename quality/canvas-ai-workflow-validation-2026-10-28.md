@@ -123,17 +123,17 @@ proposed architecture or executable business process.
 The first gate attempt passed structure, crate boundaries and formatting, then
 stopped at six strict Clippy findings before running the suite. The lint fixes
 use explicit imports, simpler branches and a named target-binding type. Its
-[failed attempt record](canvas-ai-workflow-stage7-attempt1-2026-10-28.json) is
+[failed attempt record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-stage7-attempt1-2026-10-28.json) is
 retained. Read-only review also found and reproduced two lifecycle regressions:
 dependency removal order in one eraser gesture, and Canvas cancellation before a
 project deletion had passed its checks. Both received regression tests and fixes.
 
-The [second attempt](canvas-ai-workflow-stage7-attempt2-2026-10-28.json) passed
+The [second attempt](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-stage7-attempt2-2026-10-28.json) passed
 the core checks, then stopped before the suite on three UI Clippy findings
 (an unnecessary unwrap and two test-structure lints). Those were corrected
 without changing behavior.
 
-The [third attempt](canvas-ai-workflow-stage7-attempt3-2026-10-28.json) passed
+The [third attempt](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-stage7-attempt3-2026-10-28.json) passed
 strict Clippy and reached the complete suite. Core passed 976 tests; terminal
 reported 200 passed, two failed and three ignored before the gate stopped. The
 two meter tests assumed a captured quota fixture was still live. Its fixed reset
@@ -149,7 +149,7 @@ explicit coverage of expired windows. The focused meter selection then passed
 all 17 tests in 2.20 seconds. That focused result was followed by the complete
 passing gate recorded below.
 
-The [fourth attempt](canvas-ai-workflow-stage7-attempt4-2026-10-28.json) stopped
+The [fourth attempt](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-stage7-attempt4-2026-10-28.json) stopped
 with UI results of 391 passed and one failed. The failing
 `layout_tests::ui_source_contains_no_unapproved_portuguese_literals` audit found
 a raw localized narrative in `canvas_authored_navigation_tests.rs:65`. The
@@ -193,10 +193,10 @@ approval. No dependency was introduced and nothing was published.
 
 Evidence:
 
-- [Complete test results](canvas-ai-workflow-test-results-2026-10-28.json)
-- [Nine-step gate timings](canvas-ai-workflow-stage7-run-2026-10-28.json)
-- [Final qualification, release hash and isolated smoke](canvas-ai-workflow-qualification-2026-10-28.json)
-- [Source fingerprint](canvas-ai-workflow-source-fingerprint-2026-10-28.json): 887 files checked after the gate, zero drift
+- [Complete test results](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-test-results-2026-10-28.json)
+- [Nine-step gate timings](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-stage7-run-2026-10-28.json)
+- [Final qualification, release hash and isolated smoke](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-qualification-2026-10-28.json)
+- [Source fingerprint](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-workflow-source-fingerprint-2026-10-28.json): 887 files checked after the gate, zero drift
 
 The release SHA-256 is `3023af13265c2c094968339df7a78f91d3a3b327abfa02bc93bac2d1c298546d`.
 At the end of this historical run, the base was `b3505a5` on local main, with no

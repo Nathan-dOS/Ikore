@@ -2,7 +2,7 @@
 
 Date: 2026-10-24. Baseline: `main` at `bde2d06`; branch
 `fix/dependency-advisories`. Machine-readable evidence:
-[dependency-advisories-2026-10-24.json](dependency-advisories-2026-10-24.json).
+[dependency-advisories-2026-10-24.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/dependency-advisories-2026-10-24.json).
 
 Since 2026-10-15 every validation report recorded the same 9 RustSec
 vulnerabilities, the only failure of the Stage 7 gate's advisory step (latest:

@@ -62,7 +62,7 @@ the dependency audit. Its seven other stages passed. The fresh RustSec
 database revision is `64f92cdc64401fab47baa10e2e11fe382aa57155`.
 No advisory was suppressed and no dependency upgrade was included in this merge.
 The machine-readable snapshot is
-[`main-merge-validation-2026-10-17.json`](main-merge-validation-2026-10-17.json).
+[`main-merge-validation-2026-10-17.json`](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/main-merge-validation-2026-10-17.json).
 
 Raw logs and timings are kept locally under
 `target/merge-main-2026-10-17/`. The existing `cargo-audit 0.22.2` binary

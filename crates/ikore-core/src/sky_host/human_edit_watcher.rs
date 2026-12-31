@@ -289,6 +289,14 @@ impl HumanEditWatcherRuntime {
         if guard.is_some() {
             return;
         }
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shutdown
+        {
+            return;
+        }
         let runtime = Arc::clone(self);
         let builder = thread::Builder::new().name("sky-human-edit-watcher".to_owned());
         match builder.spawn(move || runtime.run_loop(db_path)) {
@@ -301,9 +309,12 @@ impl HumanEditWatcherRuntime {
 
     fn run_loop(self: Arc<Self>, db_path: PathBuf) {
         loop {
-            let app = existing_sky_app(&db_path)
-                .filter(|app| Arc::ptr_eq(app.human_edit_watcher_runtime(), &self));
-            let Some(app) = app else {
+            // Check registration without retaining `Arc<SkyApp>` across condvar waits so
+            // `close_sky_app` + `shutdown` can never stall on this thread.
+            let registered = existing_sky_app(&db_path).is_some_and(|app| {
+                Arc::ptr_eq(app.human_edit_watcher_runtime(), &self) && !app.is_shutting_down()
+            });
+            if !registered {
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.shutdown {
                     return;
@@ -313,7 +324,7 @@ impl HumanEditWatcherRuntime {
                     .wait_timeout(state, HUMAN_EDIT_WATCHER_IDLE_POLL)
                     .unwrap_or_else(PoisonError::into_inner);
                 continue;
-            };
+            }
             let ready_batch: Vec<(String, u64, PathBuf, Vec<String>)> = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.shutdown {
@@ -341,15 +352,27 @@ impl HumanEditWatcherRuntime {
             if ready_batch.is_empty() {
                 continue;
             }
+            let Some(app) = existing_sky_app(&db_path)
+                .filter(|app| Arc::ptr_eq(app.human_edit_watcher_runtime(), &self))
+            else {
+                continue;
+            };
+            if app.is_shutting_down() {
+                return;
+            }
             for (project_id, token, workspace_root, constellations) in ready_batch {
+                if app.is_shutting_down() {
+                    return;
+                }
                 // Skip if watcher was replaced or stopped since collection.
-                let still_current = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .watchers
-                    .get(&project_id)
-                    .is_some_and(|entry| entry.token == token);
+                let still_current = {
+                    let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    !state.shutdown
+                        && state
+                            .watchers
+                            .get(&project_id)
+                            .is_some_and(|entry| entry.token == token)
+                };
                 if !still_current {
                     continue;
                 }
@@ -357,6 +380,9 @@ impl HumanEditWatcherRuntime {
                     // Defer validation until the branch switch finishes.
                     let now_s = self.now_seconds();
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if state.shutdown {
+                        return;
+                    }
                     if let Some(entry) = state.watchers.get_mut(&project_id)
                         && entry.token == token
                     {
@@ -367,6 +393,9 @@ impl HumanEditWatcherRuntime {
                     continue;
                 }
                 for rel in constellations {
+                    if app.is_shutting_down() {
+                        return;
+                    }
                     if let Err(error) =
                         app.process_observed_human_edit(&project_id, &workspace_root, &rel)
                     {
@@ -716,6 +745,9 @@ impl SkyApp {
 
     /// Starts (or replaces on reopen) the live `observatory/` human-edit watcher for `project_id` (`4-Q97`).
     pub fn start_human_edit_watcher(&self, project_id: &str, workspace_root: &Path) -> bool {
+        if self.is_shutting_down() {
+            return false;
+        }
         if !workspace_root.is_dir() {
             self.stop_human_edit_watcher(project_id);
             return false;
@@ -726,6 +758,9 @@ impl SkyApp {
             spawn_observatory_watcher(Arc::clone(&runtime), project_id.to_owned(), workspace_root);
         {
             let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.shutdown {
+                return false;
+            }
             state.next_token = state.next_token.saturating_add(1);
             let token = state.next_token;
             state.watchers.insert(
@@ -930,6 +965,9 @@ impl SkyApp {
         workspace_root: &Path,
         constellation_rel: &str,
     ) -> Vec<String> {
+        if self.is_shutting_down() {
+            return Vec::new();
+        }
         let norm = constellation_rel
             .replace('\\', "/")
             .trim_start_matches("./")
@@ -946,6 +984,9 @@ impl SkyApp {
         let now_s = runtime.now_seconds();
         let ready = {
             let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.shutdown {
+                return Vec::new();
+            }
             let entry = state
                 .watchers
                 .entry(project_id.to_owned())
@@ -2781,7 +2822,8 @@ mod tests {
         // Reopening also starts asynchronous indexing. Keep the temporary
         // checkout alive until its final Git child has been collected.
         assert!(app.wait_for_project_indexing(&created.id, std::time::Duration::from_secs(30)));
-        drop(crate::sky_host::app::close_sky_app(&db_path));
+        assert!(crate::sky_host::app::shutdown_sky_app(&db_path));
+        assert!(!app.is_human_edit_worker_running());
     }
 
     #[test]
@@ -4127,6 +4169,22 @@ mod tests {
         assert!(
             app.human_edit_notices(&project_id).is_empty(),
             "orphaned staging temps must not emit human-edit notices"
+        );
+        assert!(app.wait_for_project_indexing(&project_id, std::time::Duration::from_secs(30)));
+        assert!(crate::sky_host::app::shutdown_sky_app(
+            service.database_path()
+        ));
+        assert_eq!(
+            (
+                app.is_project_indexing(&project_id),
+                app.is_head_watcher_active(&project_id),
+                app.is_human_edit_watcher_active(&project_id),
+                app.is_head_worker_running(),
+                app.is_human_edit_worker_running(),
+                crate::sky_host::app::existing_sky_app(service.database_path()).is_some(),
+            ),
+            (false, false, false, false, false, false),
+            "indexing, watchers, worker threads and Sky registry must be idle before checkout removal"
         );
     }
 }

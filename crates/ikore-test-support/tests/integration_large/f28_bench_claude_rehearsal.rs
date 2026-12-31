@@ -9,6 +9,7 @@ use std::process::Command;
 use ikore_test_support::f28_bench::claude_shim::ClaudeShim;
 use ikore_test_support::f28_bench::live_claude;
 use ikore_test_support::f28_bench::live_forge::DeliveryInput;
+#[cfg(feature = "bench-overrides")]
 use serde_json::{Value, json};
 
 fn fixture_claude(dir: &Path) -> PathBuf {
@@ -17,6 +18,7 @@ fn fixture_claude(dir: &Path) -> PathBuf {
     path
 }
 
+#[cfg(feature = "bench-overrides")]
 fn receipts(state: &Path) -> Vec<Value> {
     std::fs::read_to_string(state.join("claude-attempts.jsonl"))
         .unwrap_or_default()
@@ -25,13 +27,49 @@ fn receipts(state: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(not(feature = "bench-overrides"))]
+#[test]
+fn a_single_profile_run_requires_opt_in_before_opening_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let output = Command::new(env!("CARGO_BIN_EXE_f28_bench"))
+        .args(["live-claude", "forge", "--rehearsal", "--claude"])
+        .arg(temp.path().join("missing-fixture"))
+        .arg("--state-dir")
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--features bench-overrides"));
+    assert!(!state.exists());
+}
+
+#[cfg(feature = "bench-overrides")]
 #[test]
 fn a_rehearsed_cell_runs_every_role_on_the_one_profile_without_session_variables() {
+    use ikore_core::terminals::CliBackend;
+
     let temp = tempfile::tempdir().unwrap();
     let fixture = fixture_claude(temp.path());
+    // The initial snapshot probes every installed backend before pinning the
+    // roles to Claude. Keep those probes inside the fixture directory too.
+    for backend in CliBackend::ALL {
+        if !matches!(backend, CliBackend::Claude | CliBackend::Custom) {
+            let name = format!(
+                "{}{}",
+                backend.executable_name(),
+                std::env::consts::EXE_SUFFIX
+            );
+            std::fs::copy(&fixture, temp.path().join(name)).unwrap();
+        }
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::iter::once(temp.path().to_path_buf()).chain(std::env::split_paths(&inherited));
+    let search_path = std::env::join_paths(paths).unwrap();
     let state = temp.path().join("state");
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_f28_bench"))
+            .env("PATH", &search_path)
             .args(["live-claude", "forge", "--rehearsal", "--claude"])
             .arg(&fixture)
             .arg("--state-dir")

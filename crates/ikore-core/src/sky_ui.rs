@@ -2687,6 +2687,8 @@ mod tests {
         assert_eq!(n1.revision, ov1.revision);
         assert_eq!(count_generations(), (seq_before, total_gens_before));
         assert_eq!(count_sky_events(), events_before);
+        drop(sky);
+        rt.block_on(core.shutdown());
     }
 
     #[test]
@@ -2807,5 +2809,7 @@ mod tests {
         );
         assert_eq!(hits[0]["id"], star_id.0);
         sky.set_project_indexing(&project.id, false);
+        drop(sky);
+        rt.block_on(core.shutdown());
     }
 }

@@ -60,7 +60,7 @@ The first measurement missed the ceiling (v4 median +1,039, legacy max
 four-field provenance object. The legend was cut to 348 characters and the
 legacy fields to `trust` and `approved`; the line format did not change.
 Per-call data:
-[agent-exchange-m1-benchmark-2026-10-30.json](agent-exchange-m1-benchmark-2026-10-30.json).
+[agent-exchange-m1-benchmark-2026-10-30.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/agent-exchange-m1-benchmark-2026-10-30.json).
 
 ## Stage 7 gate
 

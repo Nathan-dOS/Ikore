@@ -9,6 +9,7 @@ description = "Deterministic test harnesses for Ikore"
 
 [features]
 sky-baseline = []
+bench-overrides = ["ikore-core/bench-overrides"]
 
 [[example]]
 name = "sky_baseline"
@@ -32,7 +33,7 @@ test = true
 [dependencies]
 chrono.workspace = true
 ikore-contracts.workspace = true
-ikore-core = { workspace = true, features = ["quota-credential-collectors", "bench-overrides"] }
+ikore-core.workspace = true
 ikore-sky.workspace = true
 refinery = { version = "0.10", features = ["rusqlite"] }
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }

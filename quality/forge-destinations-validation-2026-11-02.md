@@ -95,7 +95,7 @@ results; execution results belong in the following table.
 | Application debug build | Passed in 1 minute 49 seconds |
 | Isolated native Windows startup/close smoke | Passed: actual GPUI window, graceful shutdown and exit code 0 |
 
-The machine-readable [validation record](forge-destinations-validation-2026-11-02.json)
+The machine-readable [validation record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/forge-destinations-validation-2026-11-02.json)
 records totals, source hashes and binary identity. Final logs are
 `target/forge-destinations-workspace-final-verified.log`,
 `target/forge-destinations-inventory-verified.log`,

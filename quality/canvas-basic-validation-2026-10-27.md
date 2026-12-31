@@ -45,21 +45,21 @@ Usage and limitations are documented in [native-canvas.md](../docs/native-canvas
 | Physical Windows walkthrough | Native drawing, movement/bindings, handles, backgrounds, Unicode labels, immediate focus, Ctrl+Enter, Undo and autosave observed. Detailed limits below. |
 
 The complete source candidate is identified by the per-file hashes in
-[canvas-source-fingerprint-2026-10-27.json](canvas-source-fingerprint-2026-10-27.json).
+[canvas-source-fingerprint-2026-10-27.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-source-fingerprint-2026-10-27.json).
 Those hashes cover changed/untracked executable sources without creating a Git
 commit. Final checks must apply to that candidate; later edits invalidate reuse.
 
-The final [Stage 7 timing record](canvas-stage7-run-2026-10-27.json) has
-`passed: true` and all nine steps approved. An [earlier setup failure](canvas-stage7-setup-failure-2026-10-27.json)
+The final [Stage 7 timing record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-stage7-run-2026-10-27.json) has
+`passed: true` and all nine steps approved. An [earlier setup failure](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-stage7-setup-failure-2026-10-27.json)
 is preserved: cargo-audit was initially unavailable. The already installed 0.22.2
 tool was copied into this worktree's local tool directory, the advisory script
 passed, and the complete gate was then rerun after the final migration-order
 documentation correction in the upgrade test. The
-[qualification record](canvas-qualification-2026-10-27.json) binds the final gate,
+[qualification record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-qualification-2026-10-27.json) binds the final gate,
 source fingerprint and release executable hash. The
-[advisory summary](canvas-advisories-2026-10-27.json) records its RustSec revision.
+[advisory summary](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-advisories-2026-10-27.json) records its RustSec revision.
 
-The [source/license audit](canvas-supply-chain-2026-10-27.json) passed its technical
+The [source/license audit](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-supply-chain-2026-10-27.json) passed its technical
 checks across 560 packages. The repository's existing binary-distribution hold is
 still in effect under [distribution-policy.json](distribution-policy.json);
 source publication is already approved by that policy.
@@ -122,13 +122,13 @@ input/undo, gesture lifecycle, zoom extremes and asynchronous acknowledgements.
 Windows ran 20 domain and 14 service cases; the additional managed-directory
 symlink service case is Unix-only and is not counted as executed on Windows.
 Per-target counts and the 16 existing ignored cases are recorded in
-[canvas-test-results-2026-10-27.json](canvas-test-results-2026-10-27.json).
+[canvas-test-results-2026-10-27.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-test-results-2026-10-27.json).
 
 The disposable `canvas_preview` example supplies deterministic mixed scenes with
 `--elements 100` and `--elements 500`. The existing UI probe measures intervals
 between GPUI callbacks, not compositor presentation or actual input latency.
 Machine context is recorded in
-[canvas-benchmark-machine-2026-10-27.json](canvas-benchmark-machine-2026-10-27.json).
+[canvas-benchmark-machine-2026-10-27.json](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-benchmark-machine-2026-10-27.json).
 GPU/DPI/platform observations must not be generalized into a universal FPS claim.
 
 The real disposable window was inspected at the default 1280×820 client size
@@ -163,7 +163,7 @@ production executable on every machine.
 | 100 | 6.7732 ms | 7.1737 ms | Met | Passed |
 | 500 | 13.2121 ms | 14.8072 ms | Met | Failed on p95 |
 
-The [performance record](canvas-performance-2026-10-27.json) links the raw samples,
+The [performance record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-performance-2026-10-27.json) links the raw samples,
 launch/activation context, fixture executable hash and machine inventory. The
 500-element report keeps `passed: false` under the existing stricter probe; its
 threshold was not changed. Both p95 and p99 fit the planning budget. In the

@@ -1,7 +1,7 @@
 # Rust contracts and terminal boundary — implementation report
 
 Date: 2026-10-23. Baseline: `954bd6e424cb23225b1d5c0ab5da4955077f8a56`;
-implementation in the local working tree. [Source fingerprints](rust-boundaries-sources-2026-10-23.json)
+implementation in the local working tree. [Source fingerprints](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/rust-boundaries-sources-2026-10-23.json)
 identify changed code and configuration.
 
 The selected [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
@@ -69,7 +69,7 @@ tests retain their explicit ignore conditions; ignored tests are not passes.
 ## Executed validation
 
 **1,421 passed, zero failed and 13 ignored**, covering all 45 default workspace
-targets. The [machine-readable inventory](rust-boundaries-tests-2026-10-23.json)
+targets. The [machine-readable inventory](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/rust-boundaries-tests-2026-10-23.json)
 checks target coverage, duplicates, per-crate/per-kind counts and ignored names.
 The three completed selections were:
 
@@ -121,14 +121,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1 -B
 
 The tested artifact is `<repo>/target/release-check/release/hard-vibe-code.exe`.
 The smoke used a temporary profile and removed its database after shutdown.
-[Command evidence](rust-boundaries-validation-2026-10-23.json) records both the
+[Command evidence](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/rust-boundaries-validation-2026-10-23.json) records both the
 blocked default-copy attempt and the successful isolated build and smoke.
 
 ## Existing blockers and platform limits
 
 The advisory comparison used the same RustSec database revision
 `84d943a6deeb8cc6c6f632531aaf4f1c62275239` for the original and current lockfiles.
-The [validation JSON](rust-boundaries-validation-2026-10-23.json) records **nine
+The [validation JSON](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/rust-boundaries-validation-2026-10-23.json) records **nine
 vulnerabilities in each, with identical advisory ID, package and version tuples**
 (`unchanged: true`); both audit commands returned exit code 1. They comprise three
 `quinn-proto` advisories, four `rustls` advisories, one `rustls-webpki` advisory and
@@ -186,7 +186,7 @@ frequency and background work can produce different timings. The separation
 establishes module ownership and focused test selection. The measurements do
 not promise faster checks for every change or measure application runtime.
 
-[Benchmark evidence](rust-boundaries-benchmark-2026-10-23.json) includes all
+[Benchmark evidence](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/rust-boundaries-benchmark-2026-10-23.json) includes all
 samples, reset checks, flags, source-manifest hashes and hashes of raw logs and
 timing HTML. Those raw artifacts remain under `<repo>/target/rust-guide-benchmarks/`.
 

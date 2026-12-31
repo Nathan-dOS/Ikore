@@ -82,10 +82,10 @@ rejected attempts, prompt characters, estimated tokens or per-call records.
 
 Rejections are expected recovery cases. The change reorders stable blocks and
 qualifies cache reporting without removing instructions. The
-[paired comparison](frontier-harness-i1-benchmark-comparison-2026-10-31.json)
+[paired comparison](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/frontier-harness-i1-benchmark-comparison-2026-10-31.json)
 records descriptive p50/p95 durations for one run per revision; load was not
 controlled, so those durations do not establish a causal speedup. The
-[final gate record](frontier-harness-i1-gate-2026-10-31.json) preserves counts,
+[final gate record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/frontier-harness-i1-gate-2026-10-31.json) preserves counts,
 timings and advisory results outside disposable build output.
 
 Fixture mode uses scripted replies over loopback. Tokens are estimated as
@@ -126,5 +126,5 @@ The temporary worktree and local feature branch were removed and worktree
 metadata was pruned. No remote feature branch existed. The pre-existing local
 edit in `candidate_capture.rs` was restored byte for byte, with its diff verified;
 it was excluded from publication and from this qualification. The temporary
-preservation stash was removed. The [integration record](frontier-harness-i1-integration-2026-10-31.json)
+preservation stash was removed. The [integration record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/frontier-harness-i1-integration-2026-10-31.json)
 contains revision, source identity and cleanup evidence.

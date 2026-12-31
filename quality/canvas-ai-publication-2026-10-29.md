@@ -19,14 +19,14 @@ validation. The qualified index tree was
 All **884 source SHA-256 values and Git blob identities** were verified against
 the selected index and subsequently against the source commit, with **zero drift**.
 The [qualification record](canvas-ai-publication-qualification-2026-10-29.json)
-and [source fingerprint](canvas-ai-publication-source-fingerprint-2026-10-29.json)
+and [source fingerprint](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-publication-source-fingerprint-2026-10-29.json)
 identify this exact source selection.
 
 The complete `cargo test-all` run passed **1,778 tests, zero failed, 16 existing
 ignored and zero filtered**, across **55 target summaries**, in **2,023.458
 seconds**. The adopted Stage 7 gate passed **all nine checks** in **2,933.376
 seconds**, from 10:46:58 to 11:35:52 UTC on 2026-10-29. Exact timestamps remain in
-the [gate record](canvas-ai-publication-stage7-run-2026-10-29.json).
+the [gate record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-publication-stage7-run-2026-10-29.json).
 
 | Check | Result | Duration (s) |
 |---|---|---:|
@@ -44,7 +44,7 @@ The native smoke closed gracefully with exit 0 and removed its isolated profile.
 The qualified release executable's SHA-256 is
 `24544db91b7a7f964af4fb33f447638d5de1ebef00341aea2431aab47eb8bbfa`.
 That executable was used for qualification; no binary release was published.
-See the [complete test record](canvas-ai-publication-test-results-2026-10-29.json).
+See the [complete test record](https://github.com/Nathan-dOS/Ikore/blob/6f474c42a29441641abeb63ad987e34711a117f4/quality/canvas-ai-publication-test-results-2026-10-29.json).
 
 ## Earlier combined-checkout evidence
 
