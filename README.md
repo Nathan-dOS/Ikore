@@ -159,7 +159,7 @@ only goes on when I answer.
 |---|---|
 | **Models** | Chosen for each agent. By API: OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, OpenRouter or a local Ollama. By official CLI: Claude Code, Codex, Gemini CLI, OpenCode or Antigravity. |
 | **Pipelines** | The ones I draw are YAML files in `.ikore/pipelines`, versioned with the code. They start by hand, on a schedule, on an event or from another pipeline, and they can commit, open a pull request and wait for its checks. |
-| **Writes** | The CLIs run with their own write tools off. A change reaches the repository only through the app, which keeps the author of each line. |
+| **Writes** | The CLIs run with their own write tools off. What an agent writes reaches the repository only through the app, which keeps the author of each line. |
 | **Memory** | The Observatory is Markdown in `observatory/`. The app searches it on my machine, by words, by relations and by local embeddings. |
 | **Secrets** | Known kinds of secrets are masked before any context reaches a model. API keys stay in the Windows Credential Manager. |
 | **The app** | One native Windows process in Rust, with the interface in GPUI, the framework behind the Zed editor. Its state is a SQLite database on my machine. |
