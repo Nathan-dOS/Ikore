@@ -7,8 +7,8 @@ agents through an engineering pipeline with human checkpoints. Each run (a
 *pulsation*) goes through six stages: **Intake → Specification → Contract →
 Code → Test → Integrator**. Stages run through LLM APIs or official CLIs:
 Claude Code, Codex, Gemini, OpenCode, Antigravity and custom adapters. Project
-context comes from the workspace Vault (Markdown notes, Tree-sitter and local
-embeddings through Ollama). All state lives in a local SQLite database, and
+context comes from the Observatory (Markdown facts tied to the code, Tree-sitter
+and local embeddings through Ollama). All state lives in a local SQLite database, and
 credentials live in the operating system keyring.
 
 See [docs/architecture.md](docs/architecture.md) for the architecture and

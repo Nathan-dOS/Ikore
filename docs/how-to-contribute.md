@@ -65,11 +65,51 @@ $env:IKORE_DATA_DIR = "$PWD\target\dev-data"
 cargo run --locked -p ikore-app
 ```
 
-`IKORE_DATA_DIR` keeps your experiments away from your real profile. To explore
-a paused pulsation without API keys, use the demo fixture described in the
-[README](../README.md#try-it-with-demo-data). On Linux or macOS you can work on
-the headless crates (`ikore-core`, `ikore-editor`, `ikore-test-support` and others),
-natively or through Docker.
+`IKORE_DATA_DIR` keeps your experiments away from your real profile. On Linux or
+macOS you can work on the headless crates (`ikore-core`, `ikore-editor`,
+`ikore-test-support` and others), natively or through Docker.
+
+### See the screens with data
+
+The recordings of the [README](../README.md#the-screens) come from a demonstration
+that is inside the app. No agent runs and no model is called:
+
+```powershell
+cargo build --locked -p ikore-app
+.\scripts\open-visual-demo.ps1 -BinaryPath target\debug\ikore.exe -Scenario demo-4b
+```
+
+| Screen | `-Scenario` |
+|---|---|
+| Home and Review | `demo-4d5a` |
+| Forge | `demo-4d5b` |
+| Pulsations | `demo-4d2` |
+| Observatory | `demo-4d1` |
+| Pipelines | `demo-4b` |
+| Logs | `demo-4d3` |
+| Companion | `demo-4e` |
+| Notes | `demo-4d6` |
+| Workspace | `demo-4d4` |
+
+`-Theme light` and `-Look compact` show the other appearances.
+
+### Work on a real pulsation without API keys
+
+The `review_brief_fixture` example runs the main pipeline against a scripted local
+provider and leaves it paused at the checkpoint you ask for:
+
+```powershell
+cargo build --locked -p ikore-test-support --bin check_fixture
+cargo run --locked -p ikore-test-support --example review_brief_fixture -- target\demo-review --stage test --visualizer
+
+# Use the data directory that the fixture prints.
+$env:IKORE_DATA_DIR = "<printed data directory>"
+cargo run --locked -p ikore-app
+```
+
+It refuses to reuse a directory, so pass a new one each time. `--stage` also accepts
+`contract`, `integrator`, `failure`, `scope` and `done`; without it, the pulsation
+stops at the Specification checkpoint.
 
 ## 4. Change the code and add tests
 
