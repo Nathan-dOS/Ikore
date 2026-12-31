@@ -6,7 +6,8 @@
 
 ### It doesn't code for you. It codes with you.
 
-I'm building Ikore as my own workbench: a native desktop app for making software with AI agents.<br>
+I'm building Ikore as my own workbench:<br>
+a native desktop app for making software with AI agents.<br>
 I think, plan and decide. The agents write the code.<br>
 The app makes sure that what I approved is what really happens.
 
