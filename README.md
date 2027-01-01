@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/ikore.png" width="112" alt="The Ikore icon: two linked hearts">
+<img src="docs/images/ikore.png" width="112" alt="The Ikore icon: the letters IK and a diamond framed by two brackets">
 
 # Ikore
 
