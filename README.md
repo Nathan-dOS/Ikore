@@ -74,7 +74,7 @@ stale. Agents start from the Stars they need, not from the whole repository.
 Problems are grouped by what they have in common. From a group I go to the run
 that failed, its exact output, and the step where the time went.
 
-![A week of problems in six groups. I open the group of failed tests, then one of its runs, with the command, its output and a timeline that I play back.](docs/images/logs.gif)
+![A week of problems, in groups. I open a run where several things went wrong and play it back. The terminal writes its lines again while the steps light up on the timeline above it: a compile error, failed tests, a refused command, an overloaded provider, and the fix.](docs/images/logs.gif)
 
 <details>
 <summary><b>Companion</b>: I ask about any run, from any screen</summary>
@@ -83,7 +83,7 @@ that failed, its exact output, and the step where the time went.
 A chat that reads the runs of every project and links each answer to what it
 read. It only reads: every action stays with me.
 
-![I read an answer about an agent that stopped, with links to the run and the file it came from. Then I take the conversation out of its tab and keep it open over the Pipelines screen.](docs/images/companion.gif)
+![I read an answer about an agent that stopped, with links to what it read. I take the conversation with me to the Pipelines screen and click two of its links: one opens the Logs, the other opens the pipeline it talks about. The conversation stays beside me.](docs/images/companion.gif)
 
 </details>
 
@@ -94,7 +94,7 @@ read. It only reads: every action stays with me.
 A reading room for code, documents, images, audio and video, with the author of
 each line.
 
-![I read a page of the project, then a note of the Observatory with its Stars, then a source file with the names of who wrote each part.](docs/images/workspace.gif)
+![I open a drawing, a video that plays, a spreadsheet, a PDF and a notebook. Then I open the file an agent is writing: its lines appear one by one, with the name of the agent where it is. At the end, the file shows who wrote each part.](docs/images/workspace.gif)
 
 </details>
 
