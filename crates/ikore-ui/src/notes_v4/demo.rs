@@ -1,6 +1,7 @@
 //! The demonstration of Notes: the notes of the v4 prototype, in memory, with a Notes Scribe that
-//! answers with fixed rules. Nothing is read or written, and no model is called. The content of
-//! the notes stays in the developer's language, as in the real app (ADR-029).
+//! answers with fixed rules. Nothing is read or written, and no model is called. These notes are
+//! in English, as the rest of the demonstration; in the real app each note stays in the language
+//! it was written in (ADR-029).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,17 +23,17 @@ const REWRITES: Duration = Duration::from_millis(1_500);
 /// The four projects of the prototype, and the eight more of the high volume.
 const PROJECTS: [(&str, &str); 4] = [
     (crate::pipelines_v4::demo::PROJECT, "ikore"),
-    ("proj-cerebro", "cerebro"),
     ("proj-store", "loja-api"),
-    ("proj-financas", "financas"),
+    ("proj-docs", "docs-site"),
+    ("proj-finance", "finance"),
 ];
 const MORE: [(&str, &str); 8] = [
     ("proj-portal", "portal"),
     ("proj-mobile", "mobile-app"),
     ("proj-infra", "infra"),
-    ("proj-docs", "docs-site"),
+    ("proj-blog", "blog"),
     ("proj-billing", "billing"),
-    ("proj-busca", "busca"),
+    ("proj-search", "search"),
     ("proj-auth", "auth-svc"),
     ("proj-etl", "etl"),
 ];
@@ -95,16 +96,15 @@ const NOTES: [Draft; 14] = [
         time: (10, 12),
         new: true,
         tags: &[NoteTag::UiUx],
-        title: "O zoom do canvas pula quando solto o Ctrl",
-        summary: "Ao soltar o Ctrl no meio do zoom, o canvas salta para o nível seguinte em vez \
-                  de parar onde estava.",
+        title: "The canvas zoom jumps when I let go of Ctrl",
+        summary: "The canvas goes on to the next level, instead of stopping where the zoom was.",
         content: &[
-            "Acontece com o trackpad e com a roda do mouse.",
-            "O esperado é o zoom parar no nível em que estava quando o Ctrl foi solto.",
-            "Pode estar ligado à animação do zoom em dois níveis.",
+            "It happens with the trackpad and with the mouse wheel.",
+            "The zoom should stop at the level it had when I let go of Ctrl.",
+            "It may come from the animation between the two levels.",
         ],
-        raw: "o zoom do canvas pula quando eu solto o ctrl, parece que ele termina a animação pro \
-              nível seguinte em vez de parar onde tava",
+        raw: "the canvas zoom jumps when I let go of ctrl, I think it ends the animation to the \
+              next level instead of stopping where it was",
         ..DRAFT
     },
     Draft {
@@ -112,32 +112,31 @@ const NOTES: [Draft; 14] = [
         time: (9, 48),
         new: true,
         tags: &[NoteTag::Performance],
-        title: "A Pulsações demora para abrir com 600 execuções",
-        summary: "No volume alto, a tela leva uns 2 segundos para aparecer, e o resto do app fica \
-                  parado enquanto isso.",
+        title: "Draw the newest lanes of Pulsations first",
+        summary: "The newest lanes could come first in a week of 600 runs, and the older ones \
+                  right after.",
         content: &[
-            "Notei abrindo pelo trilho, vindo da Home.",
-            "Talvez valha desenhar as raias aos poucos, as mais recentes primeiro.",
+            "I noticed it coming from the Home, by the rail.",
+            "The newest ones are the ones I look at.",
         ],
-        raw: "pulsações demora uns 2s pra abrir quando tem umas 600 execuções. o app inteiro \
-              trava nesse tempo. desenhar as raias aos poucos?",
+        raw: "pulsations could draw the newest lanes first when a week has some 600 runs, those \
+              are the ones I look at. the older ones can come right after",
         ..DRAFT
     },
     Draft {
         id: "n3",
-        project: "proj-cerebro",
+        project: "proj-docs",
         time: (9, 15),
         new: true,
         tags: &[NoteTag::Docs, NoteTag::Workflow],
-        title: "O Nuvem podia dizer quais notas leu",
-        summary: "No fim do sky-chart, um resumo das notas que o Nuvem leu ajudaria a conferir o \
-                  que mudou no Sky.",
+        title: "Nuvem could say which notes it read",
+        summary: "A short list at the end of Sync docs would help me check what changed.",
         content: &[
-            "Hoje é preciso abrir a Logs para saber.",
-            "Uma lista curta, com o link de cada nota no Observatório, bastaria.",
+            "Today I have to open Logs to find out.",
+            "A link to each note in the Observatory is enough.",
         ],
-        raw: "seria bom o nuvem dizer no final do sky-chart quais notas ele leu, hoje tenho que \
-              ir na logs pra descobrir",
+        raw: "it would be nice if nuvem said at the end of sync docs which notes it read, today \
+              I have to go to logs to find out",
         ..DRAFT
     },
     Draft {
@@ -145,7 +144,7 @@ const NOTES: [Draft; 14] = [
         voice: true,
         time: (8, 57),
         new: true,
-        raw: "lembrar de olhar aquele negócio do token que o jaspe falou",
+        raw: "remember to look at that token thing jaspe mentioned",
         ..DRAFT
     },
     Draft {
@@ -155,14 +154,15 @@ const NOTES: [Draft; 14] = [
         time: (18, 20),
         new: true,
         tags: &[NoteTag::Bug],
-        title: "O checkout ainda chama a API v1",
-        summary: "Duas chamadas do checkout usam a v1, que sai quando o contrato novo entrar.",
+        title: "The checkout still calls API v1",
+        summary: "Two calls of the checkout still use v1, which leaves when the new contract \
+                  comes in.",
         content: &[
-            "Achei lendo a pergunta do Coral na Implementação #14.",
-            "Antes de mudar o contrato, trocar as duas chamadas.",
+            "I found it in Coral's question, in Implementation #14.",
+            "Change the two calls before the contract changes.",
         ],
-        raw: "checkout ainda chama a api v1 em dois lugares. trocar antes do contrato novo, senão \
-              quebra",
+        raw: "checkout still calls api v1 in two places. change them before the new contract, or \
+              it breaks",
         ..DRAFT
     },
     Draft {
@@ -170,11 +170,11 @@ const NOTES: [Draft; 14] = [
         days: 1,
         time: (16, 2),
         tags: &[NoteTag::UiUx],
-        title: "Mostrar a cota no botão do Companion",
-        summary: "O botão do canto podia avisar quando a cota da conta do Companion estiver perto \
-                  do fim.",
-        content: &["Um ponto âmbar acima de 90% bastaria."],
-        raw: "mostrar a cota no botão do companion, tipo um pontinho amarelo quando passar de 90%",
+        title: "Show the quota on the Companion button",
+        summary: "The button in the corner could warn me when the Companion's account is close \
+                  to its limit.",
+        content: &["An amber dot above 90% is enough."],
+        raw: "show the quota on the companion button, like a small yellow dot when it goes over 90%",
         ..DRAFT
     },
     Draft {
@@ -183,15 +183,14 @@ const NOTES: [Draft; 14] = [
         days: 1,
         time: (11, 30),
         tags: &[NoteTag::Workflow],
-        title: "Aprovar de uma vez os checkpoints pequenos",
-        summary: "Quando há vários checkpoints pequenos esperando, aprovar todos de uma vez \
-                  economizaria tempo.",
+        title: "Approve the small checkpoints at once",
+        summary: "Approving them together would save time when several small ones are waiting.",
         content: &[
-            "Só para os pequenos, que se resolvem na Home.",
-            "Com uma confirmação que lista o que vai ser aprovado.",
+            "Only the small ones, which I answer on the Home.",
+            "With a confirmation that lists what will be approved.",
         ],
-        raw: "queria aprovar todos os checkpoints pequenos de uma vez, com uma confirmação \
-              listando tudo",
+        raw: "I want to approve all the small checkpoints at once, with a confirmation that \
+              lists everything",
         ..DRAFT
     },
     Draft {
@@ -200,27 +199,27 @@ const NOTES: [Draft; 14] = [
         time: (15, 10),
         pinned: true,
         tags: &[NoteTag::Feature],
-        title: "Comparar duas execuções lado a lado na Logs",
-        summary: "Ver duas runs do mesmo agente lado a lado, alinhadas por passo, mostraria onde \
-                  uma desviou da outra.",
+        title: "Compare two runs side by side in Logs",
+        summary: "Seeing two runs of one agent side by side would show where they went \
+                  different ways.",
         content: &[
-            "Útil depois de uma mudança adotada na Learning.",
-            "O diff fica alinhado por passo.",
+            "Useful after a change adopted in Learning.",
+            "The diff stays lined up by step.",
         ],
-        raw: "comparar duas execuções lado a lado na logs, alinhando os passos",
+        raw: "compare two runs side by side in logs, lining up the steps",
         ..DRAFT
     },
     Draft {
         id: "n9",
-        project: "proj-cerebro",
+        project: "proj-docs",
         days: 4,
         time: (10, 40),
         tags: &[NoteTag::Performance, NoteTag::Docs],
-        title: "O índice do Sky cresce rápido demais",
-        summary: "O arquivo do Sky do cerebro passou de 300 MB em uma semana; vale ver o que \
-                  entra nele.",
-        content: &["Talvez as notas antigas do Observatório entrem duas vezes."],
-        raw: "o sky do cerebro passou de 300mb em uma semana, ver o que tá entrando duas vezes",
+        title: "The Sky index grows too fast",
+        summary: "The Sky file of docs-site went over 300 MB in a week; it is worth seeing what \
+                  goes into it.",
+        content: &["Old notes of the Observatory may go in twice."],
+        raw: "the sky of docs-site went over 300mb in a week, see what is going in twice",
         ..DRAFT
     },
     Draft {
@@ -230,10 +229,10 @@ const NOTES: [Draft; 14] = [
         days: 4,
         time: (17, 5),
         tags: &[NoteTag::Feature],
-        title: "Versionar o contrato da API",
-        summary: "O contrato da API precisa de versão, para a v1 e a v2 conviverem por um tempo.",
-        content: &["A v1 sai só depois que o checkout trocar."],
-        raw: "versionar o contrato da api pra v1 e v2 conviverem um tempo",
+        title: "Version the API contract",
+        summary: "The API contract needs a version, so v1 and v2 can live together for a while.",
+        content: &["v1 leaves only after the checkout changes."],
+        raw: "version the api contract so v1 and v2 can live together for a while",
         ..DRAFT
     },
     Draft {
@@ -242,14 +241,14 @@ const NOTES: [Draft; 14] = [
         time: (14, 20),
         tags: &[NoteTag::Bug],
         secrets: 1,
-        title: "O terminal gravado perde a cor depois de 10 mil linhas",
-        summary: "Depois de umas 10 mil linhas, o terminal gravado passa a mostrar tudo em cinza.",
+        title: "The recorded terminal loses its color after 10,000 lines",
+        summary: "New lines come in gray after some 10 thousand of them.",
         content: &[
-            "Aconteceu numa run longa do Ferro.",
-            "As linhas antigas continuam com cor.",
+            "It happened in a long run of Ferro.",
+            "The older lines keep their color.",
         ],
-        raw: "terminal gravado perde a cor depois de 10 mil linhas. rodei com GITHUB_TOKEN=\
-              [REDACTED] e o ferro",
+        raw: "recorded terminal loses its color after 10 thousand lines. I ran it with \
+              GITHUB_TOKEN=[REDACTED] and ferro",
         ..DRAFT
     },
     Draft {
@@ -257,20 +256,21 @@ const NOTES: [Draft; 14] = [
         days: 12,
         archived: true,
         tags: &[NoteTag::Other],
-        title: "Testar o tema claro no monitor do escritório",
-        summary: "Ver se o contraste do tema claro aguenta o monitor mais lavado do escritório.",
-        raw: "testar o tema claro no monitor do escritório",
+        title: "Try the light theme on the office monitor",
+        summary: "See if the light theme keeps its contrast on the washed-out monitor at the \
+                  office.",
+        raw: "try the light theme on the office monitor",
         ..DRAFT
     },
     Draft {
         id: "n13",
-        project: "proj-financas",
+        project: "proj-finance",
         days: 15,
         time: (20, 10),
         tags: &[NoteTag::UiUx],
-        title: "Os gráficos de gastos precisam de rótulo nos eixos",
-        summary: "Sem o rótulo, não dá para saber se o eixo está em reais ou em porcentagem.",
-        raw: "gráficos de gastos sem rótulo nos eixos, não sei se é real ou %",
+        title: "The spending charts need labels on the axes",
+        summary: "Without a label there is no way to tell money from percent.",
+        raw: "spending charts have no labels on the axes, can't tell if it is money or %",
         ..DRAFT
     },
     Draft {
@@ -280,9 +280,9 @@ const NOTES: [Draft; 14] = [
         time: (8, 30),
         archived: true,
         tags: &[NoteTag::Workflow],
-        title: "Revisar as notas toda segunda",
-        summary: "Separar uns minutos na segunda de manhã para passar pelas notas da semana.",
-        raw: "ritual de segunda: revisar as notas da semana",
+        title: "Go over the notes every Monday",
+        summary: "A few minutes on Monday morning to go over the notes of the week.",
+        raw: "monday ritual: go over the notes of the week",
         ..DRAFT
     },
 ];
@@ -317,7 +317,7 @@ fn note_of(draft: &Draft, now: DateTime<Utc>) -> CompanionNote {
                 .join("\n")
         }),
         tags: draft.tags.to_vec(),
-        output_language: (!failed).then(|| "pt".into()),
+        output_language: (!failed).then(|| "en".into()),
         created_at: created.clone(),
         updated_at: created,
         is_new: draft.new,
@@ -336,7 +336,7 @@ fn turn(note: &str, ordinal: u64, kind: NoteTurnKind, created: &str) -> NoteTurn
         status: "completed".into(),
         user_message: None,
         user_redactions: 0,
-        assistant_message: Some("Organizei a nota.".into()),
+        assistant_message: Some("I organized the note.".into()),
         failure: None,
         notices: Vec::new(),
         calls: 1,
@@ -366,10 +366,9 @@ fn histories(notes: &[CompanionNote]) -> HashMap<String, Vec<NoteTurn>> {
             let mut turns = vec![first];
             if note.id == "n8" {
                 let mut refine = turn(&note.id, 2, NoteTurnKind::Refine, &note.created_at);
-                refine.user_message =
-                    Some("acrescente que o diff deve ficar alinhado por passo".into());
+                refine.user_message = Some("add that the diff should stay lined up by step".into());
                 refine.assistant_message =
-                    Some("Acrescentei ao conteúdo o diff alinhado por passo.".into());
+                    Some("I added the diff lined up by step to the content.".into());
                 turns.push(refine);
             }
             (note.id.clone(), turns)
@@ -381,34 +380,40 @@ fn histories(notes: &[CompanionNote]) -> HashMap<String, Vec<NoteTurn>> {
 fn more_notes(now: DateTime<Utc>) -> Vec<CompanionNote> {
     const TITLES: [(&str, &[NoteTag]); 10] = [
         (
-            "O botão de % some no tema claro",
+            "The button of % vanishes in the light theme",
             &[NoteTag::UiUx, NoteTag::Bug],
         ),
         (
-            "A busca da % podia lembrar o último filtro",
+            "The search of % could remember the last filter",
             &[NoteTag::UiUx, NoteTag::Workflow],
         ),
-        ("A % fica lenta com muitas linhas", &[NoteTag::Performance]),
-        ("Atalho para voltar à última %", &[NoteTag::Workflow]),
         (
-            "Explicar no tooltip o que a % mostra",
+            "Long lists in % could load as I scroll",
+            &[NoteTag::Performance],
+        ),
+        ("A shortcut back to the last %", &[NoteTag::Workflow]),
+        (
+            "Explain in the tooltip what % shows",
             &[NoteTag::Docs, NoteTag::UiUx],
         ),
-        ("Levar a % para um CSV", &[NoteTag::Feature]),
-        ("A % não guarda a ordem das colunas", &[NoteTag::Bug]),
+        ("Export % to a CSV", &[NoteTag::Feature]),
         (
-            "Juntar a % com a tela vizinha",
+            "The table of % forgets the order of its columns",
+            &[NoteTag::Bug],
+        ),
+        (
+            "Join % with the screen next to it",
             &[NoteTag::Feature, NoteTag::UiUx],
         ),
-        ("O texto da % corta em telas pequenas", &[NoteTag::UiUx]),
+        ("The text of % is cut on small screens", &[NoteTag::UiUx]),
         (
-            "Medir quanto a % gasta de memória",
+            "Measure how much memory % uses",
             &[NoteTag::Performance, NoteTag::Docs],
         ),
     ];
     const PLACES: [&str; 9] = [
         "Logs",
-        "Pulsações",
+        "Pulsations",
         "Workspace",
         "Home",
         "Learning",
@@ -468,10 +473,10 @@ fn more_notes(now: DateTime<Utc>) -> Vec<CompanionNote> {
                 raw_input: title.to_lowercase(),
                 raw_redactions: 0,
                 title: Some(title.clone()),
-                summary: Some(format!("Anotado ao usar a {place}: {lowered}.")),
-                content_markdown: Some("- Visto ao usar o app.".into()),
+                summary: Some(format!("Written down while using {place}: {lowered}.")),
+                content_markdown: Some("- Seen while using the app.".into()),
                 tags: tags.to_vec(),
-                output_language: Some("pt".into()),
+                output_language: Some("en".into()),
                 created_at: created.clone(),
                 updated_at: created,
                 is_new: new && !archived,
@@ -528,7 +533,7 @@ impl AppModel {
             "n10".to_owned(),
             NoteFeature {
                 feature_id: "feature-api-contract".into(),
-                title: "Contrato da API v2".into(),
+                title: "API contract v2".into(),
             },
         )]);
         self.notes.demo = true;
@@ -691,25 +696,54 @@ pub(crate) fn capture(
     id
 }
 
+/// What the Scribe makes of a capture.
+struct Organized {
+    title: String,
+    summary: String,
+    points: Vec<String>,
+    tags: Vec<NoteTag>,
+}
+
+fn as_markdown(points: &[String]) -> String {
+    points
+        .iter()
+        .map(|point| format!("- {point}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
+}
+
+/// One idea the demonstration knows by heart, organized as the real Scribe would: the fixed rules
+/// only repeat the words they get.
+fn known(raw: &str) -> Option<Organized> {
+    raw.to_lowercase()
+        .contains("a sound when a run needs me")
+        .then(|| Organized {
+            title: "A sound when a run needs me".into(),
+            summary: "Two sounds would let me look away from the screen while the agents work."
+                .into(),
+            points: vec![
+                "One sound when a run stops and waits for me.".into(),
+                "A softer one when a run ends well.".into(),
+            ],
+            tags: vec![NoteTag::Feature, NoteTag::UiUx],
+        })
+}
+
 /// Fixed rules in place of the Scribe: the first sentence is the title.
-fn structure(model: &mut AppModel, id: &str, cx: &mut Context<AppModel>) {
-    let Some(note) = model.notes.note(id) else {
-        return;
-    };
-    let raw = note.raw_input.clone();
-    let sentences: Vec<String> = raw
+fn by_rules(raw: &str) -> Organized {
+    let sentences: Vec<&str> = raw
         .split_terminator(['.', '!', '?', '\n'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
         .collect();
-    let capital = |text: &str| {
-        let mut chars = text.chars();
-        chars.next().map_or_else(String::new, |first| {
-            first.to_uppercase().collect::<String>() + chars.as_str()
-        })
-    };
-    let title: String = capital(sentences.first().map_or(raw.as_str(), String::as_str))
+    let title: String = capital(sentences.first().copied().unwrap_or(raw))
         .chars()
         .take(72)
         .collect();
@@ -717,20 +751,20 @@ fn structure(model: &mut AppModel, id: &str, cx: &mut Context<AppModel>) {
     let mut tags = Vec::new();
     for (words, tag) in [
         (
-            &["erro", "quebr", "pula", "sumiu", "falha"][..],
+            &["error", "break", "jumps", "vanish", "fail"][..],
             NoteTag::Bug,
         ),
-        (&["lent", "demor", "memória"][..], NoteTag::Performance),
+        (&["slow", "takes long", "memory"][..], NoteTag::Performance),
         (
-            &["atalho", "fluxo", "de uma vez", "revisar"][..],
+            &["shortcut", "at once", "review", "every day"][..],
             NoteTag::Workflow,
         ),
         (
-            &["seria bom", "queria", "podia", "ideia"][..],
+            &["would be nice", "i want", "could", "idea"][..],
             NoteTag::Feature,
         ),
         (
-            &["zoom", "tela", "botão", "tema", "painel"][..],
+            &["zoom", "screen", "button", "theme", "panel"][..],
             NoteTag::UiUx,
         ),
     ] {
@@ -741,14 +775,28 @@ fn structure(model: &mut AppModel, id: &str, cx: &mut Context<AppModel>) {
     if tags.is_empty() {
         tags.push(NoteTag::Other);
     }
-    let content = sentences
-        .iter()
-        .skip(1)
-        .take(3)
-        .map(|line| format!("- {}.", capital(line)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let summary = format!("{title}.");
+    Organized {
+        summary: format!("{title}."),
+        points: sentences
+            .iter()
+            .skip(1)
+            .take(3)
+            .map(|line| format!("{}.", capital(line)))
+            .collect(),
+        title,
+        tags,
+    }
+}
+
+fn structure(model: &mut AppModel, id: &str, cx: &mut Context<AppModel>) {
+    let Some(note) = model.notes.note(id) else {
+        return;
+    };
+    let organized = known(&note.raw_input).unwrap_or_else(|| by_rules(&note.raw_input));
+    let mut points = organized.points;
+    if points.is_empty() {
+        points.push("Written down just now.".into());
+    }
     let created = model.notes.now().to_rfc3339();
     let mut first = turn(id, 1, NoteTurnKind::Structure, &created);
     first.note_revision = 1;
@@ -758,15 +806,11 @@ fn structure(model: &mut AppModel, id: &str, cx: &mut Context<AppModel>) {
         edit(snapshot, id, |note| {
             note.status = NoteStatus::Ready;
             note.revision += 1;
-            note.title = Some(title);
-            note.summary = Some(summary);
-            note.content_markdown = Some(if content.is_empty() {
-                "- Anotado agora.".into()
-            } else {
-                content
-            });
-            note.tags = tags;
-            note.output_language = Some("pt".into());
+            note.title = Some(organized.title);
+            note.summary = Some(organized.summary);
+            note.content_markdown = Some(as_markdown(&points));
+            note.tags = organized.tags;
+            note.output_language = Some("en".into());
         });
     });
 }
@@ -827,18 +871,19 @@ fn rewrite(
         summary: note.summary.clone().unwrap_or_default(),
         content_markdown: note.content_markdown.clone().unwrap_or_default(),
         tags: note.tags.clone(),
-        output_language: note.output_language.clone().unwrap_or_else(|| "pt".into()),
+        output_language: note.output_language.clone().unwrap_or_else(|| "en".into()),
     };
     let mut lines = content_lines(&before.content_markdown);
     let mut after = before.clone();
     let lower = message.to_lowercase();
     let reply = if id == "n1" && lower.contains("scroll") {
-        after.summary = "Ao soltar o Ctrl no meio do zoom ou do scroll, o canvas salta para o \
-                         nível seguinte em vez de parar onde estava."
+        after.summary = "The canvas goes on to the next level when I let go of Ctrl, in a zoom or \
+                         in a scroll."
             .into();
-        lines.push("O scroll com o Ctrl apertado também salta, pelo mesmo motivo.".into());
-        "Juntei o scroll ao problema do zoom: o resumo cita os dois, e um tópico novo explica."
-    } else if lower.contains("shorter") || lower.contains("curt") {
+        lines.push("A scroll with Ctrl held jumps too, for the same reason.".into());
+        "I joined the scroll to the zoom problem: the summary names both, and a new point \
+         explains it."
+    } else if lower.contains("shorter") {
         after.summary = after
             .summary
             .split([',', ';'])
@@ -848,8 +893,8 @@ fn rewrite(
             .to_owned()
             + ".";
         lines.truncate(1);
-        "Deixei a nota mais curta: o resumo enxuto e um tópico só."
-    } else if lower.contains("tag") || lower.contains("marque") {
+        "I made the note shorter: a lean summary and a single point."
+    } else if lower.contains("tag") {
         let tag = if lower.contains("performance") {
             NoteTag::Performance
         } else {
@@ -859,16 +904,15 @@ fn rewrite(
         if !after.tags.contains(&tag) && after.tags.len() < 3 {
             after.tags.push(tag);
         }
-        "Ajustei as etiquetas."
+        "I changed the tags."
     } else {
-        lines.push(format!("{}.", message.trim().trim_end_matches('.')));
-        "Acrescentei ao conteúdo, como um tópico novo."
+        lines.push(format!(
+            "{}.",
+            capital(message.trim().trim_end_matches('.'))
+        ));
+        "I added it to the content, as a new point."
     };
-    after.content_markdown = lines
-        .iter()
-        .map(|line| format!("- {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    after.content_markdown = as_markdown(&lines);
     if let Some(turns) = model.notes.demo_history.get_mut(id)
         && let Some(done) = turns.iter_mut().find(|t| t.id == turn_id)
     {

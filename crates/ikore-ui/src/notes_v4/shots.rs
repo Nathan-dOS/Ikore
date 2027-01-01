@@ -138,7 +138,12 @@ impl AppModel {
             Shot::Page => self.open_note("n1", cx),
             Shot::Refined => {
                 self.open_note("n1", cx);
-                super::demo::refine_now(self, "n1", "Junte o problema do Ctrl com o do scroll", cx);
+                super::demo::refine_now(
+                    self,
+                    "n1",
+                    "Join the Ctrl problem with the scroll one",
+                    cx,
+                );
             }
             Shot::Review => self.start_review(cx),
             Shot::ReviewMoved => {
@@ -197,7 +202,7 @@ impl AppModel {
             Shot::Capture => {
                 self.notes.capture.clone().update(cx, |input, cx| {
                     input.set_value(
-                        "o terminal mostra o token quando o comando falha, GITHUB_TOKEN=ghp_\
+                        "terminal shows the token when a command fails, GITHUB_TOKEN=ghp_\
                          0123456789abcdefghijklmnopqrstuvwxyz",
                         cx,
                     );
@@ -207,10 +212,10 @@ impl AppModel {
             Shot::Draft => {
                 self.notes.capture.clone().update(cx, |input, cx| {
                     input.set_value(
-                        "quando o painel está aberto e a janela é estreita, o mural passa a ter \
-                         uma coluna só e os cartões ficam enormes;\ntalvez o mínimo de 250 px \
-                         devesse valer só até 1280 de largura, e abaixo disso os cartões podiam \
-                         ficar mais compactos, sem o resumo, para caber mais por tela",
+                        "when the panel is open and the window is narrow, the wall goes down to \
+                         one column and the cards get huge;\nmaybe the minimum of 250 px should \
+                         hold only up to 1280 wide, and below that the cards could be more \
+                         compact, without the summary, so that more of them fit",
                         cx,
                     );
                 });
