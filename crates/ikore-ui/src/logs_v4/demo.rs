@@ -159,6 +159,8 @@ struct Twist {
     compact: bool,
     api_error: bool,
     quota: bool,
+    /// One thing after another goes wrong, and it still delivers.
+    rough: bool,
 }
 
 #[derive(Default)]
@@ -374,7 +376,119 @@ fn diff_of(file: &str) -> String {
     }
 }
 
+const COMPILE_ERROR: &str = "    Checking ikore-ui v0.1.0 (crates/ikore-ui)
+error[E0308]: mismatched types
+  --> crates/ikore-ui/src/canvas/zoom.rs:9:30
+   |
+ 9 |         v.clamp(self.min.max(HALF), self.max)
+   |                              ^^^^ expected `f32`, found `f64`
+error: could not compile `ikore-ui` (lib) due to 1 previous error";
+
+/// A step of the round that goes wrong.
+enum Rough {
+    Says(&'static str),
+    Reads(&'static str),
+    Edits(&'static str),
+    Asks(&'static str),
+    /// A command, what it printed and how it ended.
+    Runs(&'static str, String, i32),
+    Refused(&'static str),
+    Overloaded,
+    Compacted,
+    Delivers(&'static str),
+}
+
 impl Maker {
+    /// The round the tests sent back to its author: the code does not compile, the tests fail
+    /// twice, a command is refused, the provider is overloaded and the context gets compacted. A
+    /// run played back is worth watching when more than one thing happens in it.
+    fn rough_round(&mut self, run: &str, start: Ms, end: Ms) {
+        use Rough::*;
+        let [zoom, camera, ..] = FILES_ZOOM;
+        let (check, tests) = ("cargo check -p ikore-ui", "cargo nextest run zoom");
+        let checked = "    Checking ikore-ui v0.1.0 (crates/ikore-ui)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 27.40s";
+        let suite = |failing: usize| test_output(24, failing, start as u64 + failing as u64);
+        // Each one with its part of the run, in hundredths.
+        let steps = [
+            (
+                4,
+                Says("Three tests came back broken. I will read them and the zoom."),
+            ),
+            (2, Reads("tests.json")),
+            (2, Asks(SKY[0])),
+            (2, Reads(zoom)),
+            (3, Says("The lower limit lets the zoom go under half.")),
+            (3, Edits(zoom)),
+            (8, Runs(check, COMPILE_ERROR.into(), 101)),
+            (3, Says("The limit is an f32, and I gave it an f64.")),
+            (3, Edits(zoom)),
+            (8, Runs(check, checked.into(), 0)),
+            (12, Runs(tests, suite(2), 100)),
+            (2, Refused("cargo clean")),
+            (3, Says("Two still fail: the wheel moves the center.")),
+            (2, Reads(camera)),
+            (3, Edits(camera)),
+            (3, Overloaded),
+            (12, Runs(tests, suite(1), 100)),
+            (2, Compacted),
+            (
+                3,
+                Says("One is left: the limit has to be there before the zoom."),
+            ),
+            (3, Edits(camera)),
+            (12, Runs(tests, suite(0), 0)),
+            (2, Delivers("patch-notes.md")),
+            (
+                1,
+                Says("The zoom tests pass: 2 files, with no change to a contract."),
+            ),
+        ];
+        let room = (end - start).max(MINUTE);
+        let mut at = start + 2 * SECOND;
+        for (part, step) in steps {
+            let span = room * part / 100;
+            let mut tool = |tool, name, span, target, output: &str, exit| {
+                self.tool(run, at, span, tool, name, target, output, exit);
+            };
+            match step {
+                Reads(file) => tool(ToolKind::Read, "Read", 350, file, code_of(file), None),
+                Edits(file) => tool(ToolKind::Edit, "Edit", 700, file, &diff_of(file), None),
+                Asks(note) => tool(ToolKind::Mcp, "mcp:ikore.search_sky", 900, "", note, None),
+                Runs(line, said, exit) => {
+                    tool(ToolKind::Shell, "Bash", span, line, &said, Some(exit));
+                }
+                Says(text) => self.say(run, at, TimelineEventKind::AssistantMessage, text),
+                Overloaded => self.say(
+                    run,
+                    at,
+                    TimelineEventKind::Error,
+                    "API error 529: overloaded, tried again in 8 s",
+                ),
+                Delivers(file) => self.say(
+                    run,
+                    at,
+                    TimelineEventKind::Artifact,
+                    format!("Delivered {file}"),
+                ),
+                Refused(line) => self.host(
+                    run,
+                    at,
+                    TimelineEventKind::PermissionRefusal,
+                    &format!("Permission refused: {line}"),
+                    json!({ "action": line }),
+                ),
+                Compacted => self.host(
+                    run,
+                    at,
+                    TimelineEventKind::Compaction,
+                    "Context compacted",
+                    json!({}),
+                ),
+            }
+            at += span;
+        }
+    }
+
     /// The steps one agent takes in a run, spread between its start and its end.
     #[allow(clippy::too_many_arguments)]
     fn work(
@@ -498,6 +612,7 @@ impl Maker {
                 let (t, _) = step(8);
                 self.say(run, t, TimelineEventKind::Artifact, "Delivered plan.json");
             }
+            "backend_agent" if twist.rough => self.rough_round(run, start, end),
             "backend_agent" if who.name == "Hera" => {
                 let (t, _) = step(5);
                 self.tool(
@@ -1081,7 +1196,10 @@ impl Week<'_> {
                 &exec,
                 at,
                 6,
-                Twist::default(),
+                Twist {
+                    rough: spec.rough,
+                    ..Twist::default()
+                },
             );
             self.one(
                 format!("lince-{n}-2"),
@@ -1216,6 +1334,8 @@ struct Spec {
     api_error: bool,
     quota: bool,
     learn: bool,
+    /// The round after the failure goes wrong too.
+    rough: bool,
 }
 
 /// The moment `hour:minute` of the day `back` days before `now`, in the clock of the machine.
@@ -1285,7 +1405,11 @@ pub(crate) fn reading(now: Ms, many: bool) -> LogsReading {
         s(|x| x.refuse_web = true),
     );
     week.commit(on_day(now, 2, 17, 45), "main", true);
-    week.implementation(on_day(now, 1, 10, 20), ZOOM, s(|x| x.fail = Some(3)));
+    let rough = s(|x| {
+        x.fail = Some(3);
+        x.rough = true;
+    });
+    week.implementation(on_day(now, 1, 10, 20), ZOOM, rough);
     week.commit(on_day(now, 1, 11, 40), QUOTA_BRANCH, false);
     week.implementation(on_day(now, 1, 14, 0), "main", s(|x| x.learn = true));
     week.repair(on_day(now, 1, 16, 0), "main", false);

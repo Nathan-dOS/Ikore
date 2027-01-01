@@ -136,6 +136,24 @@ fn reading(runs: Vec<LogRun>, events: Vec<LogEvent>) -> LogsReading {
     }
 }
 
+/// The README plays this run back: more than one thing goes wrong in it, and it still delivers.
+#[test]
+fn a_run_of_the_demonstration_has_several_problems_and_ends_well() {
+    let book = Book::new(&crate::logs_v4::demo::reading(START, false));
+    let run = book.runs.iter().find(|run| run.data.id == "ferro-38-2");
+    let run = run.unwrap();
+    let of = |level| {
+        let same = |block: &&Block| block.level == level;
+        run.blocks.iter().filter(same).count()
+    };
+    assert_eq!(of(Level::Error), 3);
+    assert_eq!(of(Level::Refused), 1);
+    assert_eq!(of(Level::Warn), 2);
+    assert_eq!(run.data.status, LogRunStatus::Done);
+    let end = run.blocks.iter().map(|block| block.at + block.span).max();
+    assert!(end <= run.data.end_ms, "its steps fit in it");
+}
+
 /// `R41`: the start, the failures and the end; the rest is counted and kept for the panel.
 #[test]
 fn a_huge_output_keeps_its_start_its_failures_and_its_end() {
