@@ -98,8 +98,17 @@ each line.
 
 </details>
 
-And **Notes** keeps my loose ideas, typed or spoken, until one is ready to become
-a feature. Speech is turned into text on my own machine.
+<details>
+<summary><b>Notes</b>: my loose ideas wait here until one is ready</summary>
+<br>
+
+I type an idea, or hold a shortcut and say it from any screen; speech is turned
+into text on my own machine. My words are saved first, and then an agent gives
+them a title, a summary and tags.
+
+![I type a loose idea and it lands on the wall of notes right away. A moment later it has a title, a summary and tags. I open it, ask for a change, and start a feature from it: the Forge opens with the note as its first words.](docs/images/notes.gif)
+
+</details>
 
 ## Why I'm building it
 

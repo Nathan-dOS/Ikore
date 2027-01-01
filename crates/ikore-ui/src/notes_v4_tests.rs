@@ -488,7 +488,7 @@ fn review_new_goes_one_at_a_time_and_late_arrivals_wait(cx: &mut TestAppContext)
         super::demo::capture(
             m,
             "proj-store".into(),
-            "chegou agora".into(),
+            "just came in".into(),
             NoteSource::Voice,
             cx,
         );
@@ -551,8 +551,11 @@ fn start_a_feature_opens_the_journey_with_the_note_as_the_first_words(cx: &mut T
     });
     assert_eq!(view, AppView::Forge);
     assert_eq!(note.as_deref(), Some("n1"));
-    assert!(written.starts_with("O zoom do canvas pula"), "{written}");
-    assert!(written.contains("- Acontece com o trackpad"), "{written}");
+    assert!(written.starts_with("The canvas zoom jumps"), "{written}");
+    assert!(
+        written.contains("- It happens with the trackpad"),
+        "{written}"
+    );
     assert!(!read(&model, visual, |m| m
         .notes
         .note("n1")
@@ -568,6 +571,88 @@ fn start_a_feature_opens_the_journey_with_the_note_as_the_first_words(cx: &mut T
     assert!(read(&model, visual, |m| {
         !crate::notes_v4::wall::can_start_feature(m, "n10")
     }));
+}
+
+/// The path of the recording in the README, from a loose idea to the Forge.
+#[gpui::test]
+fn a_loose_idea_is_organized_changed_and_taken_to_the_forge(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    click(&model, visual, "notes-capture");
+    visual.simulate_input("a sound when a run needs me, a softer one when it ends well");
+    press(&model, visual, "enter");
+    let id = read(&model, visual, |m| m.notes.snapshot.notes[0].id.clone());
+    let note =
+        |visual: &VisualTestContext| read(&model, visual, |m| m.notes.note(&id).cloned().unwrap());
+    assert_eq!(note(visual).status, NoteStatus::Structuring);
+    wait(&model, visual);
+    let organized = note(visual);
+    assert_eq!(organized.status, NoteStatus::Ready);
+    assert_eq!(
+        organized.title.as_deref(),
+        Some("A sound when a run needs me")
+    );
+    assert_eq!(organized.tags, [NoteTag::Feature, NoteTag::UiUx]);
+    assert!(
+        organized.raw_input.starts_with("a sound when"),
+        "the words written stay"
+    );
+    click_title(&model, visual, format!("note-card:{id}"));
+    click(&model, visual, "notes-refine");
+    visual.simulate_input("only when I am in another window");
+    press(&model, visual, "enter");
+    wait(&model, visual);
+    assert!(read(&model, visual, |m| m.notes.changed.is_some()));
+    assert_eq!(
+        content_lines(note(visual).content_markdown.as_deref().unwrap()),
+        [
+            "One sound when a run stops and waits for me.",
+            "A softer one when a run ends well.",
+            "Only when I am in another window.",
+        ]
+    );
+    click(&model, visual, "note-start-feature");
+    let (view, written) = model.read_with(visual, |m, cx| {
+        let composer = m.forge_v4.composer.as_ref();
+        (
+            m.active_view(),
+            composer
+                .map(|input| input.read(cx).value().to_owned())
+                .unwrap_or_default(),
+        )
+    });
+    assert_eq!(view, AppView::Forge);
+    assert!(
+        written.starts_with("A sound when a run needs me"),
+        "{written}"
+    );
+    assert!(
+        written.ends_with("- Only when I am in another window."),
+        "{written}"
+    );
+}
+
+/// The screens of the demonstration are shown to people who read English.
+#[gpui::test]
+fn the_notes_of_the_demonstration_are_in_english(cx: &mut TestAppContext) {
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |m, cx| m.seed_notes_demo(true, cx));
+    let notes = read(&model, visual, |m| m.notes.snapshot.notes.clone());
+    assert!(notes.len() > 100, "the high volume too");
+    for note in notes {
+        let words = [
+            Some(note.raw_input.clone()),
+            note.title,
+            note.summary,
+            note.content_markdown,
+        ];
+        for words in words.into_iter().flatten() {
+            assert!(words.is_ascii(), "{}: {words}", note.id);
+        }
+        if note.status == NoteStatus::Ready {
+            assert_eq!(note.output_language.as_deref(), Some("en"), "{}", note.id);
+        }
+    }
 }
 
 #[gpui::test]
@@ -912,7 +997,7 @@ fn a_home_of_one_project_reviews_the_new_notes_of_that_project(cx: &mut TestAppC
         let mut model = AppModel::new_for_test(cx);
         crate::visual_qa::seed_offline_shell_fixture(&mut model, cx);
         model.open_notes_shot(Shot::FromHome, cx);
-        model.home_v4.filter = Some("proj-cerebro".into());
+        model.home_v4.filter = Some("proj-docs".into());
         model
     });
     // The line is under the queue: the window is tall enough to reach it.

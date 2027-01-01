@@ -137,7 +137,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
                 model.notes_action(NotesAction::PanelTab(tab), cx);
             }
             if at == 20 {
-                crate::notes_v4::demo::refine_now(model, "n2", "Deixe a nota mais curta", cx);
+                crate::notes_v4::demo::refine_now(model, "n2", "Make the note shorter", cx);
             }
             if at + 1 == ACT {
                 model.close_note(cx);
